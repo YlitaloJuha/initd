@@ -141,13 +141,13 @@ Releases do not have this yet. It is in builds you [make yourself](building.md) 
 
 Choose **Push…** under **Git changes**, or after a commit in **Review changes**. initd asks the server what it has and lists the commits that are new there. **Push 3 commits** sends exactly those to the branch in the heading, with your own Git, so it works with GitHub, GitLab, Bitbucket, Gitea, Forgejo, Azure DevOps and any other Git server. It never sends tags, never replaces commits on the server and never opens a pull request by itself. If something is new since you looked, you see it and press again.
 
-- Git's settings say which remote is used. When they do not, or when the branch follows one of another name, you choose.
-- The server's default branch needs a tick at **Push straight to main** first.
+- Git's settings say which remote is used. When they do not, or when the branch follows one of another name, you choose. The choice is for that branch only.
+- The server's default branch needs a tick at **Push straight to main** first, again for every push.
 - When the server has commits that you do not have, push is off. Pull or merge in a terminal, or ask an agent.
 - Your `pre-push` hooks run. They get the commit's ID where a push in a terminal gives the local branch name. A hook that looks only at that name may skip its check.
 - Nothing can ask a question there. SSH keys must be in an agent, and passwords in a credential helper. If the sign-in fails, `git push` in a terminal shows what it asks.
 - Push is off while an agent works in that folder, and messages you send there wait until it ends.
-- After **Stop** or a broken connection, the server can still have taken the push. initd asks it again and says what it found, or that it does not know.
+- After **Stop** or a broken connection, the server can still have taken the push. initd asks it again and says what it found. If the server does not answer or someone else changed the branch meanwhile, it says that it does not know.
 - Some servers print the address of a page to open a pull or merge request. It is shown in full and opens when you click it.
 
 initd gives agents no tool to push. An agent can still run `git push` in its own shell when its permissions allow that.

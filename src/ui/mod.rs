@@ -93,9 +93,9 @@ enum Message {
     UpdatedDocs(usize, u64, Vec<(PathBuf, Reply<Document>)>),
     Texture(PathBuf, bool, Reply<image::RgbaImage>),
     Committed(workspace::commit::Order, Reply<Option<String>>),
-    Pushed(workspace::push::Order, Reply<workspace::push::Done>),
+    Pushed(Box<workspace::push::Order>, Reply<workspace::push::Done>),
     /// Whether an earlier push is on the server now, and whether that was the last look.
-    Landed(PathBuf, workspace::push::Plan, Option<bool>, bool),
+    Landed(PathBuf, workspace::push::Plan, workspace::push::There, bool),
     Restored(String, bool, Reply<workspace::turns::Outcome>),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]

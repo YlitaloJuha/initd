@@ -34,6 +34,18 @@ fn hook(repo: &Path, name: &str, script: &str) -> Result<()> {
     )?)
 }
 
+/// The row moves when the list above it has been read, and then a click misses it.
+fn open(app: &mut App, ctx: &Context) {
+    for _ in 0..200 {
+        press(app, ctx, SIZE, "Push…");
+        if app.dialog == Dialog::Push {
+            return;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    panic!("the view never opened");
+}
+
 /// Also run in a release build, where nothing may be pushed until commits are checked for keys.
 #[test]
 fn only_a_build_that_may_push_shows_the_way_to_it() -> Result<()> {
@@ -50,8 +62,9 @@ fn only_a_build_that_may_push_shows_the_way_to_it() -> Result<()> {
     };
     let order = push::Order {
         root: shop.clone(),
-        plan,
-        anyway: true,
+        straight: true,
+        anyway: Some(push::Found::made_up(&plan)),
+        plan: *plan,
     };
     assert_eq!(push::push(&order, &false.into()).is_ok(), offered);
     assert_eq!(tip(&server, "main").is_some(), offered);
@@ -62,7 +75,7 @@ fn only_a_build_that_may_push_shows_the_way_to_it() -> Result<()> {
 fn a_branch_is_pushed_only_by_the_button_and_never_unasked_to_main() -> Result<()> {
     let (_dir, shop, server, mut app, ctx) = served()?;
     let all = fixture_git(&shop, &["rev-list", "--count", "HEAD"])?;
-    press(&mut app, &ctx, SIZE, "Push…");
+    open(&mut app, &ctx);
     let out = wait_for(
         &mut app,
         &ctx,
@@ -118,7 +131,7 @@ fn the_person_chooses_where_a_branch_goes_when_git_does_not_say_it() -> Result<(
     git(&["fetch", "-q"])?;
     git(&["switch", "-qc", "fix", "--track", "origin/mira/fix"])?;
     git(&["commit", "-q", "--allow-empty", "-m", "Fix totals"])?;
-    press(&mut app, &ctx, SIZE, "Push…");
+    open(&mut app, &ctx);
     wait_for(&mut app, &ctx, "fix follows mira/fix on the server.");
     press(&mut app, &ctx, SIZE, "Update mira/fix");
     let out = wait_for(&mut app, &ctx, "1 commit on fix");
@@ -128,11 +141,18 @@ fn the_person_chooses_where_a_branch_goes_when_git_does_not_say_it() -> Result<(
     assert_eq!(tip(&server, "mira/fix"), tip(&shop, "HEAD"));
     assert_eq!(tip(&server, "fix"), None);
     press(&mut app, &ctx, SIZE, "Close dialog");
+    // The choice was for that branch and not for one made from it.
+    git(&["switch", "-qc", "next"])?;
+    git(&["commit", "-q", "--allow-empty", "-m", "Next"])?;
+    app.open_push(&ctx, shop.clone());
+    let out = wait_for(&mut app, &ctx, "New branch on origin   ·   1 commit");
+    label_pos(&out, "storefront   ·   next → origin/next");
+    press(&mut app, &ctx, SIZE, "Close dialog");
 
     git(&["remote", "rename", "origin", "work"])?;
     git(&["remote", "add", "home", "../nowhere"])?;
     git(&["switch", "-qc", "more"])?;
-    press(&mut app, &ctx, SIZE, "Push…");
+    open(&mut app, &ctx);
     wait_for(
         &mut app,
         &ctx,
@@ -141,6 +161,90 @@ fn the_person_chooses_where_a_branch_goes_when_git_does_not_say_it() -> Result<(
     press(&mut app, &ctx, SIZE, "home");
     let out = wait_for(&mut app, &ctx, "Nothing can be pushed now");
     assert!(mentions(&out, "nowhere"));
+    Ok(())
+}
+
+/// What the person agreed to is gone once something else is shown.
+#[test]
+fn a_tick_and_a_find_are_only_for_what_was_on_the_screen() -> Result<()> {
+    use crate::workspace::push;
+    let (_dir, shop, server, mut app, ctx) = served()?;
+    let git = |args: &[&str]| fixture_git(&shop, args);
+    git(&["push", "-q", "origin", "main"])?;
+    let old = tip(&server, "main");
+    git(&["commit", "-q", "--allow-empty", "-m", "One"])?;
+    let tick = "Push straight to main";
+    open(&mut app, &ctx);
+    wait_for(&mut app, &ctx, "1 commit on main");
+    press(&mut app, &ctx, SIZE, tick);
+    press(&mut app, &ctx, SIZE, "Close dialog");
+    git(&["commit", "-q", "--allow-empty", "-m", "Two"])?;
+    app.open_push(&ctx, shop.clone());
+    wait_for(&mut app, &ctx, "2 commits on main");
+    press(&mut app, &ctx, SIZE, "Push 2 commits");
+    assert!(app.git_work(std::slice::from_ref(&shop)).is_none());
+    press(&mut app, &ctx, SIZE, tick);
+    press(&mut app, &ctx, SIZE, "Ask the server again");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while app.pushes[&shop].asks() {
+        assert!(Instant::now() < deadline, "the server never answered");
+        now(&mut app, &ctx, SIZE);
+        thread::sleep(Duration::from_millis(5));
+    }
+    press(&mut app, &ctx, SIZE, "Push 2 commits");
+    assert!(app.git_work(std::slice::from_ref(&shop)).is_none());
+
+    // The check found something. It is still there when the view opens again.
+    let found = |app: &mut App| -> Result<()> {
+        let look = push::look(&shop, &push::Want::default(), &false.into())?;
+        let push::Look::Ready(plan) = look else {
+            panic!("there is one remote");
+        };
+        let found = push::Found::made_up(&plan);
+        let order = push::Order {
+            root: shop.clone(),
+            plan: *plan,
+            straight: true,
+            anyway: None,
+        };
+        app.pushed(&ctx, Box::new(order), Ok(push::Done::Held(found)));
+        Ok(())
+    };
+    found(&mut app)?;
+    label_pos(&now(&mut app, &ctx, SIZE), "1a2b3c4 .env:1 a key");
+    press(&mut app, &ctx, SIZE, "Close dialog");
+    app.open_push(&ctx, shop.clone());
+    wait_for(&mut app, &ctx, "Push anyway");
+    press(&mut app, &ctx, SIZE, "Close dialog");
+    // Nobody checked this one.
+    git(&["commit", "-q", "--allow-empty", "-m", "Three"])?;
+    app.open_push(&ctx, shop.clone());
+    let out = wait_for(&mut app, &ctx, "3 commits on main");
+    assert!(!shows(&out, "Push anyway") && shows(&out, "Push 3 commits"));
+    assert_eq!(tip(&server, "main"), old);
+    Ok(())
+}
+
+/// A remote can be an address with a token in it.
+#[test]
+fn no_token_of_an_address_is_on_the_screen() -> Result<()> {
+    let (_dir, shop, server, mut app, ctx) = served()?;
+    let git = |args: &[&str]| fixture_git(&shop, args);
+    let token = ["made0up0", "name0as0token"].concat();
+    let address = format!("https://mira:{token}@git.example.com/shop");
+    git(&["switch", "-qc", "fix"])?;
+    git(&["config", "branch.fix.pushRemote", &address])?;
+    git(&["config", "url.../server.insteadOf", &address])?;
+    let n = git(&["rev-list", "--count", "HEAD"])?;
+    open(&mut app, &ctx);
+    let out = wait_for(&mut app, &ctx, "To fix on git.example.com/shop");
+    label_pos(&out, "storefront   ·   fix → fix on git.example.com/shop");
+    assert!(!mentions(&out, &token));
+    press(&mut app, &ctx, SIZE, &format!("Push {n} commits"));
+    let said = format!("Pushed {n} commits to fix on git.example.com/shop.");
+    let out = wait_for(&mut app, &ctx, &said);
+    assert!(!mentions(&out, &token));
+    assert_eq!(tip(&server, "fix"), tip(&shop, "HEAD"));
     Ok(())
 }
 
@@ -155,7 +259,7 @@ fn a_running_push_holds_back_what_would_get_in_its_way() -> Result<()> {
         "pre-push",
         "echo >> .git/runs; exec sleep 30",
     )?;
-    press(&mut app, &ctx, SIZE, "Push…");
+    open(&mut app, &ctx);
     wait_for(&mut app, &ctx, "To totals on origin");
     let n = fixture_git(&shop, &["rev-list", "--count", "HEAD"])?;
     let name = format!("Push {n} commits");
@@ -218,7 +322,7 @@ fn a_refusal_is_shown_in_full_and_a_link_from_the_server_opens_only_by_a_click()
         "pre-receive",
         "echo 'Needs a review first.'; exit 1",
     )?;
-    press(&mut app, &ctx, SIZE, "Push…");
+    open(&mut app, &ctx);
     wait_for(&mut app, &ctx, "To totals on origin");
     let n = fixture_git(&shop, &["rev-list", "--count", "HEAD"])?;
     let name = format!("Push {n} commits");

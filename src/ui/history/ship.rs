@@ -1,6 +1,6 @@
 //! Pushing the branch of a checkout: what would be sent, and what became of it.
 use super::*;
-use crate::workspace::push::{self, Done, Look, Order, Plan, State, Want};
+use crate::workspace::push::{self, Done, Found, Look, Order, Plan, State, There, Want};
 use std::{
     collections::VecDeque,
     sync::{
@@ -12,6 +12,8 @@ use std::{
 /// When to ask the server again after a push that did not end well, in seconds.
 const LATER: [u64; 3] = [10, 60, 300];
 const LISTED: usize = 100;
+const MOVED: &str = "Someone changed the branch on the server meanwhile. initd cannot tell whether \
+                     your commits arrived.";
 
 enum Ask {
     Refresh,
@@ -32,12 +34,11 @@ pub(in crate::ui) struct Push {
     want: Want,
     look: Option<Reply<Look>>,
     asking: Option<(Task<Look>, Arc<AtomicBool>)>,
-    /// The person agreed to push to the server's default branch.
+    /// The person agreed to push what is shown to the server's default branch.
     straight: bool,
     /// Stops the push that runs now.
     stop: Option<Arc<AtomicBool>>,
-    /// What the check found.
-    held: Vec<String>,
+    held: Option<Found>,
     said: Option<Said>,
     /// A push that may still arrive, and when to look.
     later: Option<(Plan, VecDeque<Instant>)>,
@@ -59,6 +60,10 @@ impl Push {
             stop.store(true, Ordering::Release);
         }
     }
+    #[cfg(test)]
+    pub(in crate::ui) fn asks(&self) -> bool {
+        self.asking.is_some()
+    }
     #[cfg(all(test, unix))]
     pub(in crate::ui) fn hurry(&mut self) {
         let (_, times) = self.later.as_mut().unwrap();
@@ -72,6 +77,8 @@ impl Push {
     }
     fn ask(&mut self, ctx: &Context, root: &Path) {
         self.leave();
+        // Nobody has seen the answer yet, so nobody agreed to it.
+        self.straight = false;
         let stop = Arc::new(AtomicBool::new(false));
         let (root, want, flag) = (root.to_owned(), self.want.clone(), stop.clone());
         let task = Task::start(ctx, move || push::look(&root, &want, &flag));
@@ -96,7 +103,7 @@ impl Push {
         let name = file_name(root);
         let (place, address) = match &self.look {
             Some(Ok(Look::Ready(p))) => (
-                format!("{name}   ·   {} → {}/{}", p.branch, p.remote, p.name),
+                format!("{name}   ·   {} → {}", p.branch, p.place()),
                 p.address.as_str(),
             ),
             _ => (name, ""),
@@ -123,17 +130,18 @@ impl Push {
                 .on_hover_text(address);
         }
         ui.separator();
+        // It counts only for the commits and the place that were checked.
+        let held = match &self.look {
+            Some(Ok(Look::Ready(plan))) => self.held.as_ref().filter(|f| f.is_for(plan)),
+            _ => None,
+        };
         // The list and a report share the room that the window leaves.
         let room = ui.ctx().content_rect().height() - 385.;
         let reports = self
             .said
             .as_ref()
             .is_some_and(|said| !said.report.is_empty());
-        let part = if reports || !self.held.is_empty() {
-            0.4
-        } else {
-            1.
-        };
+        let part = if reports || held.is_some() { 0.4 } else { 1. };
         let list = (room * part).clamp(60., 230.);
         let most = (room * 0.6).clamp(80., 230.);
         let mut choice = None;
@@ -149,14 +157,14 @@ impl Push {
                 ui.colored_label(colors().warn, "Nothing can be pushed now");
                 report(ui, ("push look", root), why, most);
             }
-            Some(Ok(Look::Remotes(remotes))) => {
+            Some(Ok(Look::Remotes(branch, remotes))) => {
                 ui.label("Git does not say where this branch goes. Choose a remote.");
                 ui.horizontal_wrapped(|ui| {
                     for remote in remotes {
                         if ui.button(remote).clicked() {
                             choice = Some(Want {
                                 remote: Some(remote.clone()),
-                                name: None,
+                                ..self.want.on(branch)
                             });
                         }
                     }
@@ -171,8 +179,8 @@ impl Push {
                     ] {
                         if ui.button(text).clicked() {
                             choice = Some(Want {
-                                remote: self.want.remote.clone(),
                                 name: Some(name.clone()),
+                                ..self.want.on(here)
                             });
                         }
                     }
@@ -245,10 +253,10 @@ impl Push {
             self.look = None;
             return Some(Ask::Refresh);
         }
-        if !self.held.is_empty() {
+        if let Some(found) = held {
             ui.add_space(4.);
             ui.colored_label(colors().warn, "This looks like a key or password");
-            report(ui, ("push held", root), &self.held.join("\n"), most);
+            report(ui, ("push held", root), &found.lines.join("\n"), most);
         }
         if let Some(said) = &self.said {
             ui.add_space(4.);
@@ -286,7 +294,7 @@ impl Push {
         if plan.main {
             let text = format!("Push straight to {}", plan.name);
             ui.add_enabled(
-                !self.running(),
+                self.stop.is_none() && self.asking.is_none(),
                 egui::Checkbox::new(&mut self.straight, text),
             );
         }
@@ -304,13 +312,12 @@ impl Push {
                 } else {
                     None
                 };
-                let anyway = !self.held.is_empty();
                 let text = match plan.commits.len() {
-                    _ if anyway => "Push anyway".into(),
+                    _ if held.is_some() => "Push anyway".into(),
                     0 => "Push the branch".into(),
                     n => format!("Push {}", model::count(n, "commit")),
                 };
-                let button = if anyway {
+                let button = if held.is_some() {
                     danger(&text)
                 } else {
                     primary(&text)
@@ -321,8 +328,9 @@ impl Push {
                 if button.clicked() {
                     ask = Some(Ask::Push(Box::new(Order {
                         root: root.to_owned(),
-                        plan: plan.clone(),
-                        anyway,
+                        plan: (**plan).clone(),
+                        straight: self.straight,
+                        anyway: held.cloned(),
                     })));
                 }
                 let (text, ink) = if let Some(stopping) = stopping {
@@ -409,30 +417,32 @@ impl App {
         match push.show(ui, &root, off.as_deref()) {
             Some(Ask::Refresh) => {
                 push.said = None;
-                push.held.clear();
+                push.held = None;
                 push.ask(ctx, &root);
             }
             Some(Ask::Push(order)) => {
                 let stop = Arc::new(AtomicBool::new(false));
                 push.stop = Some(stop.clone());
                 push.said = None;
-                push.held.clear();
+                push.held = None;
                 push.later = None;
                 self.background(ctx, move || {
                     let result = push::push(&order, &stop).map_err(|e| format!("{e:#}"));
-                    Message::Pushed(*order, result)
+                    Message::Pushed(order, result)
                 });
             }
             None => {}
         }
     }
 
-    pub(in crate::ui) fn pushed(&mut self, ctx: &Context, order: Order, result: Reply<Done>) {
+    pub(in crate::ui) fn pushed(&mut self, ctx: &Context, order: Box<Order>, result: Reply<Done>) {
         let shown = self.dialog == Dialog::Push && self.pushing.as_ref() == Some(&order.root);
         let plan = order.plan;
         let push = self.pushes.entry(order.root.clone()).or_default();
         push.stop = None;
-        let there = format!("{}/{}", plan.remote, plan.name);
+        // One tick is for one press.
+        push.straight = false;
+        let there = plan.place();
         let mut wait = false;
         match result {
             Ok(Done::Pushed {
@@ -450,21 +460,20 @@ impl App {
                 }
                 push.say(true, title, report);
                 push.said.as_mut().unwrap().links = links;
-                push.straight = false;
             }
             Ok(Done::Changed(look)) => {
                 push.look = Some(Ok(look));
-                push.straight = false;
                 let title = "Something is new since you looked. Check it, then push again.";
                 push.say(false, title, String::new());
             }
-            Ok(Done::Held(found)) => push.held = found,
+            Ok(Done::Held(found)) => push.held = Some(found),
             Ok(Done::Refused(report)) => push.say(false, "The server refused the push", report),
             Ok(Done::Missing(report)) => {
                 let title = "Not on the server yet. It may still arrive.";
                 push.say(false, title, report);
                 wait = true;
             }
+            Ok(Done::Moved(report)) => push.say(false, MOVED, report),
             Ok(Done::Unknown(report)) => {
                 let title = "The server does not answer. initd does not know whether it arrived.";
                 push.say(false, title, report);
@@ -521,7 +530,7 @@ impl App {
         ctx: &Context,
         root: PathBuf,
         plan: Plan,
-        landed: Option<bool>,
+        landed: There,
         last: bool,
     ) {
         let shown = self.dialog == Dialog::Push && self.pushing.as_ref() == Some(&root);
@@ -534,8 +543,8 @@ impl App {
         if !waits || push.running() {
             return;
         }
-        let there = format!("{}/{}", plan.remote, plan.name);
-        if landed == Some(true) {
+        let there = plan.place();
+        if landed == There::Yes {
             push.later = None;
             push.say(true, format!("The push arrived at {there}."), String::new());
             if shown {
@@ -544,9 +553,17 @@ impl App {
                 self.notice = format!("The push of {} arrived at {there}.", file_name(&root));
             }
             self.refresh(ctx, self.desk.active);
+        } else if landed == There::Moved {
+            push.later = None;
+            if let Some(said) = &mut push.said {
+                said.title = MOVED.into();
+            }
+            if !shown {
+                self.notice = format!("{}: {MOVED}", file_name(&root));
+            }
         } else if last {
             push.later = None;
-            if let Some(said) = push.said.as_mut().filter(|_| landed == Some(false)) {
+            if let Some(said) = push.said.as_mut().filter(|_| landed == There::No) {
                 said.title = "Not on the server after 5 minutes.".into();
             }
         }

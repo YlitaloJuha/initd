@@ -5,6 +5,7 @@ use super::{
     own_git::{self, Env, OwnGit, known_as},
     process, trees,
 };
+use crate::provider::interaction::visible;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::HashMap,
@@ -29,20 +30,33 @@ fn allowed(checked: bool, debug: bool) -> bool {
     checked || debug
 }
 
-/// What the person chose when Git's settings do not say it.
-#[derive(Clone, Default)]
+/// What the person chose for one branch where Git's settings do not say it.
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Want {
+    pub branch: String,
     pub remote: Option<String>,
     pub name: Option<String>,
+}
+impl Want {
+    /// Another branch starts without a choice.
+    pub fn on(&self, branch: &str) -> Self {
+        if self.branch == branch {
+            return self.clone();
+        }
+        Self {
+            branch: branch.into(),
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Debug)]
 pub(crate) enum Look {
-    /// Choose one of these remotes.
-    Remotes(Vec<String>),
+    /// Choose one of these remotes for this branch.
+    Remotes(String, Vec<String>),
     /// The branch follows one of another name. Choose that one or a new one.
     Names(String, String),
-    Ready(Plan),
+    Ready(Box<Plan>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +72,7 @@ pub(crate) enum State {
 #[derive(Clone, Debug)]
 pub(crate) struct Plan {
     pub branch: String,
+    /// As it is shown. It can be an address, then without a sign-in.
     pub remote: String,
     /// Without a sign-in.
     pub address: String,
@@ -73,26 +88,133 @@ pub(crate) struct Plan {
     pub first: bool,
     /// Changed files, which stay here.
     pub left: usize,
-    /// The push address itself, or the remote's name when it is the same.
-    ask: String,
-    listed: bool,
+    /// The last commit of that branch on the server.
+    tip: Option<String>,
+    want: Want,
+    way: Way,
 }
 impl Plan {
+    /// Whether everything that the person agreed to is the same.
     fn same(&self, other: &Self) -> bool {
-        let key = |p: &Self| {
-            let place = (p.branch.clone(), p.remote.clone(), p.ask.clone());
-            (place, p.name.clone(), p.head.clone(), p.state, p.main)
-        };
-        let ids = |p: &Self| p.commits.iter().map(|c| c.0.clone()).collect::<Vec<_>>();
-        key(self) == key(other) && self.address == other.address && ids(self) == ids(other)
+        let place = |p: &Self| (p.branch.clone(), p.way.clone(), p.name.clone());
+        let what = |p: &Self| (p.head.clone(), p.tip.clone(), p.state, p.main, p.first);
+        place(self) == place(other) && what(self) == what(other) && self.ids() == other.ids()
+    }
+    fn ids(&self) -> Vec<String> {
+        self.commits.iter().map(|c| c.0.clone()).collect()
+    }
+    /// The branch on the server, for the person.
+    pub fn place(&self) -> String {
+        if self.way.listed {
+            format!("{}/{}", self.remote, self.name)
+        } else {
+            format!("{} on {}", self.name, self.remote)
+        }
     }
 }
 
+/// Where Git sends a push to a remote. These can have a sign-in and are never shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Way {
+    /// A name, or the address itself where the settings have one instead.
+    remote: String,
+    listed: bool,
+    address: String,
+    /// The push address, or the remote's name when Git also asks there.
+    ask: String,
+}
+impl Way {
+    fn of(git: &mut OwnGit, remote: &str) -> Result<Self> {
+        git.hide(remote);
+        let line = |git: &OwnGit, args: &[&str]| {
+            let text = git.read(args, 10)?;
+            anyhow::Ok(text.trim_end_matches(['\r', '\n']).to_owned())
+        };
+        let asked = ["ls-remote", "--get-url", "--"];
+        let remotes = git.read(&["remote"], 10)?;
+        let listed = remotes.lines().any(|name| name == remote);
+        let (mut ask, address) = (remote.to_owned(), remote);
+        let address = if listed {
+            let from = line(git, &["remote", "get-url", "--", address])?;
+            let to = line(
+                git,
+                &["remote", "get-url", "--push", "--all", "--", address],
+            )?;
+            git.hide(&to);
+            ensure!(
+                !to.contains('\n'),
+                "{} has several push addresses. Push in a terminal.",
+                shown(remote, listed)
+            );
+            // Git asks at the address for fetching, which can be another server.
+            if from != to {
+                ensure!(
+                    line(git, &[&asked[..], &[&to]].concat())? == to,
+                    "Git's insteadOf settings ask another server than the one that gets the \
+                     push. Push in a terminal."
+                );
+                ask = to.clone();
+            }
+            to
+        } else {
+            let settings = git.read(&["config", "-z", "--list"], 10)?;
+            let mut settings = settings.split('\0').filter_map(|s| s.split_once('\n'));
+            ensure!(
+                !settings.any(|(key, start)| key.starts_with("url.")
+                    && key.ends_with(".pushinsteadof")
+                    && remote.starts_with(start)),
+                "Git's pushInsteadOf setting sends a push to {} elsewhere. Add that address as \
+                 a remote, or push in a terminal.",
+                shown(remote, listed)
+            );
+            line(git, &[&asked[..], &[address]].concat())?
+        };
+        git.hide(&address);
+        Ok(Self {
+            remote: remote.into(),
+            listed,
+            address,
+            ask,
+        })
+    }
+}
+
+/// The name of a remote. An address can stand there too, and that can have a sign-in.
+fn shown(remote: &str, listed: bool) -> String {
+    if listed && !remote.contains("://") {
+        remote.into()
+    } else {
+        known_as(remote)
+    }
+}
+
+/// What the check found. Only a check makes one, and it counts for nothing but what was checked.
+#[derive(Clone, Debug)]
+pub(crate) struct Found {
+    plan: Box<Plan>,
+    pub lines: Vec<String>,
+}
+impl Found {
+    pub fn is_for(&self, plan: &Plan) -> bool {
+        self.plan.same(plan)
+    }
+    #[cfg(test)]
+    pub fn made_up(plan: &Plan) -> Self {
+        Self {
+            plan: Box::new(plan.clone()),
+            lines: vec!["1a2b3c4 .env:1 a key".into()],
+        }
+    }
+}
+
+/// What the person agreed to. A push that is anything else is refused.
 pub(crate) struct Order {
     pub root: PathBuf,
     pub plan: Plan,
-    /// Push although the check found something.
-    pub anyway: bool,
+    /// The tick for the server's default branch.
+    pub straight: bool,
+    /// Push although the check found this.
+    pub anyway: Option<Found>,
 }
 
 #[derive(Debug)]
@@ -106,13 +228,24 @@ pub(crate) enum Done {
     /// Something is new since the person looked. Nothing was sent.
     Changed(Look),
     /// The check found these. Nothing was sent.
-    Held(Vec<String>),
+    Held(Found),
     /// The server said no.
     Refused(String),
     /// The server does not have it. After a broken connection it can still arrive.
     Missing(String),
+    /// The branch has other commits there now, so nobody here can tell.
+    Moved(String),
     /// The server does not answer.
     Unknown(String),
+}
+
+/// Whether the server has the commit that was pushed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum There {
+    Yes,
+    No,
+    Moved,
+    Unknown,
 }
 
 /// What the server has now.
@@ -180,6 +313,7 @@ fn look_with(root: &Path, want: &Want, env: Env, stop: &AtomicBool) -> Result<Lo
         .ok()
         .context("There is no commit to push yet.")?;
 
+    let want = want.on(&branch);
     let mut git = OwnGit::new(root, env, stop)?;
     let get = |args: &[&str]| {
         let args = [&["config"], args].concat();
@@ -192,7 +326,7 @@ fn look_with(root: &Path, want: &Want, env: Env, stop: &AtomicBool) -> Result<Lo
     let follows = own("remote");
     // The same order as Git's. A remote named "." is this repository itself.
     let push = own("pushRemote").or_else(|| get(&["--get", "remote.pushDefault"]));
-    let named = [want.remote.clone(), push, follows.clone()];
+    let named = [push, follows.clone()];
     let remote = match named.into_iter().flatten().find(|r| r != ".") {
         Some(remote) => remote,
         None => match &remotes[..] {
@@ -202,7 +336,10 @@ fn look_with(root: &Path, want: &Want, env: Env, stop: &AtomicBool) -> Result<Lo
             ),
             [one] => one.clone(),
             many if many.iter().any(|r| r == "origin") => "origin".into(),
-            many => return Ok(Look::Remotes(many.to_vec())),
+            many => match want.remote.clone().filter(|r| many.contains(r)) {
+                Some(chosen) => chosen,
+                None => return Ok(Look::Remotes(branch, remotes)),
+            },
         },
     };
     let upstream = own("merge")
@@ -211,33 +348,14 @@ fn look_with(root: &Path, want: &Want, env: Env, stop: &AtomicBool) -> Result<Lo
     let mirror = format!("remote.{remote}.mirror");
     ensure!(
         get(&["--type=bool", "--get", &mirror]).as_deref() != Some("true"),
-        "{remote} is a mirror. A push there would change every branch, so do it in a terminal."
+        "{} is a mirror. A push there would change every branch, so do it in a terminal.",
+        shown(&remote, true)
     );
-    // The setting may also be an address instead of a remote.
-    let listed = remotes.contains(&remote);
-    let (mut ask, mut address) = (remote.clone(), remote.clone());
-    if listed {
-        let url = |args: &[&str]| {
-            let args = [&["remote", "get-url"], args, &["--", &remote]].concat();
-            git.read(&args, 10)
-        };
-        let (from, to) = (url(&[])?, url(&["--push", "--all"])?);
-        let mut lines = to.lines();
-        address = lines.next().unwrap_or_default().into();
-        ensure!(
-            lines.next().is_none(),
-            "{remote} has several push addresses. Push in a terminal."
-        );
-        // Git asks at the address for fetching, which can be another server.
-        if from.trim_end_matches(['\r', '\n']) != address {
-            ask = address.clone();
-        }
-    }
-    git.hide(&address);
-    let server = Server::ask(&git, &ask, ASK)?;
+    let way = Way::of(&mut git, &remote)?;
+    let server = Server::ask(&git, &way.ask, ASK)?;
     let name = match (&want.name, upstream) {
-        (Some(name), _) => name.clone(),
-        (None, Some(other))
+        (Some(name), other) if *name == branch || other.as_ref() == Some(name) => name.clone(),
+        (_, Some(other))
             if other != branch && server.tips.contains_key(&other) && !server.main(&other) =>
         {
             return Ok(Look::Names(other, branch));
@@ -254,20 +372,21 @@ fn look_with(root: &Path, want: &Want, env: Env, stop: &AtomicBool) -> Result<Lo
         Some(tip) if contains(root, &head, tip) => State::Ahead,
         Some(_) => State::Behind,
     };
-    Ok(Look::Ready(Plan {
+    Ok(Look::Ready(Box::new(Plan {
         main: server.main(&name) && !server.tips.is_empty(),
         first: server.tips.is_empty(),
         left: changes(root).map_or(0, |(_, _, rows)| rows.len()),
-        address: known_as(&address),
+        address: known_as(&way.address),
+        remote: shown(&remote, way.listed),
+        tip: server.tips.get(&name).cloned(),
         branch,
-        remote,
         name,
         head,
         state,
         commits,
-        ask,
-        listed,
-    }))
+        want,
+        way,
+    })))
 }
 
 /// Whether `head` has everything that the commit `tip` has.
@@ -313,7 +432,8 @@ fn missing<'a>(
     let mut commits = vec![];
     while let (Some(id), Some(subject)) = (fields.next(), fields.next()) {
         ensure!(history::object_id(id), "Invalid Git log");
-        commits.push((id.to_owned(), subject.to_owned()));
+        // A character that turns the text around could make it read as another one.
+        commits.push((id.to_owned(), visible(subject, &[])));
     }
     Ok(commits)
 }
@@ -333,11 +453,7 @@ fn push_with(order: &Order, env: Env, check: Option<Check>, stop: &AtomicBool) -
         "This folder is not on {} any more. Look again.",
         plan.branch
     );
-    let want = Want {
-        remote: Some(plan.remote.clone()),
-        name: Some(plan.name.clone()),
-    };
-    let now = look_with(root, &want, env.clone(), stop)?;
+    let now = look_with(root, &plan.want, env.clone(), stop)?;
     match &now {
         Look::Ready(now) if now.same(plan) => {}
         _ => return Ok(Done::Changed(now)),
@@ -346,21 +462,25 @@ fn push_with(order: &Order, env: Env, check: Option<Check>, stop: &AtomicBool) -
         matches!(plan.state, State::New | State::Ahead),
         "There is nothing to push."
     );
-    if let Some(check) = check.filter(|_| !order.anyway) {
-        let commits: Vec<_> = plan.commits.iter().map(|c| c.0.clone()).collect();
-        let found = check(root, &commits, stop)?;
-        if !found.is_empty() {
-            return Ok(Done::Held(found));
+    ensure!(
+        !plan.main || order.straight,
+        "{} is the main branch on the server. Tick the box for it first.",
+        plan.name
+    );
+    let agreed = order.anyway.as_ref().is_some_and(|f| f.is_for(plan));
+    if let Some(check) = check.filter(|_| !agreed) {
+        let lines = check(root, &plan.ids(), stop)?;
+        if !lines.is_empty() {
+            let plan = Box::new(plan.clone());
+            return Ok(Done::Held(Found { plan, lines }));
         }
     }
     ensure!(!stop.load(Ordering::Acquire), "Stopped.");
 
     let mut git = OwnGit::new(root, env.clone(), stop)?;
-    git.hide(&plan.ask);
-    if plan.listed {
-        // Its name was enough to ask, but a report can have the address.
-        let address = git.read(&["remote", "get-url", "--push", "--", &plan.remote], 10);
-        git.hide(address.unwrap_or_default().trim_end());
+    // The check can take long, and Git reads the address of a remote only now.
+    if Way::of(&mut git, &plan.way.remote)? != plan.way {
+        return Ok(Done::Changed(look_with(root, &plan.want, env, stop)?));
     }
     // The commit by its ID, so nothing newer slips in. Nothing else goes along.
     let what = format!("{}:refs/heads/{}", plan.head, plan.name);
@@ -370,7 +490,7 @@ fn push_with(order: &Order, env: Env, check: Option<Check>, stop: &AtomicBool) -
         "--no-follow-tags",
         "--recurse-submodules=check",
         "--",
-        &plan.remote,
+        &plan.way.remote,
         &what,
     ]);
     let (report, broken) = match result {
@@ -378,18 +498,23 @@ fn push_with(order: &Order, env: Env, check: Option<Check>, stop: &AtomicBool) -
         // These words are for programs, so Git does not translate them.
         Err(e) if refused(&e.to_string()) => return Ok(Done::Refused(e.to_string())),
         Err(e) => match arrived(root, plan, env.clone()) {
-            Some(true) => (e.to_string(), true),
-            Some(false) => return Ok(Done::Missing(e.to_string())),
-            None => return Ok(Done::Unknown(e.to_string())),
+            There::Yes => (e.to_string(), true),
+            There::No => return Ok(Done::Missing(e.to_string())),
+            There::Moved => return Ok(Done::Moved(e.to_string())),
+            There::Unknown => return Ok(Done::Unknown(e.to_string())),
         },
     };
-    let own = format!("branch.{}.merge", plan.branch);
-    let follows = git.read(&["config", "--get", &own], 10);
-    if plan.listed && follows.is_err() {
-        // Without this the next push would be a first one again. It is no reason to fail.
-        let to = format!("--set-upstream-to={}/{}", plan.remote, plan.name);
-        let done = AtomicBool::new(false);
-        let _ = OwnGit::new(root, env, &done)?.run(&["branch", "--quiet", &to, &plan.branch]);
+    // It is there, so Stop comes too late, and nothing here is a reason to fail.
+    let never = AtomicBool::new(false);
+    if let Ok(git) = OwnGit::new(root, env, &never).as_ref()
+        && plan.way.listed
+    {
+        let own = format!("branch.{}.merge", plan.branch);
+        if git.read(&["config", "--get", &own], 10).is_err() {
+            // Without this the next push would be a first one again.
+            let to = format!("--set-upstream-to={}/{}", plan.way.remote, plan.name);
+            let _ = git.run(&["branch", "--quiet", &to, &plan.branch]);
+        }
     }
     Ok(Done::Pushed {
         links: own_git::server_links(&report),
@@ -403,17 +528,23 @@ fn refused(report: &str) -> bool {
     lines.any(|line| line.contains("\t[rejected]") || line.contains("\t[remote rejected]"))
 }
 
-/// Whether the server has the commit now. None when it does not say.
-pub(crate) fn landed(root: &Path, plan: &Plan) -> Option<bool> {
+/// Whether the server has the commit now.
+pub(crate) fn landed(root: &Path, plan: &Plan) -> There {
     arrived(root, plan, own_git::shell())
 }
 
-fn arrived(root: &Path, plan: &Plan, env: Env) -> Option<bool> {
+fn arrived(root: &Path, plan: &Plan, env: Env) -> There {
     let stop = AtomicBool::new(false);
-    let mut git = OwnGit::new(root, env, &stop).ok()?;
-    git.hide(&plan.ask);
-    let server = Server::ask(&git, &plan.ask, 20).ok()?;
-    Some(server.tips.get(&plan.name) == Some(&plan.head))
+    let ask = || Server::ask(&OwnGit::new(root, env, &stop)?, &plan.way.ask, 20);
+    let Ok(server) = ask() else {
+        return There::Unknown;
+    };
+    match server.tips.get(&plan.name) {
+        tip if tip == plan.tip.as_ref() => There::No,
+        // Someone may have built on it already.
+        Some(tip) if *tip == plan.head || contains(root, tip, &plan.head) => There::Yes,
+        _ => There::Moved,
+    }
 }
 
 #[cfg(test)]
@@ -481,8 +612,15 @@ mod tests {
         #[track_caller]
         fn plan(&self) -> Plan {
             match self.look(&Want::default()) {
-                Ok(Look::Ready(plan)) => plan,
+                Ok(Look::Ready(plan)) => *plan,
                 other => panic!("{other:?}"),
+            }
+        }
+        fn choose(&self, remote: Option<&str>, name: Option<&str>) -> Want {
+            Want {
+                branch: self.git(&["branch", "--show-current"]).unwrap(),
+                remote: remote.map(Into::into),
+                name: name.map(Into::into),
             }
         }
         fn why(&self) -> String {
@@ -492,7 +630,8 @@ mod tests {
             Order {
                 root: self.root.clone(),
                 plan,
-                anyway: false,
+                straight: true,
+                anyway: None,
             }
         }
         fn push(&self, plan: Plan) -> Result<Done> {
@@ -577,11 +716,8 @@ mod tests {
         shop.git(&["config", "--unset", "remote.pushDefault"])?;
 
         shop.git(&["remote", "rename", "origin", "work"])?;
-        assert_eq!(remote(), r#"Ok(Remotes(["fork", "work"]))"#);
-        let want = Want {
-            remote: Some("work".into()),
-            name: None,
-        };
+        assert_eq!(remote(), r#"Ok(Remotes("main", ["fork", "work"]))"#);
+        let want = shop.choose(Some("work"), None);
         assert!(matches!(shop.look(&want)?, Look::Ready(plan) if plan.remote == "work"));
 
         shop.git(&["remote", "remove", "fork"])?;
@@ -605,6 +741,134 @@ mod tests {
         assert!(shop.why().contains("several push addresses"));
         shop.git(&["remote", "remove", "work"])?;
         assert!(shop.why().contains("This repository has no remote."));
+        Ok(())
+    }
+
+    #[test]
+    fn an_address_instead_of_a_remote_shows_no_token_and_where_it_really_goes() -> Result<()> {
+        let shop = Shop::new()?;
+        shop.server("fork")?;
+        shop.git(&["switch", "-qc", "fix"])?;
+        let token = ["made0up0", "name0as0token"].concat();
+        let address = format!("https://mira:{token}@git.example.com/shop.git");
+        shop.git(&["config", "branch.fix.pushRemote", &address])?;
+        let why = shop.why();
+        assert!(
+            why.contains("not allowed") && !why.contains(&token),
+            "{why}"
+        );
+        // Git's settings can put any server behind it.
+        let instead = "url.../server.insteadOf";
+        shop.git(&["config", instead, &address])?;
+        let plan = shop.plan();
+        assert_eq!(plan.place(), "fix on git.example.com/shop");
+        assert_eq!(plan.address, "../server");
+        assert!(matches!(shop.push(plan)?, Done::Pushed { .. }));
+        assert!(shop.on_server("fix").is_some());
+        shop.git(&["config", "--unset", instead])?;
+
+        // Only a push goes elsewhere. Git cannot be asked where, so initd refuses.
+        shop.git(&["config", "branch.fix.pushRemote", "../server"])?;
+        shop.git(&["config", "url.../fork.pushInsteadOf", "../ser"])?;
+        assert!(shop.why().contains("pushInsteadOf"), "{}", shop.why());
+        // Asked by the push address, Git would answer for another server.
+        shop.git(&["config", "--unset", "branch.fix.pushRemote"])?;
+        shop.git(&["config", "--unset", "url.../fork.pushInsteadOf"])?;
+        shop.git(&["config", "url.../fork.pushInsteadOf", "../server"])?;
+        assert_eq!(shop.plan().address, "../fork");
+        shop.git(&["config", "url.../server.insteadOf", "../fork"])?;
+        assert!(shop.why().contains("insteadOf"), "{}", shop.why());
+        Ok(())
+    }
+
+    #[test]
+    fn a_push_is_refused_when_the_person_did_not_agree_to_all_of_it() -> Result<()> {
+        let shop = Shop::new()?;
+        shop.pushed();
+        shop.server("fork")?;
+        shop.commit("two")?;
+        let before = shop.on_server("main");
+        let mut order = shop.order(shop.plan());
+        order.straight = false;
+        let error = push(&order, &false.into()).unwrap_err().to_string();
+        assert!(error.contains("Tick the box"), "{error}");
+        assert_eq!(shop.on_server("main"), before);
+
+        // The remote gets another address while the commits are checked.
+        let check: Check = |root, _, _| {
+            fixture_git(root, &["remote", "set-url", "origin", "../fork"])?;
+            Ok(vec![])
+        };
+        order.straight = true;
+        let done = push_with(&order, own_git::shell(), Some(check), &false.into())?;
+        assert!(
+            matches!(&done, Done::Changed(Look::Ready(plan)) if plan.address == "../fork"),
+            "{done:?}"
+        );
+        assert_eq!(shop.on_server("main"), before);
+        assert_eq!(fixture_git(&shop.dir.join("fork"), &["branch"])?, "");
+        Ok(())
+    }
+
+    #[test]
+    fn a_choice_is_only_for_the_branch_it_was_made_for() -> Result<()> {
+        let shop = Shop::new()?;
+        shop.git(&["push", "-q", "origin", "main", "main:mira/fix"])?;
+        shop.git(&["fetch", "-q"])?;
+        shop.git(&["switch", "-qc", "fix", "--track", "origin/mira/fix"])?;
+        shop.commit("fix")?;
+        let want = shop.choose(None, Some("mira/fix"));
+        assert!(matches!(shop.look(&want)?, Look::Ready(plan) if plan.name == "mira/fix"));
+        shop.git(&["switch", "-qc", "next"])?;
+        assert!(matches!(shop.look(&want)?, Look::Ready(plan) if plan.name == "next"));
+        // A choice that Git's settings do not offer any more is none.
+        shop.git(&["switch", "-q", "fix"])?;
+        shop.git(&["config", "branch.fix.merge", "refs/heads/other"])?;
+        assert!(matches!(shop.look(&want)?, Look::Ready(plan) if plan.name == "fix"));
+
+        shop.server("fork")?;
+        shop.git(&["remote", "rename", "origin", "work"])?;
+        shop.git(&["remote", "add", "fork", "../fork"])?;
+        shop.git(&["switch", "-q", "next"])?;
+        let want = shop.choose(Some("work"), None);
+        assert!(matches!(shop.look(&want)?, Look::Ready(plan) if plan.remote == "work"));
+        shop.git(&["switch", "-qc", "more"])?;
+        assert!(matches!(shop.look(&want)?, Look::Remotes(branch, _) if branch == "more"));
+        shop.git(&["switch", "-q", "next"])?;
+        shop.git(&["config", "branch.next.pushRemote", "fork"])?;
+        assert!(matches!(shop.look(&want)?, Look::Ready(plan) if plan.remote == "fork"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_branch_that_others_moved_on_is_not_called_missing() -> Result<()> {
+        let shop = Shop::new()?;
+        shop.pushed();
+        shop.git(&["switch", "-qc", "fix"])?;
+        let head = shop.commit("fix")?;
+        let plan = shop.plan();
+        let there = || landed(&shop.root, &plan);
+        assert_eq!(there(), There::No);
+        shop.git(&["push", "-q", "origin", "fix"])?;
+        assert_eq!(there(), There::Yes);
+        fixture_git(&shop.dir, &["clone", "-q", "-b", "fix", "server", "other"])?;
+        let other = shop.dir.join("other");
+        fixture_git(&other, &["commit", "-q", "--allow-empty", "-m", "theirs"])?;
+        fixture_git(&other, &["push", "-q", "origin", "fix"])?;
+        assert_eq!(there(), There::Moved, "their commit is not here");
+        shop.git(&["fetch", "-q"])?;
+        assert_eq!(there(), There::Yes, "it builds on ours");
+        assert_eq!(shop.git(&["rev-parse", "HEAD"])?, head);
+        shop.git(&["push", "-q", "-f", "origin", "main:fix"])?;
+        assert_eq!(there(), There::Moved);
+        Ok(())
+    }
+
+    #[test]
+    fn hidden_characters_in_a_subject_are_spelled_out() -> Result<()> {
+        let shop = Shop::new()?;
+        shop.commit("Größe \u{202e}txet")?;
+        assert_eq!(subjects(&shop.plan())[0], "Größe \\u{202e}txet");
         Ok(())
     }
 
@@ -635,15 +899,12 @@ mod tests {
         };
         assert_eq!((&*there, &*here), ("mira/fix", "fix"));
         for (name, state) in [(there, State::Ahead), (here, State::New)] {
-            let want = Want {
-                remote: None,
-                name: Some(name.clone()),
-            };
+            let want = shop.choose(None, Some(&name));
             let Look::Ready(plan) = shop.look(&want)? else {
                 panic!("the name is chosen");
             };
             assert_eq!((&plan.name, plan.state), (&name, state));
-            assert!(matches!(shop.push(plan)?, Done::Pushed { .. }));
+            assert!(matches!(shop.push(*plan)?, Done::Pushed { .. }));
             assert_eq!(shop.on_server(&name), Some(head.clone()));
         }
         // Once that branch is gone, only the own name is left.
@@ -760,19 +1021,35 @@ mod tests {
             *SEEN.lock().unwrap() = commits.to_vec();
             Ok(vec!["1a2b3c4 .env:1 a key".into()])
         };
-        let mut order = shop.order(plan);
+        let mut order = shop.order(*plan);
         let go = |order: &Order| push_with(order, own_git::shell(), Some(check), &false.into());
-        assert!(matches!(go(&order)?, Done::Held(found) if found.len() == 1));
+        let Done::Held(found) = go(&order)? else {
+            panic!("the check found a key");
+        };
+        assert_eq!(found.lines.len(), 1);
         assert_eq!(*SEEN.lock().unwrap(), commits);
         assert_eq!(shop.on_server("fix"), None);
         let failed: Check = |_, _, _| bail!("The check failed.");
         assert!(push_with(&order, own_git::shell(), Some(failed), &false.into()).is_err());
         assert_eq!(shop.on_server("fix"), None);
-        order.anyway = true;
+        // "Push anyway" is for those commits. One more is checked like any other.
+        let four = shop.commit("four")?;
+        let later = Order {
+            anyway: Some(found.clone()),
+            ..shop.order(shop.plan())
+        };
+        let Done::Held(again) = go(&later)? else {
+            panic!("a commit went out unchecked");
+        };
+        assert_eq!(SEEN.lock().unwrap().first(), Some(&four));
+        assert!(again.is_for(&later.plan) && !found.is_for(&later.plan));
+        assert_eq!(shop.on_server("fix"), None);
+        shop.git(&["reset", "-q", "--hard", &head])?;
+        order.anyway = Some(found);
         assert!(matches!(go(&order)?, Done::Pushed { .. }));
         assert_eq!(shop.on_server("fix"), Some(head));
 
-        shop.commit("four")?;
+        shop.commit("five")?;
         let plan = shop.plan();
         shop.git(&["switch", "-qc", "else"])?;
         let error = shop.push(plan).unwrap_err().to_string();
@@ -912,7 +1189,7 @@ mod tests {
         let hidden = shop.root.join(".git/hooks/pre-push");
         script(&hidden, &format!("#!/bin/sh\necho \"to $2 as {token}\"\n"))?;
         let look = || match look_with(&shop.root, &Want::default(), env(), &false.into())? {
-            Look::Ready(plan) => anyhow::Ok(plan),
+            Look::Ready(plan) => anyhow::Ok(*plan),
             other => panic!("{other:?}"),
         };
 
@@ -937,13 +1214,40 @@ mod tests {
             matches!(&done, Done::Missing(why) if why == "Stopped."),
             "{done:?}"
         );
-        while arrived(&shop.root, &plan, env()) == Some(false)
+        while arrived(&shop.root, &plan, env()) == There::No
             && start.elapsed() < Duration::from_secs(20)
         {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert_eq!(shop.on_server("main"), Some(plan.head));
         fs::remove_file(server.join("hooks/pre-receive"))?;
+
+        // It has the commit already when the person stops it. The branch follows what it did.
+        shop.git(&["switch", "-qc", "totals"])?;
+        shop.git(&["config", "branch.totals.remote", "origin"])?;
+        shop.git(&["config", "branch.totals.merge", "refs/heads/main"])?;
+        shop.git(&["update-ref", "refs/remotes/origin/totals", "HEAD"])?;
+        let head = shop.commit("totals")?;
+        let slow = server.join("hooks/post-receive");
+        script(&slow, "#!/bin/sh\necho > done; sleep 2\n")?;
+        let (order, start) = (shop.order(look()?), Instant::now());
+        let stop = AtomicBool::new(false);
+        let done = std::thread::scope(|scope| {
+            let job = scope.spawn(|| push_with(&order, env(), None, &stop));
+            while !server.join("done").exists() && start.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            stop.store(true, Ordering::Release);
+            job.join().unwrap()
+        })?;
+        assert!(
+            matches!(&done, Done::Pushed { broken: true, .. }),
+            "{done:?}"
+        );
+        assert_eq!(shop.on_server("totals"), Some(head));
+        let follows = shop.git(&["config", "branch.totals.merge"])?;
+        assert_eq!(follows, "refs/heads/main");
+        shop.git(&["switch", "-q", "main"])?;
 
         // The connection breaks after the server took it.
         script(

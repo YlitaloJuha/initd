@@ -246,7 +246,8 @@ pub(super) fn server_links(report: &str) -> Vec<String> {
         .lines()
         .filter_map(|line| line.strip_prefix("remote:"));
     for word in lines.flat_map(str::split_whitespace) {
-        let web = word.starts_with("https://") || word.starts_with("http://");
+        // A server writes other letters as %…. As they are, they could hide where it leads.
+        let web = word.is_ascii() && (word.starts_with("https://") || word.starts_with("http://"));
         if web && Url::parse(word).is_ok() && !links.iter().any(|link| link == word) {
             links.push(word.into());
         }
@@ -333,13 +334,11 @@ mod tests {
             ]
         );
         let gitea = "remote: Create a new pull request for 'fix':\n\
-            remote:   https://git.example.com/mira/shop/compare/main...fix\nTo https://git.example.com/no";
+            remote:   https://git.example.com/mira/shop/pulls/new/fix\nTo https://git.example.com/no";
         let found = server_links(gitea);
-        assert_eq!(
-            found,
-            ["https://git.example.com/mira/shop/compare/main...fix"]
-        );
-        let other = "remote: file:///etc/passwd javascript:x https:// https://[ see docs\nok";
+        assert_eq!(found, ["https://git.example.com/mira/shop/pulls/new/fix"]);
+        let other = "remote: file:///etc/passwd javascript:x https:// https://[ see docs \
+            https://git.example.com/\u{202e}moc.live\nok";
         assert!(server_links(other).is_empty());
     }
 }

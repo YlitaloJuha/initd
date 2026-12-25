@@ -146,7 +146,7 @@ pub(super) fn readable(text: &str) -> bool {
 }
 
 /// The text as it is, except that what would not show is spelled out as \u{…}.
-pub(super) fn visible(text: &str, keep: &[char]) -> String {
+pub(crate) fn visible(text: &str, keep: &[char]) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         // escape_debug also spells out accents and vowel signs, which do show.
