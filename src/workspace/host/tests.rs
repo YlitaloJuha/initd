@@ -849,6 +849,22 @@ mod with_tools {
         )?;
         let page = shop.look(gh(tool))?;
         assert_eq!(page.trouble.as_deref(), Some("The host gave no list"));
+
+        shop.git(&[
+            "remote",
+            "set-url",
+            "origin",
+            "git@gitlab.com:mira/shop.git",
+        ])?;
+        let own = json!({ "id": 7, "path_with_namespace": "mira/shop",
+            "web_url": "https://gitlab.com/mira/shop", "default_branch": "main" });
+        let there = "GET gitlab.com projects/7/merge_requests?scope=all&state=all&per_page=50&source_branch=fix";
+        let answers = vec![
+            ("GET gitlab.com projects/mira%2Fshop", 0, own),
+            (there, 0, json!({ "message": "Moved" })),
+        ];
+        let page = shop.look(glab(shop.tool("glab", &["gitlab.com"], answers)?))?;
+        assert_eq!(page.trouble.as_deref(), Some("The host gave no list"));
         Ok(())
     }
 
