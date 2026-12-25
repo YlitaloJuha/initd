@@ -16,6 +16,8 @@ egui draws one glyph for each character and never joins a sequence into one pict
 - The letters of a flag stand close together, so 🇫🇮 reads as FI.
 - The frame of a key goes around the digit before it, as in 1️⃣.
 
+The emoji icon font keeps the signs that Noto Emoji puts in a black box, such as ⏺ ⏸ ▶ ➡ ♾ ☯, as programs use them as plain signs. The script lists them. The same input files always give the same fonts, byte for byte.
+
 The [tests](../../src/ui/tests/emoji.rs) check this in every text font.
 
 After changing these assets regenerate the release notices with `python3 scripts/release-notices.py` and verify with `python3 scripts/release-notices.py --check`.

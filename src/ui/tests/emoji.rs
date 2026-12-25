@@ -155,6 +155,20 @@ fn selected_emoji_are_copied_and_quoted_as_they_were_written() -> Result<()> {
 }
 
 #[test]
+fn plain_signs_are_not_put_in_a_box() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    render(&mut app, &ctx, SIZE, 0.);
+    for family in families() {
+        for sign in "⏺⏸⏹⏭♾☯▶➡".chars() {
+            // The pictures of Noto Emoji, box and all, are 1.27 as wide as the text is high.
+            let width = laid_out(&ctx, &sign.to_string(), family.clone()).size().x;
+            assert!(width < 24., "{sign} {width}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn keys_and_clicks_in_the_message_box_treat_a_sequence_as_one_character() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     let mut time = 0.;
@@ -215,7 +229,7 @@ pub(super) fn shots(draw: &mut Draw) -> Result<()> {
         #[cfg(any(windows, target_os = "macos"))]
         {
             drop(app.dock.failed_terminal());
-            app.dock.print("\x1b[2J\x1b[H✅ build  |\r\n⚠️ lint   |\r\n🧪 12     |\r\n🛠️ 🗑️ ⏱️ ❤️ |\r\n1️⃣ 2️⃣ 🇫🇮 |\r\n👍🏽 👩‍💻 |\r\n一二三四 |\r\n12345678 |");
+            app.dock.print("\x1b[2J\x1b[H✅ build  |\r\n⚠️ lint   |\r\n⏺ ⏸ ⏵⏵ on |\r\n🛠️ 🗑️ ⏱️ ❤️ |\r\n1️⃣ 2️⃣ 🇫🇮 |\r\n👍🏽 👩‍💻 |\r\n一二三四 |\r\n12345678 |");
             draw(&mut app, &format!("emoji-terminal-{theme}"), SIZE)?;
         }
     }

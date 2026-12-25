@@ -20,6 +20,9 @@ FLAG_LETTERS = range(0x1F1E6, 0x1F200)
 SKIN_TONES = range(0x1F3FB, 0x1F400)
 VARIATIONS = range(0xFE00, 0xFE10)
 TAGS = range(0xE0020, 0xE0080)
+# Noto draws these in white on a black box. The icon font has the plain sign that programs mean,
+# such as the bullet ⏺ and the ⏸ of Claude Code.
+BOXED = set(map(ord, "⏏⏩⏪⏭⏮⏸⏹⏺▶☦☪☮☯☸♾♿⚛✝✡➡⬅⬆⬇"))
 
 
 def chars(path):
@@ -76,10 +79,11 @@ fallbacks = [UPSTREAM / f"{name}.ttf" for name in ("Hack-Regular", "Ubuntu-Light
 hack, ubuntu, icons = map(chars, fallbacks)
 # Text falls back from Inter, code from JetBrains Mono and then Hack.
 both = (mono | hack) & inter | IGNORED
-noto = TTFont(NOTO_EMOJI)
+noto = TTFont(NOTO_EMOJI, recalcTimestamp=False)  # The same input always gives the same file.
 # Joiners are egui's own, and the private characters stand for old emoji of Japanese phones.
 emoji = {c for c in noto.getBestCmap() if c > 0x20 and c != 0x200D and not 0xFE000 <= c < 0xFF000}
-emoji = emoji - both - ubuntu | {*VARIATIONS, *TAGS}
+emoji = emoji - both - ubuntu - BOXED | {*VARIATIONS, *TAGS}
+assert BOXED <= icons
 write(fallbacks[0], hack - mono)
 write(fallbacks[1], ubuntu - both)
 write(fallbacks[2], icons - both - ubuntu - emoji)
