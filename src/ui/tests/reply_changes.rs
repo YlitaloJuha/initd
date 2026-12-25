@@ -408,6 +408,22 @@ fn a_turn_never_waits_long_or_fails_because_of_the_copies() -> Result<()> {
     Ok(())
 }
 
+/// A server that the agent started can keep the provider running for days.
+#[test]
+fn old_copies_are_deleted_while_the_provider_runs_on() -> Result<()> {
+    for p in BOTH {
+        let (_f, _dir, mut app, ctx) = super::background::stand_in()?;
+        let old = app.changes_dir().join("old");
+        fs::create_dir_all(&old)?;
+        let month = Duration::from_secs(31 * 24 * 60 * 60);
+        fs::File::open(&old)?.set_modified(std::time::SystemTime::now() - month)?;
+        send(&mut app, &ctx, p, "bg-stay")?;
+        until(&mut app, &ctx, |_| !old.exists());
+        until(&mut app, &ctx, |a| a.background_jobs.contains_key(&(0, p)));
+    }
+    Ok(())
+}
+
 /// What a person has in the folder: every link, folder and file with its mode and content.
 fn disk(root: &Path) -> BTreeMap<String, (u32, Vec<u8>)> {
     use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};

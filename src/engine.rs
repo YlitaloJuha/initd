@@ -319,11 +319,14 @@ impl Prepared {
         let begin = || turns::begin(folders, store.as_ref()?);
         let before = RefCell::new(begin());
         let finish = || {
+            let Some(store) = store.clone() else { return };
             if let Some(before) = before.take()
-                && let Some(changes) = store.as_ref().and_then(|s| turns::finish(before, s))
+                && let Some(changes) = turns::finish(before, &store)
             {
                 bus.send(Event::Changed(p, changes));
             }
+            // Not when the provider ends, because that can take days.
+            thread::spawn(move || turns::prune(&store));
         };
         let emit = |signal| {
             match signal {
@@ -352,9 +355,6 @@ impl Prepared {
             .map(|e| format!("{e:#}"));
         finish();
         bus.send(Event::Finished(p, error));
-        if let Some(store) = &store {
-            turns::prune(store);
-        }
         Ok(())
     }
 }
