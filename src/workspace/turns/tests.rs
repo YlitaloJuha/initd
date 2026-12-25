@@ -224,3 +224,33 @@ fn an_undo_that_is_cut_short_can_be_taken_back_and_repeated() -> Result<()> {
     }
     Ok(())
 }
+
+/// Git tells by the second and the size whether a file was written again since it was read.
+#[test]
+fn a_file_written_twice_in_a_second_comes_back_as_it_was() -> Result<()> {
+    let p = Project::new("echo Base > a.txt; for n in $(seq 30); do mkfile -n 10m big$n; done")?;
+    let at = |part: Duration| loop {
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        if (part..part + Duration::from_millis(9))
+            .contains(&Duration::from_nanos(now.unwrap().subsec_nanos().into()))
+        {
+            break;
+        }
+        thread::sleep(Duration::from_millis(3));
+    };
+    at(Duration::from_millis(650));
+    p.sh("echo Base > a.txt")?;
+    let before = thread::scope(|s| {
+        // The large files keep Git busy until the next second.
+        s.spawn(|| {
+            at(Duration::from_millis(940));
+            p.sh("echo Mine > a.txt").unwrap();
+        });
+        begin(std::slice::from_ref(&p.root), &p.store)
+    });
+    finish(before.context("No reading")?, &p.store);
+    let id = p.reply("sleep 1; echo Agent > a.txt")?;
+    p.undo(&id, false)?;
+    assert_eq!(fs::read_to_string(p.root.join("a.txt"))?, "Mine\n");
+    Ok(())
+}

@@ -330,6 +330,11 @@ fn take(root: &Path, store: &Path, before: Option<&Shot>) -> Result<Option<Shot>
         let names: Vec<_> = files.keys().map(String::as_str).collect();
         // Only IDs for now. Writing would also touch the person's objects.
         let ids = read(&cache, root, "index", &["--info-only"], &names)?;
+        // Git reads a file again that is younger than the index. It compares whole seconds and
+        // the size, so what is written while it reads could look like what it has read.
+        if let Ok(index) = fs::File::options().write(true).open(cache.join("index")) {
+            index.set_modified(began)?;
+        }
         files.retain(|name, saved| {
             let id = ids.get(name);
             saved.oid = id.cloned().unwrap_or_default();
