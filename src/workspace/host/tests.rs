@@ -333,14 +333,14 @@ args = sys.argv[1:]
 assert os.listdir('.') == [], 'it runs in an empty folder'
 assert os.environ['GH_PROMPT_DISABLED'] and 'GH_REPO' not in os.environ
 if args[:3] == ['auth', 'status', '--hostname']:
-    sys.exit(0 if args[3:] == [args[3]] and args[3] in data['hosts'] else 1)
+    sys.exit(0 if args[3:] == [args[3]] and args[3] in data['hosts'] else 'run auth login first')
 assert args[:2] == ['api', '--hostname'] and args[3] == '--method', args
 question, rest, body = f'{args[4]} {args[2]} {args[5]}', args[6:], None
 if rest:
     assert rest[:3] == ['--header', 'Content-Type: application/json', '--input'], rest
     body = json.load(open(rest[3]))
 if args[2] not in data['hosts']:
-    sys.exit('run auth login first')
+    sys.exit('no call before the sign-in')
 log = open(here + '.log', 'a+')
 log.seek(0)
 before = sum(json.loads(line)[0] == question for line in log)
@@ -826,7 +826,55 @@ mod with_tools {
             gh: Some(shop.tool("gh", &["git.example.com"], vec![])?),
             glab: Some(shop.tool("glab", &["git.example.com"], vec![])?),
         };
-        assert_eq!(shop.look(both)?.kind, None);
+        assert_eq!(shop.look(both.clone())?.kind, None);
+
+        // A link of the server is only a hint, and nothing is asked there because of it.
+        let both = Tools {
+            gh: Some(shop.tool("gh", &[], vec![])?),
+            ..both
+        };
+        let mut ask = shop.ask(Tools { glab: None, ..both })?;
+        ask.links = vec!["https://git.example.com/mira/shop/pull/new/fix".into()];
+        let page = look(&ask, &NO)?;
+        assert_eq!((page.kind, page.guess), (Some(Kind::GitHub), true));
+        assert_eq!(page.ready, Ready::Off("run auth login first".into()));
+        Ok(())
+    }
+
+    /// `glab` and `gh` take these from the terminal that initd was started in.
+    #[test]
+    fn no_token_or_server_of_the_terminal_reaches_a_tool() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        let tool = dir.path().join("tool");
+        fs::write(&tool, "#!/bin/sh\nenv\n")?;
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o700))?;
+        let names = [
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_ENTERPRISE_TOKEN",
+            "GH_HOST",
+            "GITLAB_TOKEN",
+            "GITLAB_ACCESS_TOKEN",
+            "OAUTH_TOKEN",
+            "GITLAB_API_HOST",
+            "GITLAB_URI",
+            "GITLAB_HOST",
+            "GLAB_ENABLE_CI_AUTOLOGIN",
+        ];
+        let mut env: own_git::Env = names.map(|name| (name, "elsewhere".into())).into();
+        env.push(("HTTPS_PROXY", "kept".into()));
+        let api = Api {
+            kind: Kind::GitLab,
+            tool,
+            host: "git.example.com".into(),
+            env,
+        };
+        let (_, out, _) = api.run(&[], 20, &NO)?;
+        let out = String::from_utf8(out)?;
+        assert!(
+            out.contains("HTTPS_PROXY=kept") && !out.contains("elsewhere"),
+            "{out}"
+        );
         Ok(())
     }
 }

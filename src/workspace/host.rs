@@ -397,7 +397,20 @@ impl Api {
         let mut cmd = process::command(&self.tool);
         cmd.current_dir(empty.path()).args(args);
         cmd.envs(self.env.iter().map(|(name, value)| (name, value)));
+        // Another server, or a token that goes to any server. `gh` sends GH_TOKEN to GitHub only.
         for name in [
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_ENTERPRISE_TOKEN",
+            "GITLAB_TOKEN",
+            "GITLAB_ACCESS_TOKEN",
+            "OAUTH_TOKEN",
+            "GLAB_IS_OAUTH2",
+            "GLAB_ENABLE_CI_AUTOLOGIN",
+            "GITLAB_API_HOST",
+            "GITLAB_SUBFOLDER",
+            "GLAB_API_PROTOCOL",
+            "API_PROTOCOL",
+            "GITLAB_URI",
             "GH_HOST",
             "GH_REPO",
             "GH_DEBUG",
@@ -407,6 +420,7 @@ impl Api {
             "GL_HOST",
             "GITLAB_REPO",
             "GITLAB_GROUP",
+            "GLAB_DEBUG",
             "GLAB_DEBUG_HTTP",
             "DEBUG",
         ] {
@@ -428,10 +442,15 @@ impl Api {
         Ok((status, out, String::from_utf8_lossy(&err).into_owned()))
     }
 
-    fn signed_in(&self, stop: &AtomicBool) -> bool {
+    /// Nothing else is asked before this, because a host can be a guess.
+    fn signed_in(&self, stop: &AtomicBool) -> Result<()> {
         let args = ["auth", "status", "--hostname", &self.host];
-        let answer = self.run(&args, 40, stop);
-        answer.is_ok_and(|(status, ..)| status.success())
+        let (status, out, err) = self.run(&args, 40, stop)?;
+        if !status.success() {
+            let text = format!("{}\n{err}", String::from_utf8_lossy(&out));
+            bail!(visible(own_git::readable(&text).trim(), &['\n']));
+        }
+        Ok(())
     }
 
     /// Both tools take the same options. A body goes through a file, so no letter in it means
@@ -657,7 +676,7 @@ pub(crate) fn look(look: &Look, stop: &AtomicBool) -> Result<Page> {
     if page.kind.is_none() {
         let mut there = [Kind::GitHub, Kind::GitLab]
             .into_iter()
-            .filter(|kind| api(*kind).is_some_and(|api| api.signed_in(stop)));
+            .filter(|kind| api(*kind).is_some_and(|api| api.signed_in(stop).is_ok()));
         // Two that know it say nothing.
         page.kind = there.next().filter(|_| there.next().is_none());
         signed = page.kind.is_some();
@@ -676,14 +695,15 @@ pub(crate) fn look(look: &Look, stop: &AtomicBool) -> Result<Page> {
     if kind.tool().is_some() {
         page.ready = Ready::Missing;
         if let Some(api) = api(kind) {
-            match repo(&api, &at.path, stop) {
-                Ok((own, original)) => {
+            let ready = if signed { Ok(()) } else { api.signed_in(stop) };
+            match ready.map(|()| repo(&api, &at.path, stop)) {
+                Ok(Ok((own, original))) => {
                     page.ready = Ready::Yes;
                     page.repo = own;
                     parent = original;
                     page.api = Some(api);
                 }
-                Err(e) if signed || api.signed_in(stop) => {
+                Ok(Err(e)) => {
                     page.ready = Ready::Yes;
                     page.trouble = Some(e.to_string());
                 }
