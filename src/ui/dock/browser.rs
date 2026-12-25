@@ -864,8 +864,10 @@ impl Browser {
         match run.step {
             Step::Check(_) => {
                 run.frames = self.framed.clone();
-                let used = self.need(&run.request.action).0 == Need::Use;
-                let allowed = run.agent.rights.free && !used;
+                let allowed = match self.need(&run.request.action).0 {
+                    Need::Use => run.agent.rights.uses_freely(cfg!(windows)),
+                    _ => run.agent.rights.free,
+                };
                 let next = if run.approved.is_some() || allowed {
                     Step::Act
                 } else if picture && foreign && !self.frames_of_others(&run.agent).is_empty() {

@@ -97,6 +97,13 @@ impl Rights {
         Self { free, ask, act }
     }
 
+    /// Whether clicking and typing need no question either. On Windows nobody
+    /// has tried yet that an agent's action leaves the keyboard alone, so
+    /// there they always ask.
+    pub(crate) fn uses_freely(self, windows: bool) -> bool {
+        self.free && self.act && !windows
+    }
+
     /// Only what both modes allow.
     pub(crate) fn stricter(self, other: Self) -> Self {
         Self {
@@ -141,10 +148,6 @@ pub(crate) struct Agent {
 
 impl Agent {
     /// `strict` is for one action that session access does not cover.
-    ///
-    /// Clicking and typing ask every time in every mode. A page can show a
-    /// password after a click, and the password lock does not notice all of
-    /// them yet.
     pub(crate) fn decide(&self, need: Need, address: &str, strict: bool) -> Verdict {
         let Some(place) = Place::of(address) else {
             return Verdict::Refuse("Open a web page first.".into());
@@ -163,6 +166,8 @@ impl Agent {
                      that never asks. Do not retry. The user can choose another mode."
                         .into(),
                 )
+            } else if self.rights.uses_freely(cfg!(windows)) {
+                Verdict::Allow
             } else {
                 Verdict::Ask { session: false }
             };
@@ -287,6 +292,8 @@ mod tests {
                 let free = matches!(*mode, "bypassPermissions" | "danger-full-access");
                 let silent = matches!(*mode, "dontAsk" | "never");
                 let reader = matches!(*mode, "plan" | "read-only");
+                assert_eq!(agent.rights.uses_freely(false), free, "{name}");
+                assert!(!agent.rights.uses_freely(true), "{name} on Windows");
                 for given in [false, true] {
                     if given {
                         allow(&session, provider, place(page));
@@ -309,12 +316,13 @@ mod tests {
                             assert_eq!(verdict, Verdict::Ask { session: !given }, "{name}");
                         }
                     }
-                    // Until the lock notices every shown password, no mode and
-                    // no answer lets an agent click or type without a question.
+                    // No answer lets an agent click or type without a question.
                     for address in [page, "http://localhost:5173/"] {
                         let verdict = agent.decide(Need::Use, address, false);
                         if silent || reader {
                             assert!(refused(verdict), "{name}");
+                        } else if free && !cfg!(windows) {
+                            assert_eq!(verdict, Verdict::Allow, "{name}");
                         } else {
                             assert_eq!(verdict, ASK_ONCE, "{name}");
                         }

@@ -465,7 +465,7 @@ fn session_access_reads_until_it_is_removed_and_clicks_always_ask() {
 }
 
 #[test]
-fn full_access_asks_only_before_a_click_and_keeps_every_limit() {
+fn full_access_never_asks_and_keeps_every_limit() {
     for (provider, mode) in [
         (Provider::Claude, "bypassPermissions"),
         (Provider::Codex, "danger-full-access"),
@@ -475,7 +475,8 @@ fn full_access_asks_only_before_a_click_and_keeps_every_limit() {
             let mut tab = Tab::mode(address, provider, mode);
             let asked = tab.ask(action.clone());
             match action {
-                Task::Click { .. } | Task::Type { .. } => {
+                // Nobody has tried the keyboard rule on Windows yet.
+                Task::Click { .. } | Task::Type { .. } if cfg!(windows) => {
                     tab.look(json!({"kind":"button", "label":"Pay"}));
                     assert!(!tab.questions[0].session && tab.step() == "none");
                     continue;
@@ -485,9 +486,37 @@ fn full_access_asks_only_before_a_click_and_keeps_every_limit() {
                     // Not even a card number on the page is asked about.
                     tab.check("0");
                     assert_eq!(tab.step(), "act", "{action:?}");
+                    let used = matches!(action, Task::Click { .. } | Task::Type { .. });
+                    assert_eq!(tab.browser.taken, usize::from(used), "{action:?}");
                 }
             }
             assert!(tab.questions.is_empty());
+        }
+        let used = || {
+            let all = every_action().into_iter();
+            all.filter(|a| matches!(a, Task::Click { .. } | Task::Type { .. }))
+        };
+        for action in used() {
+            // An empty password field is on show, or one that the page filled in.
+            for seen in ["18", "8"] {
+                let mut tab = Tab::mode(address, provider, mode);
+                let asked = tab.ask(action.clone());
+                tab.check(seen);
+                assert!(asked.answer().is_err() && tab.step() == "none");
+                assert!(tab.questions.is_empty() && tab.browser.taken == 0);
+            }
+            // The user enters a password while the page is checked.
+            let mut tab = Tab::mode("https://full-typing.test/", provider, mode);
+            let asked = tab.ask(action.clone());
+            tab.send(PASSWORD);
+            assert_eq!(asked.answer(), Err(Refusal::Password.to_string()));
+            assert!(tab.step() == "none" && tab.browser.taken == 0);
+            #[cfg(target_os = "macos")]
+            {
+                let mut tab = Tab::mode(address, provider, mode);
+                tab.send(Event::Choosing(true));
+                assert_eq!(tab.ask(action).answer(), Err(CHOOSING.into()));
+            }
         }
         for action in every_action() {
             let mut tab = Tab::mode(address, provider, mode);
