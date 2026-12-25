@@ -158,6 +158,42 @@ pub fn bold() -> egui::FontFamily {
     egui::FontFamily::Name("title".into())
 }
 
+type SystemFont = (&'static str, egui::FontFamily, egui::FontData);
+
+/// The system's own fonts, read once and kept until initd closes. egui copies
+/// a font that it is given to own, which would hold each in memory twice.
+fn system_fonts() -> &'static [SystemFont] {
+    use egui::FontFamily::{Monospace, Proportional};
+    static FONTS: std::sync::OnceLock<Vec<SystemFont>> = std::sync::OnceLock::new();
+    FONTS.get_or_init(|| {
+        let (path, faces) = if cfg!(windows) {
+            let system = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
+            let faces = [
+                ("segoeui.ttf", 0, Proportional),
+                ("seguisb.ttf", 0, bold()),
+                ("consola.ttf", 0, Monospace),
+            ];
+            (PathBuf::from(system).join("Fonts"), faces)
+        } else {
+            let faces = [
+                ("SFNS.ttf", 0, Proportional),
+                ("HelveticaNeue.ttc", 1, bold()),
+                ("Menlo.ttc", 0, Monospace),
+            ];
+            ("/System/Library/Fonts".into(), faces)
+        };
+        faces
+            .into_iter()
+            .filter_map(|(name, index, family)| {
+                let bytes = std::fs::read(path.join(name)).ok()?;
+                let mut font = egui::FontData::from_static(bytes.leak());
+                font.index = index;
+                Some((name, family, font))
+            })
+            .collect()
+    })
+}
+
 fn fonts(ctx: &Context) {
     use egui::{
         FontData, FontDefinitions,
@@ -206,36 +242,11 @@ fn fonts(ctx: &Context) {
     }
     defs.families
         .insert(bold(), defs.families[&Proportional].clone());
-    let path = if cfg!(windows) {
-        PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into()))
-            .join("Fonts")
-    } else {
-        PathBuf::from("/System/Library/Fonts")
-    };
-    let faces = if cfg!(windows) {
-        [
-            ("segoeui.ttf", 0, Proportional),
-            ("seguisb.ttf", 0, bold()),
-            ("consola.ttf", 0, Monospace),
-        ]
-    } else {
-        [
-            ("SFNS.ttf", 0, Proportional),
-            ("HelveticaNeue.ttc", 1, bold()),
-            ("Menlo.ttc", 0, Monospace),
-        ]
-    };
     // Keep local fallbacks for symbols missing from the primary fonts.
-    for (name, index, family) in faces {
-        if let Ok(bytes) = std::fs::read(path.join(name)) {
-            let mut font = FontData::from_owned(bytes);
-            font.index = index;
-            defs.font_data.insert(name.into(), font.into());
-            defs.families
-                .entry(family)
-                .or_default()
-                .insert(0, name.into());
-        }
+    for (name, family, font) in system_fonts() {
+        defs.font_data.insert((*name).into(), font.clone().into());
+        let names = defs.families.entry(family.clone()).or_default();
+        names.insert(0, (*name).into());
     }
     // Keep platform fallback glyphs for names, paths and non-Latin scripts.
     // Inter is bundled so Windows and macOS measure each control consistently.
