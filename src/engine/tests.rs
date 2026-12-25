@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::{BOTH, Draft, Order, normalise};
+use crate::model::{BOTH, Draft, Link, Order, normalise};
 use std::{fs, os::unix::fs::PermissionsExt, time::Instant};
 
 pub(crate) struct Fixture {
@@ -540,6 +540,28 @@ fn a_missing_mcp_server_is_mentioned_once_in_each_chat() -> Result<()> {
         {"threadId":"codex-thread","name":"notion","status":"failed","error":"Expired",
             "failureReason":"reauthenticationRequired"},
     ]);
+    // All of them, whatever their state, without those that initd brings itself.
+    let known = [
+        vec![
+            ("claude.ai Google Drive", Link::SignIn),
+            ("github", Link::Failed),
+            ("claude.ai Gmail", Link::SignIn),
+            ("docs", Link::Connected),
+            ("slow", Link::Starting),
+        ],
+        vec![
+            ("codex_apps", Link::Failed),
+            ("old", Link::Unclear),
+            ("private", Link::Failed),
+            ("linear", Link::SignIn),
+            ("notion", Link::SignIn),
+        ],
+    ];
+    let known = known.map(|all| {
+        all.into_iter()
+            .map(|(n, l)| (n.to_owned(), l))
+            .collect::<Vec<_>>()
+    });
     let use_mcp = "Run claude in a terminal and use /mcp.";
     let drives = "claude.ai Google Drive, claude.ai Gmail";
     for (p, mut servers, expected) in [
@@ -571,6 +593,8 @@ fn a_missing_mcp_server_is_mentioned_once_in_each_chat() -> Result<()> {
                 assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
                 assert_eq!(s.history.last().unwrap().body, "hello");
                 assert_eq!(remarks(&s), expected);
+                assert_eq!(s.connectors[p as usize].as_deref(), Some(&known[p as usize][..]));
+                assert_eq!(s.connectors[model::other(p) as usize], None);
             }
             // The same server with another problem is news.
             let before = servers.clone();

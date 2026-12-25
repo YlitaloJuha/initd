@@ -15,6 +15,7 @@ enum Target {
     Message(usize, usize),
     Line(crate::locations::Location),
     Panel(Tab),
+    Info,
     Stack(stacks::Kind),
     Window(Dialog),
     ProviderUpdates,
@@ -43,6 +44,7 @@ impl Target {
             Self::Panel(Tab::Sessions) => (Icon::Sessions, Some("3")),
             Self::Panel(Tab::Agents) | Self::Stack(stacks::Kind::Agents) => (Icon::Sparkle, None),
             Self::Stack(stacks::Kind::Files) => (Icon::Media, None),
+            Self::Info => (Icon::Details, None),
             Self::Window(Dialog::Code) => (Icon::CodeIndex, None),
             Self::Window(Dialog::Stats) => (Icon::Chart, Some("U")),
             Self::Window(Dialog::Schedule) => (Icon::Automation, None),
@@ -119,6 +121,10 @@ impl App {
                 Target::Stack(stacks::Kind::Files),
             ),
             ("Chat agent list", Target::Stack(stacks::Kind::Agents)),
+            (
+                "Session info · Folders, branch, connectors, files and changes",
+                Target::Info,
+            ),
             (
                 "Usage · Tokens, cost and limits",
                 Target::Window(Dialog::Stats),
@@ -458,6 +464,10 @@ impl App {
                 Target::Line(at) => self.open_at(ctx, at.path.clone(), Some(at)),
                 Target::Panel(t) => self.show_tab(ctx, t),
                 Target::Stack(kind) => self.show_stack(ctx, kind),
+                Target::Info => {
+                    self.hide_chat = false;
+                    self.info.reveal();
+                }
                 Target::Window(Dialog::Code) => {
                     self.explore_code(Default::default(), String::new())
                 }

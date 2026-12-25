@@ -832,7 +832,7 @@ fn copy_code(ui: &mut Ui, source: &str) {
     copy_control(ui, r, resp, source, "Copy code", true);
 }
 
-fn copy_control(
+pub(super) fn copy_control(
     ui: &Ui,
     r: egui::Rect,
     resp: egui::Response,

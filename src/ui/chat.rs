@@ -746,6 +746,7 @@ impl App {
 
     pub(super) fn chat(&mut self, ui: &mut Ui, ctx: &Context) {
         self.sync_stacks();
+        self.leave_info(ctx);
         let index = self.desk.active;
         let s = self.desk.session();
         let show_file = self.explorer[&index].active.is_some();
@@ -865,6 +866,7 @@ impl App {
                 });
             self.composer_area = Some(panel.response.rect);
             self.transcript(ui, ctx, margin);
+            self.session_info(ctx, content);
         });
     }
 
@@ -1325,9 +1327,17 @@ impl App {
             .fill(colors().bar)
             .stroke(Stroke::new(1_f32, outline))
             .show(ui, |ui| {
-                ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing = egui::vec2(2., 3.);
                 let width = ui.available_width();
+                let corner = ui.max_rect().right_top();
+                let corner = egui::Rect::from_min_size(corner - vec2(24., 0.), vec2(24., 24.));
+                self.focus_prompt |= info::button(ui, &mut self.info, corner);
+                // What starts beside the button leaves room for it.
+                let beside = |ui: &mut Ui| {
+                    let free = ui.cursor().top() >= corner.bottom();
+                    ui.set_max_width(if free { width } else { width - 28. });
+                };
+                beside(ui);
                 let target=model::addressed(&s.draft.text).map(|(p,_)|p);
                 if s.draft.group.as_ref().is_some_and(|(p,_)|Some(*p)!=target){s.draft.group=None;}
                 let peer=crate::coordination::invited(&s.draft.text,target.unwrap_or(s.order.primary()));
@@ -1358,6 +1368,7 @@ impl App {
                         }else if width>490. {ui.label(label("Mention one or both"));}
                     });
                 }
+                beside(ui);
                 let p = s.order.route.provider();
                 let i = p as usize;
                 let freehand = self.desk.freehand_models[i].contains(&s.order.profiles[i].model);
@@ -1367,6 +1378,7 @@ impl App {
                     let has_thread = thread.id.is_some();
                     compact |= context_settings(ui, &usage, has_thread, &mut s.order.profiles[i]);
                 }
+                beside(ui);
                 let profile = &s.order.profiles[i];
                 let text = if profile.includes_project(&s.folders) {
                     self.desk
@@ -1399,6 +1411,7 @@ impl App {
                         changed |= self.documents.control(ui, s, &self.store.dir);
                     });
                 }
+                beside(ui);
                 if !text.is_empty() {
                     let preview = if s.draft.text.trim_start().starts_with('/') {
                         "Commands skip macros.".into()
@@ -1408,6 +1421,7 @@ impl App {
                     ui.add(egui::Label::new(label(preview)).truncate())
                         .on_hover_text(text);
                 }
+                beside(ui);
                 if !s.draft.images.is_empty() {
                     let mut remove = None;
                     ui.horizontal_wrapped(|ui| {
@@ -1437,6 +1451,7 @@ impl App {
                     suggestion_hint = format!("{text}   ⇥ Tab");
                     suggestion_hint.as_str()
                 } else { hint };
+                beside(ui);
                 let edit = draft_field(ui, &mut s.draft.text, session_id, chat_size, hint, 5);
                 if edit.changed() {
                     s.suggestion = None;
@@ -1450,6 +1465,7 @@ impl App {
                     self.focus_prompt = false;
                 }
                 changed |= edit.changed();
+                ui.set_width(width);
                 let area = ui.available_rect_before_wrap();
                 let send =
                     egui::Rect::from_min_size(area.right_top() - vec2(32., 0.), vec2(32., 32.));
