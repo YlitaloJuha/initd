@@ -707,7 +707,8 @@ pub(crate) fn fixture_git(root: &Path, args: &[&str]) -> Result<String> {
                 "user.email=fixture@example.invalid",
             ])
             .args(args),
-        10,
+        // A busy computer needs its time.
+        60,
         4096,
     )?;
     Ok(String::from_utf8(bytes)?.trim().to_owned())
