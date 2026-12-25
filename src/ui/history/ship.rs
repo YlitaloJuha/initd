@@ -182,10 +182,7 @@ impl Push {
         match &self.look {
             None if self.asking.is_none() => ask = Some(Ask::Refresh),
             None => {
-                ui.horizontal(|ui| {
-                    Flick::busy(ui);
-                    ui.label(label("Asking the server what it has…"));
-                });
+                dots::line(ui, Sign::Load, label("Asking the server what it has…"));
             }
             Some(Err(why)) => {
                 ui.colored_label(colors().warn, "Nothing can be pushed now");
@@ -418,8 +415,10 @@ impl Push {
                     )
                 };
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    if self.running() || self.asking.is_some() {
-                        Flick::busy(ui);
+                    if let Some(stopping) = stopping {
+                        dots::show(ui, (!stopping).then_some(Sign::Work));
+                    } else if self.asking.is_some() {
+                        dots::show(ui, Sign::Load);
                     }
                     ui.add(egui::Label::new(label(&text).color(ink)).truncate())
                         .on_hover_text(text);

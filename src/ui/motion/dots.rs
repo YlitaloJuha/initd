@@ -5,6 +5,7 @@
 //! hears. Something with a known progress shows that instead.
 
 use super::*;
+use crate::engine::Doing;
 use egui::{Painter, Pos2, Rect, Vec2, pos2};
 
 /// Beside small text, such as in a tab.
@@ -34,20 +35,12 @@ pub(in crate::ui) enum Sign {
 }
 
 impl Sign {
-    /// What a turn is doing. None while it waits for a person or stops.
+    /// What a turn is doing. None while it waits for a person, stops or is stuck.
     pub(in crate::ui) fn of(job: &Job) -> Option<Self> {
-        if job.stopping() || job.waiting_on_user() {
-            return None;
-        }
-        let live = &job.sides[job.route.provider() as usize];
-        // Quick steps follow each other. The pattern does not change for them.
-        let step = |s: &crate::engine::Step| s.open() && s.time().as_secs_f64() >= DELAY;
-        // Or only its commands are left in the background.
-        let left = !job.working() && !job.waiting_on_peer();
-        Some(if left || live.steps.iter().any(step) {
-            Self::Work
-        } else {
-            Self::Think
+        Some(match job.doing()? {
+            Doing::Thinking => Self::Think,
+            Doing::Reading => Self::Load,
+            Doing::Running => Self::Work,
         })
     }
 
@@ -89,7 +82,23 @@ fn measures(size: f32, zoom: f32) -> (f32, f32) {
     let side = (size * zoom).floor();
     let gap = (side / 14.).round().max(1.);
     let dots = f32::from(SIDE);
-    (((side - gap * (dots - 1.)) / dots).floor().max(1.), gap)
+    // A dot of one pixel is lost between the others, so a small grid grows a pixel instead.
+    (((side - gap * (dots - 1.)) / dots).floor().max(2.), gap)
+}
+
+/// The number of the picture to draw, for all that moves in steps while something runs. It asks for
+/// the next one. None while it has to stand still.
+pub(in crate::ui) fn step(ctx: &Context) -> Option<u64> {
+    if !on(ctx) || !ctx.input(|i| i.focused) {
+        return None;
+    }
+    // egui wakes one frame early, which would draw the old picture again,
+    // and so would a wake that rounding puts just before the next one.
+    let (time, early) = ctx.input(|i| (i.time, f64::from(i.predicted_dt)));
+    let steps = time / STEP;
+    let wait = (1. - steps.fract()) * STEP + 0.001 + early;
+    ctx.request_repaint_after(Duration::from_secs_f64(wait));
+    Some(steps as u64)
 }
 
 /// For something that has gone on for a while, such as the turn of an agent.
@@ -99,18 +108,7 @@ pub(in crate::ui) fn paint(p: &Painter, center: Pos2, size: f32, sign: Sign) {
     if !p.is_visible() || !p.clip_rect().intersects(slot) {
         return;
     }
-    let ctx = p.ctx();
-    let step = if on(ctx) && ctx.input(|i| i.focused) {
-        // egui wakes one frame early, which would draw the old picture again,
-        // and so would a wake that rounding puts just before the next one.
-        let (time, early) = ctx.input(|i| (i.time, f64::from(i.predicted_dt)));
-        let ticks = time / STEP;
-        let wait = (1. - ticks.fract()) * STEP + 0.001 + early;
-        ctx.request_repaint_after(Duration::from_secs_f64(wait));
-        (ticks as u64 % u64::from(LOOP)) as u8
-    } else {
-        sign.still()
-    };
+    let step = step(p.ctx()).map_or(sign.still(), |n| (n % u64::from(LOOP)) as u8);
     let zoom = p.pixels_per_point();
     let (dot, gap) = measures(size, zoom);
     let side = f32::from(SIDE) * (dot + gap) - gap;
@@ -158,10 +156,13 @@ pub(in crate::ui) fn late(p: &Painter, id: Id, center: Pos2, size: f32, sign: Si
 }
 
 /// The sign in a place of its own, before the text that says what runs. The
-/// place is kept from the start, so nothing moves when the dots show.
-pub(in crate::ui) fn show(ui: &mut Ui, sign: Sign) {
+/// place is kept from the start and also without a sign, so nothing moves when
+/// the dots come or go.
+pub(in crate::ui) fn show(ui: &mut Ui, sign: impl Into<Option<Sign>>) {
     let (id, slot) = ui.allocate_space(Vec2::splat(SIZE));
-    late(ui.painter(), id, slot.center(), SIZE, sign);
+    if let Some(sign) = sign.into() {
+        late(ui.painter(), id, slot.center(), SIZE, sign);
+    }
 }
 
 /// The sign and the text on a line of their own.
@@ -352,7 +353,7 @@ mod tests {
 
     #[test]
     fn dots_are_square_and_sharp_at_every_display_scale() {
-        for zoom in [1., 1.1, 1.25, 1.375, 1.5, 1.75, 2., 2.2, 3.] {
+        for zoom in [0.88, 0.99, 1., 1.1, 1.25, 1.375, 1.5, 1.75, 2., 2.2, 3.] {
             for size in [SMALL, SIZE] {
                 let ctx = Context::default();
                 run(&ctx, input(0., zoom), |_| ());
@@ -369,7 +370,9 @@ mod tests {
                 assert!(dot >= 2. && gap >= 1. && dot > gap, "{size} at {zoom}");
                 let bounds = mesh.calc_bounds().size() * zoom;
                 assert!((bounds.x - bounds.y).abs() < 0.01);
-                assert!(bounds.x <= size * zoom + 0.01 && bounds.x >= size * zoom * 0.8);
+                // Two pixels for each dot can be a little more than the room.
+                let room = (size * zoom).floor().max(11.) + 0.01;
+                assert!(bounds.x <= room && bounds.x >= size * zoom * 0.7);
             }
         }
     }

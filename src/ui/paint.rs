@@ -570,10 +570,7 @@ impl App {
         // A handle of its own leaves the editor free for the tool bar to change.
         let Some(texture) = editor.texture.clone() else {
             let modal = egui::Modal::new("image".into()).show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    Flick::busy(ui);
-                    ui.label("Opening image…");
-                });
+                dots::line(ui, Sign::Load, "Opening image…");
             });
             if modal.should_close() {
                 self.paint.editor = None;

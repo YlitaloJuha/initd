@@ -1195,8 +1195,7 @@ pub(super) fn pulse(job: &Job, live: &crate::engine::Live) -> (String, bool) {
         Some(0..2) => text.push_str("  ·  last activity just now"),
         Some(secs) => text.push_str(&format!("  ·  last activity {} ago", model::span(secs))),
     }
-    let idle = !live.steps.iter().any(|step| step.open());
-    (text, idle && silent.is_some_and(|secs| secs >= 120))
+    (text, live.stalled())
 }
 
 fn activity(ui: &mut Ui, live: &crate::engine::Live, reduce_motion: bool) -> Option<usize> {

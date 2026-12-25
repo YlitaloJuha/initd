@@ -119,12 +119,11 @@ fn tool(
 /// A line that runs along the lower edge of the toolbar while a page loads.
 fn progress(ui: &Ui, y: f32, across: egui::Rangef) {
     let ink = Stroke::new(2_f32, colors().accent);
-    if !motion::on(ui.ctx()) {
+    let Some(step) = dots::step(ui.ctx()) else {
         ui.painter().hline(across, y, ink);
         return;
-    }
-    ui.ctx().request_repaint();
-    let step = ui.input(|i| i.time / 1.4).fract() as f32;
+    };
+    let step = (step % 12) as f32 / 12.;
     let length = across.span() * 0.3;
     let from = across.min + (across.span() + length) * step - length;
     let from = from.max(across.min);
@@ -842,7 +841,8 @@ impl Browser {
         let y = ui.min_rect().bottom();
         ui.painter()
             .hline(across, y, Stroke::new(1_f32, colors().edge));
-        if self.loading {
+        // An empty page has the dots.
+        if self.loading && !self.source.is_empty() {
             progress(ui, y, across);
         }
         let mut page = ui.available_rect_before_wrap();
@@ -961,19 +961,16 @@ impl Browser {
                     let (id, at) = (ui.id().with("page"), center + vec2(0., 38.));
                     dots::late(ui.painter(), id, at, dots::SIZE, Sign::Load);
                 }
-                ui.painter().text(
-                    center + vec2(0., 14.),
-                    egui::Align2::CENTER_CENTER,
-                    if self.loading {
-                        "Loading page…"
-                    } else if self.ready {
-                        "Search or enter an address"
-                    } else {
-                        "Starting browser…"
-                    },
-                    FontId::proportional(14.),
-                    colors().muted,
-                );
+                let text = if self.loading {
+                    "Loading page…"
+                } else if self.ready {
+                    "Search or enter an address"
+                } else {
+                    "Starting browser…"
+                };
+                let line = egui::Rect::from_center_size(center, vec2(r.width(), 20.));
+                let text = egui::Label::new(label(text).size(14.));
+                ui.put(line.translate(vec2(0., 14.)), text);
             } else {
                 self.area = Some(r);
             }
@@ -987,6 +984,14 @@ impl Dock {
     pub(in crate::ui) fn loaded_browser(&mut self, source: &str) {
         let mut browser = Browser::new(source.into());
         browser.ready = true;
+        browser.source = source.into();
+        self.open = true;
+        self.add(0, None, Kind::Browser(Box::new(browser)));
+    }
+
+    pub(in crate::ui) fn loading_browser(&mut self, source: &str) {
+        let mut browser = Browser::new(source.into());
+        (browser.ready, browser.loading) = (true, true);
         browser.source = source.into();
         self.open = true;
         self.add(0, None, Kind::Browser(Box::new(browser)));

@@ -47,10 +47,43 @@ const RULES: &[Rule] = &[
         left: &[],
     },
     Rule {
-        find: &["Spinner", ".spinner()", "Vec2::angled("],
+        find: &["Spinner", ".spinner()", "ProgressBar", "Vec2::angled("],
         instead: "the dot matrix, dots::show or dots::paint",
         // The round corner of a frame.
         fine: &[("theme.rs", 1)],
+        left: &[],
+    },
+    Rule {
+        // An arc or a pulse of its own.
+        find: &[".cos()", ".sin()"],
+        instead: "the dot matrix, dots::show or dots::paint",
+        // Icons, and the ring that shows how full the context is.
+        fine: &[("art.rs", 4), ("chat.rs", 2)],
+        left: &[],
+    },
+    Rule {
+        // What reads the clock itself can move, blink or ask for every frame.
+        find: &["i.time"],
+        instead: "dots::show, dots::step or motion::shown",
+        fine: &[
+            // Wait before something shows, goes or is asked again.
+            ("code.rs", 2),
+            ("palette.rs", 1),
+            ("plugins/question.rs", 1),
+            ("settings.rs", 1),
+            ("sheet.rs", 2),
+            ("terminal/find.rs", 1),
+            // "Copied" for a moment.
+            ("dock/browser.rs", 2),
+            ("info.rs", 1),
+            ("terminal.rs", 1),
+            ("terminal/toolbar.rs", 1),
+            // Flick waves, and what is new in the transcript slides in. Both end.
+            ("mascot.rs", 2),
+            ("transcript.rs", 3),
+            ("transcript/markdown.rs", 1),
+            ("transcript/scroll.rs", 4),
+        ],
         left: &[],
     },
     Rule {

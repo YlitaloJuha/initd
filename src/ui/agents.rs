@@ -146,9 +146,7 @@ impl App {
                     "Background"
                 };
                 let name = format!("{} · {state}", p.name());
-                if let Some(sign) = Sign::of(job) {
-                    dots::show(ui, sign);
-                }
+                state_sign(ui, dots::SIZE, job, Sign::of(job));
                 let button = Button::new(RichText::new(name).color(if waiting {
                     colors().warn
                 } else {
@@ -269,6 +267,21 @@ fn stop_button(ui: &Ui, rect: Rect, name: &str) -> bool {
     response.clicked()
 }
 
+/// The dots, or a dot that stands still in their place, so that the words after it do not move.
+fn state_sign(ui: &mut Ui, size: f32, job: &Job, sign: Option<Sign>) {
+    let (_, slot) = ui.allocate_space(vec2(size, size));
+    if let Some(sign) = sign {
+        dots::paint(ui.painter(), slot.center(), size, sign);
+    } else {
+        let ink = if job.waiting_on_user() {
+            colors().warn
+        } else {
+            colors().faint
+        };
+        ui.painter().circle_filled(slot.center(), 3., ink);
+    }
+}
+
 fn provider_group(ui: &mut Ui, job: &Job, p: Provider) -> Result<()> {
     let live = &job.sides[p as usize];
     let waiting = !live.requests.is_empty();
@@ -295,10 +308,7 @@ fn provider_group(ui: &mut Ui, job: &Job, p: Provider) -> Result<()> {
         ui.label(RichText::new(p.name()).family(bold()).size(12.5));
         // Its agents below have signs of their own.
         let agents = live.agents.values().any(|(_, s)| model::agent_active(s));
-        if let Some(sign) = Sign::of(job).filter(|_| !agents) {
-            let (_, slot) = ui.allocate_space(vec2(dots::SMALL, dots::SMALL));
-            dots::paint(ui.painter(), slot.center(), dots::SMALL, sign);
-        }
+        state_sign(ui, dots::SMALL, job, Sign::of(job).filter(|_| !agents));
         ui.add(
             egui::Label::new(
                 label(text)

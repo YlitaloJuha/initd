@@ -138,10 +138,7 @@ impl Section {
         let page = match &self.page {
             None => {
                 ui.separator();
-                ui.horizontal(|ui| {
-                    Flick::busy(ui);
-                    ui.label(label("Looking for a pull request…"));
-                });
+                dots::line(ui, Sign::Load, label("Looking for a pull request…"));
                 return None;
             }
             Some(Err(why)) => {
@@ -429,7 +426,8 @@ impl Section {
                     ui.ctx().copy_text(form.text.clone());
                 }
                 let text = if self.making {
-                    Flick::busy(ui);
+                    let sign = if tool { Sign::Work } else { Sign::Load };
+                    dots::show(ui, sign);
                     if tool {
                         "Asking the host…"
                     } else {

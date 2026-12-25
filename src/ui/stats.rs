@@ -535,7 +535,7 @@ impl App {
                     ui.colored_label(colors().warn, &src.error);
                 }
                 if src.busy {
-                    Flick::busy(ui);
+                    dots::named(ui, Sign::Load, "Reading the usage");
                     return;
                 }
                 if src.imported.is_some() {

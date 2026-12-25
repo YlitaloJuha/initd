@@ -1223,7 +1223,7 @@ fn flick_sidebar_opens_agents_and_peek_respects_reduced_motion() -> Result<()> {
     assert!(app.sidebar && app.tab == Tab::Agents);
 
     let ctx = Context::default();
-    let cursor = |time| {
+    let picture = |time| {
         let out = ctx.run(
             egui::RawInput {
                 time: Some(time),
@@ -1233,15 +1233,19 @@ fn flick_sidebar_opens_agents_and_peek_respects_reduced_motion() -> Result<()> {
                 Flick::Working.draw(&ctx.debug_painter(), egui::pos2(16., 16.), 16.);
             },
         );
-        out.shapes.iter().any(|s| {
-            matches!(&s.shape, egui::Shape::Mesh(m)
-            if m.vertices.iter().any(|v|v.pos.y>=14. && v.color==Color32::from_gray(220)))
-        })
+        let mesh = |s: &egui::epaint::ClippedShape| match &s.shape {
+            egui::Shape::Mesh(m) => Some(m.vertices.clone()),
+            _ => None,
+        };
+        let wait = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        (out.shapes.iter().find_map(mesh).unwrap(), wait)
     };
-    assert!(cursor(0.1));
-    assert!(!cursor(0.7));
-    ctx.style_mut(|s| s.animation_time = 0.);
-    assert!(cursor(0.8));
+    // It keeps still beside the dots, also in the status bar.
+    let first = picture(0.1).0;
+    for time in [0.2, 0.7, 1.3] {
+        let (mesh, wait) = picture(time);
+        assert!(mesh == first && wait > Duration::from_secs(60), "{wait:?}");
+    }
     Ok(())
 }
 
@@ -1613,7 +1617,7 @@ fn working() -> Vec<Signal> {
             doing: doing.into(),
             done: done.into(),
             detail: detail.into(),
-            result: None,
+            ..Default::default()
         };
         let result = StepUpdate {
             id: id.into(),
@@ -2944,7 +2948,7 @@ export function total(cart: Cart) {
             doing: "Running cart tests".into(),
             done: "Ran cart tests".into(),
             detail: "cargo test cart".into(),
-            result: None,
+            ..Default::default()
         });
         running(&mut app, &ctx, p, vec![step], 12);
         draw(&mut app, "polish", [1130, 890])?;

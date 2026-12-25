@@ -25,6 +25,11 @@ impl Learning {
         self.job.is_some()
     }
 
+    pub(super) fn stopping(&self) -> bool {
+        let stopped = |job: &Job| job.cancel.load(Ordering::Acquire);
+        self.job.as_ref().is_some_and(stopped)
+    }
+
     pub(in crate::ui) fn running_for(&self, p: Provider) -> bool {
         self.job.as_ref().is_some_and(|job| job.plan.provider == p)
     }
@@ -54,13 +59,14 @@ impl Learning {
     pub(in crate::ui) fn stop_button(&self, ui: &mut Ui) {
         if let Some(job) = &self.job {
             ui.horizontal_wrapped(|ui| {
-                dots::show(ui, Sign::Think);
+                let stopping = self.stopping();
+                dots::show(ui, (!stopping).then_some(Sign::Think));
                 ui.label(format!(
                     "Suggesting rules · {} · {}",
                     job.plan.provider.name(),
                     job.plan.model
                 ));
-                if job.cancel.load(Ordering::Acquire) {
+                if stopping {
                     ui.label("Stopping…");
                 } else if ui.button("Stop").clicked() {
                     self.stop();
@@ -343,5 +349,62 @@ impl App {
         if let Err(e) = self.start_sleep(ctx, plan.clone(), selected, true) {
             self.learning.status = e.to_string();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_dots_go_once_suggestions_are_stopped() {
+        let plan = Plan {
+            folders: vec![],
+            provider: Provider::Claude,
+            model: "haiku".into(),
+            source: None,
+            freehand: false,
+        };
+        let learning = Learning {
+            job: Some(Job {
+                plan,
+                selected: Default::default(),
+                versions: [0; 2],
+                automatic: false,
+                cancel: Default::default(),
+                rx: mpsc::channel().1,
+            }),
+            ..Default::default()
+        };
+        let ctx = Context::default();
+        crate::ui::configure(&ctx);
+        // Whether it moves, and where the words are.
+        let look = |time: f64| {
+            let mut look = (false, 0.);
+            for time in [time, time + 0.4] {
+                let input = egui::RawInput {
+                    time: Some(time),
+                    ..Default::default()
+                };
+                let out = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| learning.stop_button(ui));
+                });
+                look.0 = false;
+                for shape in out.shapes {
+                    match shape.shape {
+                        egui::Shape::Mesh(m) if m.vertices.len() == 64 => look.0 = true,
+                        egui::Shape::Text(t) if t.galley.text().starts_with("Suggesting") => {
+                            look.1 = t.pos.x;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            look
+        };
+        let (moves, x) = look(0.);
+        assert!(moves && x > 0.);
+        learning.stop();
+        assert_eq!(look(1.), (false, x));
     }
 }

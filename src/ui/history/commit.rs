@@ -154,7 +154,7 @@ impl Draft {
             };
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 if self.running() {
-                    Flick::busy(ui);
+                    dots::named(ui, Sign::Work, "Committing");
                 }
                 ui.add(egui::Label::new(label(&text).color(ink)).truncate())
                     .on_hover_text(repo.root.display().to_string());

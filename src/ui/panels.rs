@@ -986,10 +986,7 @@ impl Tree<'_> {
     fn folder(&mut self, ui: &mut Ui, dir: &Path, depth: usize) {
         let Some(nodes) = self.ws.children.get(dir) else {
             self.list.push(dir.to_owned());
-            ui.horizontal(|ui| {
-                Flick::busy(ui);
-                ui.label(label("Loading…"));
-            });
+            dots::line(ui, Sign::Load, label("Loading…"));
             return;
         };
         if nodes.is_empty() {

@@ -337,7 +337,7 @@ impl Attempt {
     fn show(&mut self, ui: &mut Ui, ctx: &Context, p: Provider) {
         let stopping = self.stop.load(Ordering::Acquire);
         let (sign, status) = if stopping {
-            (Some(Sign::Work), "Cancelling setup…")
+            (None, "Cancelling setup…")
         } else {
             match self.step {
                 Step::Checking => (Some(Sign::Load), "Checking the CLI and your account…"),
@@ -350,9 +350,7 @@ impl Attempt {
             }
         };
         ui.horizontal(|ui| {
-            if let Some(sign) = sign {
-                dots::show(ui, sign);
-            }
+            dots::show(ui, sign);
             ui.label(status);
         });
         if stopping {

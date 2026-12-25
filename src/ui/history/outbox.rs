@@ -192,7 +192,7 @@ impl Offer {
                     }
                 });
             if self.looking {
-                Flick::busy(ui);
+                dots::named(ui, Sign::Load, "Looking at the files");
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 go = comments::all(ui, notes, &self.folders).or(go.take());
