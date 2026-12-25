@@ -427,7 +427,7 @@ fn recovery_probe_restart(p: Provider, extra_save: bool) -> Result<()> {
     let expected = app.desk.session().thread(p, false).id.clone();
     for _ in 0..90 {
         app.dispatch(&ctx);
-        app.save_due(&ctx, false);
+        app.save_due(&ctx);
         thread::sleep(Duration::from_millis(10));
     }
     assert!(app.desk.session().interrupted);
@@ -477,6 +477,8 @@ fn recovery_probe_invited_participant() -> Result<()> {
     assert!(!known(Claude)(&app));
     std::fs::write(f.root.join("join"), "")?;
     until(&mut app, &ctx, known(Claude));
+    app.save_due(&ctx);
+    app.store.finish(&mut app.desk)?;
     // As in recovery_probe_restart, read the last checkpoint before shutdown.
     app.ready_to_close = true;
     let desk = saved(app)?;

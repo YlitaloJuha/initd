@@ -98,11 +98,20 @@ pub struct Job {
     pub sides: [Live; 2],
     pub cancel: Arc<AtomicBool>,
     phase: Phase,
+    held: Option<Held>,
     binding: Option<Binding>,
     controls: SyncSender<Control>,
     rx: Receiver<Event>,
     #[cfg(test)]
     tx: SyncSender<Event>,
+}
+/// A turn that starts once its message is on disk.
+struct Held {
+    /// How many messages of the chat that makes.
+    rows: usize,
+    start: Box<dyn FnOnce() -> Result<()>>,
+    /// What to put back in the queue if it cannot be saved. A guest has none of its own.
+    prompt: Option<Box<Pending>>,
 }
 enum Event {
     Unsent(Box<Pending>, String),
@@ -364,11 +373,14 @@ impl Job {
     pub fn start(prepared: Prepared, ctx: egui::Context) -> Self {
         Self::launch(prepared, ctx, None)
     }
-    pub fn launch(
-        mut prepared: Prepared,
-        ctx: egui::Context,
-        mut pending: Option<Box<Pending>>,
-    ) -> Self {
+    #[cfg(all(test, unix))]
+    pub fn launch(prepared: Prepared, ctx: egui::Context, prompt: Option<Box<Pending>>) -> Self {
+        let mut job = Self::hold(prepared, ctx, prompt);
+        (job.held.take().unwrap().start)().unwrap();
+        job
+    }
+    /// A turn that reaches the provider with `begin`, once its message is on disk.
+    pub fn hold(mut prepared: Prepared, ctx: egui::Context, prompt: Option<Box<Pending>>) -> Self {
         let (tx, rx) = mpsc::sync_channel(256);
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
@@ -392,20 +404,32 @@ impl Job {
         m.freehand = t.profile.freehand;
         m.model = t.profile.model.clone();
         m.resumed = t.resume.is_some();
-        thread::spawn(move || {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                prepared.execute(&bus, &stop, commands, &mut pending)
-            }));
-            match result {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => bus.send(match pending {
-                    Some(row) => Event::Unsent(row, format!("{e:#}")),
-                    None => Event::Failed(format!("{e:#}")),
-                }),
-                Err(_) => bus.send(Event::Failed("Provider worker stopped unexpectedly".into())),
-            }
-        });
+        // One of two participants cannot take back the prompt of both.
+        let mut pending = prompt.clone().filter(|_| !paired);
+        let start = move || {
+            thread::spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    prepared.execute(&bus, &stop, commands, &mut pending)
+                }));
+                match result {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => bus.send(match pending {
+                        Some(row) => Event::Unsent(row, format!("{e:#}")),
+                        None => Event::Failed(format!("{e:#}")),
+                    }),
+                    Err(_) => {
+                        bus.send(Event::Failed("Provider worker stopped unexpectedly".into()))
+                    }
+                }
+            });
+            Ok(())
+        };
         Self {
+            held: Some(Held {
+                rows: seen,
+                start: Box::new(start),
+                prompt,
+            }),
             inbox,
             paired,
             beside: vec![],
@@ -424,6 +448,36 @@ impl Job {
             tx: replay,
         }
     }
+
+    /// How many messages must be on disk before the turn can begin, if it has not.
+    pub fn held(&self) -> Option<usize> {
+        self.held.as_ref().map(|held| held.rows)
+    }
+
+    /// The message is on disk, so the provider can have it. Whether the turn ended at once.
+    pub fn begin(&mut self, s: &mut Session) -> bool {
+        let Some(Err(e)) = self.held.take().map(|held| (held.start)()) else {
+            return false;
+        };
+        self.restore_unsent(s, &e.to_string());
+        true
+    }
+
+    /// The message could not be saved. Nobody has seen it, so the prompt goes back to the queue.
+    pub fn give_back(&mut self, s: &mut Session) {
+        let Some(held) = self.held.take() else {
+            return;
+        };
+        if matches!(self.phase, Phase::Resuming(_)) {
+            self.phase = Phase::Background;
+        }
+        s.history.remove(held.rows - 1);
+        if let Some(prompt) = held.prompt {
+            s.queue.push_front(*prompt);
+        }
+        s.finish(false);
+    }
+
     pub(crate) fn steer_target(&self, s: &Session) -> Option<&str> {
         self.steer_input(s, None).ok()
     }
@@ -777,6 +831,7 @@ impl Job {
             seen: 0,
             route,
             phase: Phase::Active,
+            held: None,
             binding: None,
             steer_target: None,
             checkpoint_due: false,

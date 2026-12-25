@@ -239,18 +239,27 @@ impl Job {
     pub fn follow_up(&mut self, plan: Prepared, pending: &Pending) -> Result<()> {
         ensure!(self.compatible(&plan), "Wait for background work to finish");
         self.beside.clear();
-        let turn = plan.turn;
+        let rows = plan.seen;
         let stamp = plan.installation.context("Missing CLI version")?;
-        self.controls
-            .try_send(Control::Submit(Box::new(turn), stamp))
-            .map_err(|_| {
+        let submit = Control::Submit(Box::new(plan.turn), stamp);
+        let controls = self.controls.clone();
+        let start = move || {
+            controls.try_send(submit).map_err(|_| {
                 anyhow::anyhow!("The provider disconnected before receiving this prompt.")
-            })?;
-        self.phase = Phase::Resuming(Box::new(pending.clone()));
+            })
+        };
+        let prompt = Box::new(pending.clone());
+        self.phase = Phase::Resuming(prompt.clone());
+        self.held = Some(Held {
+            rows,
+            start: Box::new(start),
+            prompt: Some(prompt),
+        });
         Ok(())
     }
 
     pub(super) fn restore_unsent(&mut self, s: &mut Session, reason: &str) {
+        self.held = None;
         if let Phase::Resuming(pending) = std::mem::replace(&mut self.phase, Phase::Background) {
             s.queue.push_front(*pending);
             s.finish(false);

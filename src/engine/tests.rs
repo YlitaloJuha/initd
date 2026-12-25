@@ -877,6 +877,7 @@ fn a_follow_up_waits_for_the_providers_own_reply_to_end() -> Result<()> {
         s.push(Pending::plain(s.order.clone(), "Follow up now."))?;
         let next = s.take_turn().unwrap();
         job.follow_up(Prepared::from(&next, &s, &f.providers)?, &next)?;
+        assert!(!job.begin(&mut s));
         fs::write(f.root.join("acted"), "")?;
         assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
         let said: Vec<_> = s.history.iter().map(|e| e.body.as_str()).collect();
@@ -911,6 +912,7 @@ fn background_follow_up_rejected_before_send_is_kept_for_retry() -> Result<()> {
             std::os::unix::fs::symlink(&away, &f.root)?;
         }
         job.follow_up(prepared, &next)?;
+        assert!(!job.begin(&mut s));
         assert!(wait_for(&mut job, &mut s, &ctx, |_| false)?);
         assert!(job.background() && s.background[p as usize] && !s.interrupted && s.paused);
         assert_eq!(s.queue.front(), Some(&task));

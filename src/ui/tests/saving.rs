@@ -1,0 +1,161 @@
+//! Saving in the background, and turns that wait for it.
+use super::*;
+use background::{idle, send, stand_in, until};
+
+/// Render until the save in the background has ended and its result is taken in.
+fn saved_soon(app: &mut App, ctx: &Context) {
+    let end = Instant::now() + Duration::from_secs(8);
+    while app.save_at.is_some() || app.store.saving() {
+        assert!(Instant::now() < end, "still saving");
+        let time = ctx.input(|i| i.time) + 0.1;
+        render(app, ctx, [990, 650], time);
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// How many messages the published index has, as a restart would find them.
+fn rows(app: &App) -> Result<u64> {
+    let index = std::fs::read(app.store.dir.join("sessions.json"))?;
+    let index: serde_json::Value = serde_json::from_slice(&index)?;
+    let rows = &index["history_index"][&app.desk.sessions[0].id]["rows"];
+    Ok(rows.as_u64().unwrap_or_default())
+}
+
+/// Put a folder where the store wants to keep its backup, so that no save can end well.
+fn block(app: &App) -> Result<PathBuf> {
+    let blocked = app.store.dir.join("sessions.previous.json");
+    let _ = std::fs::remove_file(&blocked);
+    std::fs::create_dir(&blocked)?;
+    Ok(blocked)
+}
+
+#[test]
+fn the_provider_hears_nothing_until_the_message_is_on_disk() -> Result<()> {
+    for p in BOTH {
+        let (_f, _dir, mut app, ctx) = stand_in()?;
+        assert!(app.save_now());
+        let (entered, resume) = app.store.hold_publication();
+        send(&mut app, &ctx, p, "Draft a review")?;
+        entered.recv_timeout(Duration::from_secs(5))?;
+        // The window carries on, and shows a turn that can be stopped.
+        for i in 1..=5 {
+            render(&mut app, &ctx, [990, 650], i as f64);
+            thread::sleep(Duration::from_millis(10));
+        }
+        let job = &app.jobs[&0];
+        assert!(job.held() == Some(1) && job.sides[p as usize].heard.is_none());
+        assert_eq!(app.desk.session().history.len(), 1);
+        assert!(!app.ready_to_exit() && app.prompt_must_wait());
+        assert_eq!(rows(&app)?, 0);
+
+        resume.send(())?;
+        until(&mut app, &ctx, |a| {
+            a.jobs.get(&0).is_none_or(|job| job.held().is_none())
+        });
+        assert_eq!(rows(&app)?, 1);
+        until(&mut app, &ctx, idle);
+        let said: Vec<_> = (app.desk.session().history.iter())
+            .map(|e| (e.input, e.failed))
+            .collect();
+        assert_eq!(said, [(true, false), (false, false)], "{p:?}");
+        saved_soon(&mut app, &ctx);
+        assert_eq!(rows(&app)?, 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_prompt_that_cannot_be_recorded_goes_back_to_the_queue_unsent() -> Result<()> {
+    let (f, _dir, mut app, ctx) = stand_in()?;
+    std::fs::write(f.root.join("join"), "")?;
+    assert!(app.save_now());
+    // A turn of its own, and one with an invited participant.
+    for text in ["Check the cart", "Check the cart with @Codex"] {
+        let blocked = block(&app)?;
+        send(&mut app, &ctx, Provider::Claude, text)?;
+        assert_eq!(app.background_jobs.len(), text.contains('@') as usize);
+        until(&mut app, &ctx, |a| a.jobs.is_empty());
+        assert!(app.notice.contains("Could not save session"));
+        assert!(app.background_jobs.is_empty());
+        let s = app.desk.session_mut();
+        assert!(s.history.is_empty() && s.paused && !s.interrupted);
+        assert_eq!(s.queue.len(), 1);
+        assert_eq!(s.queue[0].draft.text, text);
+        s.queue.clear();
+        s.release();
+        std::fs::remove_dir(blocked)?;
+        assert!(app.save_now());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_follow_up_that_cannot_be_recorded_leaves_the_background_work_alone() -> Result<()> {
+    for p in BOTH {
+        let (_f, _dir, mut app, ctx) = stand_in()?;
+        send(&mut app, &ctx, p, "bg-reuse")?;
+        until(&mut app, &ctx, |a| !a.background_jobs.is_empty());
+        saved_soon(&mut app, &ctx);
+        let before = app.desk.session().history.len();
+        let blocked = block(&app)?;
+        send(&mut app, &ctx, p, "Follow up now.")?;
+        assert_eq!(app.jobs[&0].held(), Some(before + 1));
+        until(&mut app, &ctx, |a| a.jobs.is_empty());
+        let s = app.desk.session();
+        assert!(s.background[p as usize] && s.paused && !s.interrupted);
+        assert!(s.history.iter().all(|e| e.body != "Follow up now."));
+        assert_eq!(s.queue[0].draft.text, "Follow up now.");
+        assert!(app.background_jobs[&(0, p)].background());
+
+        // The same process still takes it once there is room again.
+        std::fs::remove_dir(blocked)?;
+        app.desk.session_mut().release();
+        until(&mut app, &ctx, idle);
+        let said = &app.desk.session().history;
+        assert!(said.iter().any(|e| e.body == "Same conversation."));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_turn_stopped_before_its_message_is_on_disk_still_ends() -> Result<()> {
+    let (_f, _dir, mut app, ctx) = stand_in()?;
+    assert!(app.save_now());
+    let (entered, resume) = app.store.hold_publication();
+    send(&mut app, &ctx, Provider::Claude, "native-stop")?;
+    entered.recv_timeout(Duration::from_secs(5))?;
+    app.jobs[&0].stop();
+    resume.send(())?;
+    until(&mut app, &ctx, |a| a.jobs.is_empty());
+    let s = app.desk.session();
+    assert!(s.paused && !s.interrupted && s.history.last().unwrap().failed);
+    Ok(())
+}
+
+#[test]
+fn the_end_of_a_turn_is_saved_without_holding_up_the_window() -> Result<()> {
+    let (_f, _dir, mut app, ctx) = stand_in()?;
+    send(&mut app, &ctx, Provider::Codex, "Draft a review")?;
+    until(&mut app, &ctx, |a| {
+        a.jobs.get(&0).is_some_and(|job| job.held().is_none())
+    });
+    let (entered, resume) = app.store.hold_publication();
+    let end = Instant::now() + Duration::from_secs(8);
+    while !app.jobs.is_empty() || !app.store.saving() {
+        assert!(Instant::now() < end);
+        let time = ctx.input(|i| i.time) + 0.1;
+        render(&mut app, &ctx, [990, 650], time);
+    }
+    entered.recv_timeout(Duration::from_secs(5))?;
+    // The next prompt waits in the queue for a save of its own.
+    app.desk.session_mut().draft.text = "Now the tests".into();
+    app.submit(&ctx, false)?;
+    app.dispatch(&ctx);
+    assert!(app.jobs.is_empty() && app.desk.session().queue.len() == 1);
+    resume.send(())?;
+    until(&mut app, &ctx, idle);
+    saved_soon(&mut app, &ctx);
+    assert_eq!(rows(&app)?, app.desk.session().history.len() as u64);
+    assert_eq!(rows(&app)?, 4);
+    Ok(())
+}

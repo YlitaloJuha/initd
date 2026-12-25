@@ -72,7 +72,9 @@ pub(super) fn with_output(
     dir: &Path,
     show: impl FnOnce(&mut Ui, &str),
 ) {
-    let loaded = detail.output_file.as_deref().map(|key| {
+    // A result stays in memory until its file is on disk.
+    let file = detail.output_file.as_deref();
+    let loaded = file.filter(|_| detail.output.is_empty()).map(|key| {
         ui.memory_mut(|m| {
             m.caches
                 .cache::<egui::cache::FrameCache<Loaded, OutputReader>>()

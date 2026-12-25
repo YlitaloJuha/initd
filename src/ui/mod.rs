@@ -439,51 +439,43 @@ impl App {
             .get_or_insert_with(|| Instant::now() + Duration::from_millis(650));
         ctx.request_repaint_after(Duration::from_millis(700));
     }
-    fn save_due(&mut self, _ctx: &Context, _closing: bool) -> Option<bool> {
-        #[cfg(target_os = "macos")]
-        if !_closing && !self.learning.unsaved_disable {
-            if self.store.autosave_busy() {
-                // Leave any due timer armed. Snapshot the latest edits once
-                // the worker finishes, without building a queue of copies.
-                _ctx.request_repaint_after(Duration::from_millis(16));
-                return None;
-            }
-            if let Err(e) = self.store.finish_autosave() {
-                self.notice = format!("Could not save session · {e:#}");
-            }
-            if self.save_at.is_some_and(|t| Instant::now() >= t) {
-                match self.store.start_autosave(&self.desk) {
-                    Ok(true) => {
-                        self.save_at = None;
-                        _ctx.request_repaint_after(Duration::from_millis(16));
-                        return None;
-                    }
-                    Ok(false) => return Some(self.save_now()),
-                    Err(e) => {
-                        self.save_at = None;
-                        self.notice = format!("Could not save session · {e:#}");
-                        return Some(false);
-                    }
-                }
-            }
-            return None;
-        }
-        self.save_at
-            .is_some_and(|t| Instant::now() >= t)
-            .then(|| self.save_now())
+    /// Save in the background, as soon as any earlier save has ended.
+    fn save_soon(&mut self, ctx: &Context) {
+        self.save_at = Some(Instant::now());
+        ctx.request_repaint();
     }
+    /// Start a save that is due. Edits during a save wait for it and then go
+    /// together, so there is never more than one copy on its way.
+    fn save_due(&mut self, ctx: &Context) {
+        if self.save_at.is_some_and(|t| Instant::now() >= t) && !self.store.saving() {
+            self.start_save(ctx);
+        }
+    }
+    fn start_save(&mut self, ctx: &Context) {
+        self.save_at = None;
+        let ctx = ctx.clone();
+        if let Err(e) = (self.store).start(&mut self.desk, move || ctx.request_repaint()) {
+            self.report_save(Err(e));
+        }
+    }
+    /// Take in the result of a save in the background, if it has ended.
+    fn poll_save(&mut self) {
+        if let Some(result) = self.store.poll(&mut self.desk) {
+            self.report_save(result);
+        }
+    }
+    /// Save and wait for it, before something that relies on it.
     fn save_now(&mut self) -> bool {
         self.save_at = None;
-        match self.store.save(&mut self.desk) {
-            Ok(()) => {
-                self.learning.unsaved_disable = false;
-                true
-            }
-            Err(e) => {
-                self.notice = format!("Could not save session · {e:#}");
-                false
-            }
+        let result = self.store.save(&mut self.desk);
+        self.report_save(result)
+    }
+    fn report_save(&mut self, result: Result<()>) -> bool {
+        match &result {
+            Ok(()) => self.learning.unsaved_disable = false,
+            Err(e) => self.notice = format!("Could not save session · {e:#}"),
         }
+        result.is_ok()
     }
     fn inspect(&mut self, p: Provider, force: bool, ctx: &Context) {
         let i = p as usize;
@@ -1377,22 +1369,52 @@ impl App {
                 }
             }
             if ended || changed {
-                self.save_now();
+                self.save_soon(ctx);
                 self.refresh(ctx, i);
-                ctx.request_repaint();
             }
         }
     }
 
+    /// Let the turn of a chat begin once its message is on disk. If that cannot be saved, the
+    /// prompt goes back to the queue. Whether the turn ended here.
+    fn begin(&mut self, i: usize) -> bool {
+        let s = &mut self.desk.sessions[i];
+        let Some(job) = self.jobs.get_mut(&i) else {
+            return false;
+        };
+        let Some(rows) = job.held() else {
+            return false;
+        };
+        let guest = (i, model::other(job.route.provider()));
+        if self.store.saved_rows(&s.id) >= rows {
+            if job.paired
+                && let Some(guest) = self.background_jobs.get_mut(&guest)
+            {
+                guest.begin(s);
+            }
+            return job.begin(s);
+        }
+        if self.store.saving() {
+            return false;
+        }
+        if std::mem::take(&mut job.paired) {
+            self.background_jobs.remove(&guest);
+        }
+        job.give_back(s);
+        true
+    }
+
     fn dispatch(&mut self, ctx: &Context) {
+        self.poll_save();
         let closing =
             self.dialog == Dialog::Closing || ctx.input(|i| i.viewport().close_requested());
         for i in 0..self.desk.sessions.len() {
             self.drain_background(ctx, i);
+            let ended = self.begin(i);
             let s = &mut self.desk.sessions[i];
             if let Some(j) = self.jobs.get_mut(&i) {
                 let before = (s.history.len(), s.ledger.records.len());
-                let ended = j.drain(s, ctx);
+                let ended = ended || j.drain(s, ctx);
                 self.setup.sync_auth(j);
                 if ended {
                     chat::reset_activity(ctx, i);
@@ -1414,13 +1436,10 @@ impl App {
                             self.background_jobs.insert((i, p), job);
                         }
                     }
-                    self.save_now();
+                    self.save_soon(ctx);
                     self.refresh(ctx, i);
-                    ctx.request_repaint();
                 } else if std::mem::take(&mut j.checkpoint_due) {
-                    if !self.save_now() {
-                        self.changed(ctx);
-                    }
+                    self.save_soon(ctx);
                 } else if before != (s.history.len(), s.ledger.records.len()) {
                     self.changed(ctx);
                 }
@@ -1439,12 +1458,9 @@ impl App {
             let Some(first) = s.queue.front() else {
                 continue;
             };
-            // Keep servicing the UI and existing jobs while the previous
-            // snapshot is syncing. Leave the queue intact until dispatch
-            // can take its own durable checkpoint.
-            #[cfg(target_os = "macos")]
-            if self.store.autosave_busy() {
-                ctx.request_repaint_after(Duration::from_millis(16));
+            // A turn needs a save of its own. Leave the queue alone until the
+            // one under way has ended.
+            if self.store.saving() {
                 continue;
             }
             if first.order.clear {
@@ -1452,8 +1468,7 @@ impl App {
                     s.clear_context(&clear.order);
                     s.finish(true);
                     self.learning.context_cleared(&self.desk);
-                    self.save_now();
-                    ctx.request_repaint();
+                    self.save_soon(ctx);
                 }
                 continue;
             }
@@ -1563,13 +1578,8 @@ impl App {
                 sent: Some(jiff::Timestamp::now().as_second()),
                 changes: None,
             });
-            if !self.save_now() {
-                let s = &mut self.desk.sessions[i];
-                s.history.pop();
-                s.queue.push_front(pending);
-                s.finish(false);
-                continue;
-            }
+            // The provider gets nothing before the message is on disk. The
+            // window carries on, and the chat already shows the turn.
             let job = if let Some(mut job) = self.background_jobs.remove(&(i, primary)) {
                 if let Err(e) = job.follow_up(prepared, &pending) {
                     self.background_jobs.insert((i, primary), job);
@@ -1577,21 +1587,20 @@ impl App {
                     s.finish(false);
                     s.queue.push_front(pending);
                     s.note(e.to_string(), true);
-                    self.save_now();
+                    self.save_soon(ctx);
                     continue;
                 }
                 job
             } else {
                 if let Some((q, plan)) = guest_plan {
                     self.background_jobs
-                        .insert((i, q), Job::launch(plan, ctx.clone(), None));
-                    Job::launch(prepared, ctx.clone(), None)
-                } else {
-                    Job::launch(prepared, ctx.clone(), Some(Box::new(pending)))
+                        .insert((i, q), Job::hold(plan, ctx.clone(), None));
                 }
+                Job::hold(prepared, ctx.clone(), Some(Box::new(pending)))
             };
             self.jobs.insert(i, job);
             self.introduce(i);
+            self.start_save(ctx);
             ctx.request_repaint();
         }
     }
@@ -1654,7 +1663,7 @@ impl App {
                 fired = true;
             }
             if fired {
-                self.save_now();
+                self.save_soon(ctx);
             }
         }
         let mut wake = if self.desk.schedules.iter().any(|a| a.enabled) {
@@ -1719,18 +1728,18 @@ impl App {
             }
             return;
         }
-        // A close must wait for durable publication. Reuse a due save in
-        // this frame rather than immediately rotating away its backup.
-        let autosave = self.save_due(ctx, closing);
-        if closing
-            && (!self.ready_to_exit()
-                || self.dirty()
-                || self.paint.editor.is_some()
-                || !autosave.unwrap_or_else(|| self.save_now()))
+        // A close must wait for durable publication. One save covers a due
+        // one too, as a second would rotate away its backup.
+        if !closing {
+            self.save_due(ctx);
+        } else if !self.ready_to_exit()
+            || self.dirty()
+            || self.paint.editor.is_some()
+            || !self.save_now()
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.dialog = Dialog::Closing;
-        } else if closing {
+        } else {
             // The final snapshot is durable. Freeze edits through Drop so
             // another save cannot rotate the recovery copy away.
             self.ready_to_close = true;
@@ -1862,8 +1871,6 @@ impl Drop for App {
         if self.ready_to_close {
             return;
         }
-        #[cfg(target_os = "macos")]
-        let _ = self.store.finish_autosave();
         let _ = self.store.save(&mut self.desk);
     }
 }

@@ -12,8 +12,9 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
-    io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
+    sync::mpsc,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
@@ -257,9 +258,9 @@ struct Snapshot<T> {
     #[serde(flatten)]
     desk: T,
     #[serde(default)]
-    history_index: HashMap<String, Cursor>,
+    history_index: Cursors,
     #[serde(default)]
-    usage_index: HashMap<String, Cursor>,
+    usage_index: Cursors,
 }
 
 fn log_path(dir: &Path, id: &str) -> Result<PathBuf> {
@@ -293,41 +294,86 @@ fn read_log<T: serde::de::DeserializeOwned>(
     Ok(())
 }
 
-fn append_log<T: Serialize>(path: &Path, rows: &[T], committed: Cursor) -> Result<Cursor> {
+/// Add one row to a log, on a line of its own.
+fn push_row<T: Serialize>(log: &mut Vec<u8>, row: &T) -> Result<()> {
+    serde_json::to_writer(&mut *log, row)?;
+    log.push(b'\n');
+    Ok(())
+}
+
+fn append_log(path: &Path, rows: &[u8], committed: u64) -> Result<()> {
     let mut f = File::options()
-        .create(committed.bytes == 0)
+        .create(committed == 0)
         .truncate(false)
         .write(true)
         .open(path)?;
     let len = f.metadata()?.len();
-    ensure!(len >= committed.bytes, "Session history was truncated");
+    ensure!(len >= committed, "Session history was truncated");
     // An interrupted save may leave an uncommitted tail. Never overwrite
     // bytes referenced by the last atomically published sessions.json.
-    if len != committed.bytes {
-        f.set_len(committed.bytes)?;
+    if len != committed {
+        f.set_len(committed)?;
     }
-    f.seek(SeekFrom::Start(committed.bytes))?;
-    let mut writer = BufWriter::new(f);
-    for line in &rows[committed.rows..] {
-        serde_json::to_writer(&mut writer, line)?;
-        writer.write_all(b"\n")?;
+    f.seek(SeekFrom::Start(committed))?;
+    f.write_all(rows)?;
+    f.sync_data()?;
+    Ok(())
+}
+
+/// Everything one save writes, so that a thread can do it without the desk.
+#[derive(Default)]
+struct Batch {
+    /// Large tool results and their files. A row names them, so they go first.
+    results: Vec<(PathBuf, String)>,
+    /// New rows of a log, and where the last published index says it ends.
+    logs: Vec<(PathBuf, Vec<u8>, u64)>,
+    index: Vec<u8>,
+}
+
+impl Batch {
+    fn append(&mut self, path: PathBuf, rows: Vec<u8>, count: usize, last: Cursor) -> Cursor {
+        let bytes = last.bytes + rows.len() as u64;
+        self.logs.push((path, rows, last.bytes));
+        Cursor {
+            rows: last.rows + count,
+            bytes,
+        }
     }
-    writer.flush()?;
-    writer.get_ref().sync_data()?;
-    Ok(Cursor {
-        rows: rows.len(),
-        bytes: writer.stream_position()?,
-    })
+
+    fn write(self, dir: &Path, writer: &mut IndexWriter) -> Result<()> {
+        for (path, text) in self.results {
+            // A save that failed later on may have written this one already.
+            if path.try_exists()? {
+                continue;
+            }
+            let mut tmp = tempfile::NamedTempFile::new_in(dir.join("history"))?;
+            tmp.write_all(text.as_bytes())?;
+            tmp.as_file().sync_all()?;
+            tmp.persist_noclobber(path)?;
+        }
+        for (path, rows, committed) in self.logs {
+            append_log(&path, &rows, committed)?;
+        }
+        writer.publish(dir, &self.index)
+    }
+}
+
+/// Where the logs of each session end.
+type Cursors = HashMap<String, Cursor>;
+
+/// A save under way on its own thread, and where the logs end once it is done.
+struct Saving {
+    done: mpsc::Receiver<(IndexWriter, Result<()>)>,
+    next: [Cursors; 2],
 }
 
 pub struct Store {
     pub dir: PathBuf,
     pub media: PathBuf,
-    history_index: HashMap<String, Cursor>,
-    usage_index: HashMap<String, Cursor>,
+    history_index: Cursors,
+    usage_index: Cursors,
     writer: IndexWriter,
-    #[cfg(target_os = "macos")]
-    pending: Option<std::thread::JoinHandle<Result<IndexWriter>>>,
+    saving: Option<Saving>,
     pub(crate) code_usage: crate::intelligence::lifetime::Ledger,
     _lock: ProfileLock,
 }
@@ -504,37 +550,11 @@ impl Store {
                 history_index,
                 usage_index,
                 writer: IndexWriter::default(),
-                #[cfg(target_os = "macos")]
-                pending: None,
+                saving: None,
                 _lock: lock,
             },
             desk,
         ))
-    }
-    // Keep large results out of the session index and the eagerly loaded
-    // JSONL. Publish each file before appending a reference to it. A failed
-    // checkpoint can retry without losing the text or rewriting the file.
-    fn save_details(&self, work: &mut crate::model::Work, keep: bool) -> Result<()> {
-        if !keep {
-            work.details.clear();
-            work.summary.clear();
-            work.todos.clear();
-            return Ok(());
-        }
-        for detail in &mut work.details {
-            if detail.output.len() <= 8192 {
-                continue;
-            }
-            let key = uuid::Uuid::new_v4().to_string();
-            let path = log_path(&self.dir, &key)?.with_extension("tool.txt");
-            let mut tmp = tempfile::NamedTempFile::new_in(self.dir.join("history"))?;
-            tmp.write_all(detail.output.as_bytes())?;
-            tmp.as_file().sync_all()?;
-            tmp.persist_noclobber(path)?;
-            detail.output_file = Some(key);
-            detail.output = String::new();
-        }
-        Ok(())
     }
 
     pub fn tool_output(dir: &Path, key: &str) -> Result<String> {
@@ -547,121 +567,188 @@ impl Store {
         Ok(fs::read_to_string(path)?)
     }
 
-    #[cfg(all(test, target_os = "macos"))]
-    pub fn hold_publication(
-        &mut self,
-    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
-        let (ready, entered) = std::sync::mpsc::channel();
-        let (resume, wait) = std::sync::mpsc::channel();
+    #[cfg(test)]
+    pub fn hold_publication(&mut self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (ready, entered) = mpsc::channel();
+        let (resume, wait) = mpsc::channel();
         self.writer.gate = Some((ready, wait));
         (entered, resume)
     }
 
-    // Only the small index is detached. New rows and sidecars still use the
-    // synchronous path so an uncommitted cursor never becomes visible.
-    #[cfg(target_os = "macos")]
-    pub fn start_autosave(&mut self, desk: &Desk) -> Result<bool> {
-        ensure!(self.pending.is_none(), "Autosave already in progress");
-        if desk.sessions.iter().any(|s| {
-            s.history.len() != self.history_index.get(&s.id).map_or(0, |c| c.rows)
-                || s.ledger.records.len() != self.usage_index.get(&s.id).map_or(0, |c| c.rows)
-        }) {
-            return Ok(false);
+    /// How many messages of a session are on disk.
+    pub fn saved_rows(&self, id: &str) -> usize {
+        self.history_index.get(id).map_or(0, |c| c.rows)
+    }
+
+    /// What a save has to write to catch up with the desk, and where the logs end after it.
+    fn batch(&self, desk: &mut Desk) -> Result<(Batch, [Cursors; 2])> {
+        let mut batch = Batch::default();
+        let mut history_index = self.history_index.clone();
+        let mut usage_index = self.usage_index.clone();
+        let keep = desk.appearance.keep_details;
+        for s in &mut desk.sessions {
+            let last = usage_index.get(&s.id).copied().unwrap_or_default();
+            ensure!(
+                s.ledger.records.len() >= last.rows,
+                "Usage changed unexpectedly"
+            );
+            let new = &s.ledger.records[last.rows..];
+            if !new.is_empty() {
+                let mut rows = vec![];
+                for record in new {
+                    push_row(&mut rows, record)?;
+                }
+                let path = log_path(&self.dir, &s.id)?.with_extension("usage.jsonl");
+                let next = batch.append(path, rows, new.len(), last);
+                usage_index.insert(s.id.clone(), next);
+            }
+            let last = history_index.get(&s.id).copied().unwrap_or_default();
+            ensure!(s.history.len() >= last.rows, "History changed unexpectedly");
+            let new = &mut s.history[last.rows..];
+            if new.is_empty() {
+                continue;
+            }
+            let mut rows = vec![];
+            for entry in &mut *new {
+                if let Some(work) = &mut entry.work {
+                    prepare_details(work, keep);
+                }
+                // Large results stay out of the index and the eagerly loaded
+                // log. The desk keeps them until this save is on disk.
+                let mut row = entry.clone();
+                for detail in row.work.iter_mut().flat_map(|work| &mut work.details) {
+                    if let Some(key) = &detail.output_file {
+                        let path = log_path(&self.dir, key)?.with_extension("tool.txt");
+                        batch
+                            .results
+                            .push((path, std::mem::take(&mut detail.output)));
+                    }
+                }
+                push_row(&mut rows, &row)?;
+            }
+            let next = batch.append(log_path(&self.dir, &s.id)?, rows, new.len(), last);
+            history_index.insert(s.id.clone(), next);
         }
-        let bytes = serde_json::to_vec(&Snapshot {
+        let snapshot = Snapshot {
             desk,
-            history_index: self.history_index.clone(),
-            usage_index: self.usage_index.clone(),
-        })?;
+            history_index,
+            usage_index,
+        };
+        batch.index = serde_json::to_vec(&snapshot)?;
+        Ok((batch, [snapshot.history_index, snapshot.usage_index]))
+    }
+
+    /// Everything up to `next` is on disk, including the large results.
+    fn commit(&mut self, desk: &mut Desk, next: [Cursors; 2]) {
+        for s in &mut desk.sessions {
+            let end = next[0].get(&s.id).map_or(0, |c| c.rows);
+            for entry in &mut s.history[self.saved_rows(&s.id)..end] {
+                for detail in entry.work.iter_mut().flat_map(|work| &mut work.details) {
+                    if detail.output_file.is_some() {
+                        detail.output = String::new();
+                    }
+                }
+            }
+        }
+        [self.history_index, self.usage_index] = next;
+    }
+
+    /// Save on another thread, which calls `wake` when it is done. Only one save runs at a
+    /// time. The caller then takes in its result with `poll`.
+    pub fn start(&mut self, desk: &mut Desk, wake: impl FnOnce() + Send + 'static) -> Result<()> {
+        ensure!(self.saving.is_none(), "A save is already under way");
+        let (batch, next) = self.batch(desk)?;
         let dir = self.dir.clone();
         let mut writer = std::mem::take(&mut self.writer);
-        self.pending = Some(
-            std::thread::Builder::new()
-                .name("initd-autosave".into())
-                .spawn(move || {
-                    writer.publish(&dir, |file| Ok(file.write_all(&bytes)?))?;
-                    Ok(writer)
-                })?,
-        );
-        Ok(true)
-    }
-
-    #[cfg(target_os = "macos")]
-    pub fn autosave_busy(&self) -> bool {
-        self.pending.as_ref().is_some_and(|job| !job.is_finished())
-    }
-
-    #[cfg(target_os = "macos")]
-    pub fn finish_autosave(&mut self) -> Result<()> {
-        if let Some(job) = self.pending.take() {
-            self.writer = job
-                .join()
-                .map_err(|_| anyhow::anyhow!("Autosave worker panicked"))??;
-        }
+        let (tx, done) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("initd-save".into())
+            .spawn(move || {
+                let result = batch.write(&dir, &mut writer);
+                let _ = tx.send((writer, result));
+                wake();
+            })?;
+        self.saving = Some(Saving { done, next });
         Ok(())
     }
 
-    pub fn save(&mut self, desk: &mut Desk) -> Result<()> {
-        #[cfg(target_os = "macos")]
-        self.finish_autosave()?;
-        let mut snapshot = Snapshot {
-            desk,
-            history_index: self.history_index.clone(),
-            usage_index: self.usage_index.clone(),
+    /// Whether a save is under way, or its result is still to be taken in.
+    pub fn saving(&self) -> bool {
+        self.saving.is_some()
+    }
+
+    /// The result of the save in the background, once it has ended.
+    pub fn poll(&mut self, desk: &mut Desk) -> Option<Result<()>> {
+        let ended = match self.saving.as_ref()?.done.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return None,
+            ended => ended.ok(),
         };
-        for s in &mut snapshot.desk.sessions {
-            let stats = self.usage_index.get(&s.id).copied().unwrap_or_default();
-            ensure!(
-                s.ledger.records.len() >= stats.rows,
-                "Usage changed unexpectedly"
-            );
-            if s.ledger.records.len() > stats.rows {
-                let path = log_path(&self.dir, &s.id)?.with_extension("usage.jsonl");
-                let next = append_log(&path, &s.ledger.records, stats)?;
-                snapshot.usage_index.insert(s.id.clone(), next);
-            }
-            let committed = self.history_index.get(&s.id).copied().unwrap_or_default();
-            ensure!(
-                s.history.len() >= committed.rows,
-                "History changed unexpectedly"
-            );
-            if s.history.len() == committed.rows {
-                continue;
-            }
-            for entry in &mut s.history[committed.rows..] {
-                if let Some(work) = &mut entry.work {
-                    self.save_details(work, snapshot.desk.appearance.keep_details)?;
-                }
-            }
-            let next = append_log(&log_path(&self.dir, &s.id)?, &s.history, committed)?;
-            snapshot.history_index.insert(s.id.clone(), next);
-        }
-        self.writer.publish(&self.dir, |file| {
-            let mut writer = BufWriter::new(file);
-            serde_json::to_writer(&mut writer, &snapshot)?;
-            writer.flush()?;
-            Ok(())
-        })?;
-        self.history_index = snapshot.history_index;
-        self.usage_index = snapshot.usage_index;
+        let next = self.saving.take()?.next;
+        Some(self.settle(desk, next, ended))
+    }
+
+    /// Wait for the save in the background, if there is one.
+    pub fn finish(&mut self, desk: &mut Desk) -> Result<()> {
+        let Some(Saving { done, next }) = self.saving.take() else {
+            return Ok(());
+        };
+        self.settle(desk, next, done.recv().ok())
+    }
+
+    fn settle(
+        &mut self,
+        desk: &mut Desk,
+        next: [Cursors; 2],
+        ended: Option<(IndexWriter, Result<()>)>,
+    ) -> Result<()> {
+        let (writer, result) = ended.context("The save stopped unexpectedly")?;
+        self.writer = writer;
+        result?;
+        self.commit(desk, next);
+        Ok(())
+    }
+
+    /// Save now and wait for it.
+    pub fn save(&mut self, desk: &mut Desk) -> Result<()> {
+        // If that one failed, this one covers all of it.
+        let _ = self.finish(desk);
+        let (batch, next) = self.batch(desk)?;
+        batch.write(&self.dir, &mut self.writer)?;
+        self.commit(desk, next);
         Ok(())
     }
 }
 
-#[cfg(target_os = "macos")]
 impl Drop for Store {
     fn drop(&mut self) {
         // Keep the profile lock until the last publication has stopped.
-        let _ = self.finish_autosave();
+        if let Some(saving) = self.saving.take() {
+            let _ = saving.done.recv();
+        }
+    }
+}
+
+/// Give each large result a file name of its own, or drop the details if they are not kept.
+/// A save that failed keeps the names, so the next one does not write the files again.
+fn prepare_details(work: &mut crate::model::Work, keep: bool) {
+    if !keep {
+        work.details.clear();
+        work.summary.clear();
+        work.todos.clear();
+    }
+    for detail in &mut work.details {
+        if detail.output.len() > 8192 && detail.output_file.is_none() {
+            detail.output_file = Some(uuid::Uuid::new_v4().to_string());
+        }
     }
 }
 
 #[derive(Default)]
 struct IndexWriter {
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(test)]
     after_backup: bool,
-    #[cfg(all(test, target_os = "macos"))]
-    gate: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
+    #[cfg(test)]
+    gate: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
     #[cfg(target_os = "macos")]
     published_index: Option<File>,
 }
@@ -683,7 +770,7 @@ impl IndexWriter {
         File::open(path)
     }
 
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(test)]
     fn wait_at_gate(&mut self) -> Result<()> {
         if let Some((ready, wait)) = self.gate.take() {
             ready.send(())?;
@@ -692,11 +779,11 @@ impl IndexWriter {
         Ok(())
     }
 
-    fn publish(&mut self, dir: &Path, write: impl FnOnce(&mut File) -> Result<()>) -> Result<()> {
+    fn publish(&mut self, dir: &Path, index: &[u8]) -> Result<()> {
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-        write(tmp.as_file_mut())?;
+        tmp.write_all(index)?;
         tmp.as_file().sync_all()?;
-        #[cfg(all(test, target_os = "macos"))]
+        #[cfg(test)]
         if !self.after_backup {
             self.wait_at_gate()?;
         }
@@ -712,14 +799,13 @@ impl IndexWriter {
             backup.as_file().sync_all()?;
             backup.persist(dir.join("sessions.previous.json"))?;
         }
+        #[cfg(test)]
+        self.wait_at_gate()?;
+        let _published = tmp.persist(current)?;
         #[cfg(target_os = "macos")]
         {
-            #[cfg(test)]
-            self.wait_at_gate()?;
-            self.published_index = Some(tmp.persist(current)?);
+            self.published_index = Some(_published);
         }
-        #[cfg(not(target_os = "macos"))]
-        tmp.persist(current)?;
         Ok(())
     }
 }
@@ -974,7 +1060,6 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn autosave_exit_before_publication_preserves_last_durable_draft() -> Result<()> {
         const CHILD: &str = "INITD_TEST_EXIT_DURING_AUTOSAVE";
@@ -988,7 +1073,8 @@ mod tests {
             store.writer.after_backup = profile_stage == "after";
             let (entered, _resume) = store.hold_publication();
             desk.session_mut().draft.text = "publishing".into();
-            assert!(store.start_autosave(&desk)?);
+            desk.session_mut().note("never published", false);
+            store.start(&mut desk, || {})?;
             entered.recv_timeout(std::time::Duration::from_secs(5))?;
             std::process::exit(78);
         }
@@ -1006,11 +1092,14 @@ mod tests {
             let profile = base.path().join("profile");
             let (mut store, mut desk) = Store::open(profile.clone())?;
             assert_eq!(desk.session().draft.text, "acknowledged");
+            assert!(desk.session().history.is_empty());
             desk.session_mut().draft.text = "resumed".into();
-            assert!(store.start_autosave(&desk)?);
+            desk.session_mut().note("kept", false);
+            store.start(&mut desk, || {})?;
             drop(store);
             let (_, desk) = Store::open(profile)?;
             assert_eq!(desk.session().draft.text, "resumed");
+            assert_eq!(desk.session().history[0].body, "kept");
         }
         Ok(())
     }
@@ -1057,8 +1146,8 @@ mod tests {
         // Fail first while writing the new index, then copying the old one.
         for draft in ["b".repeat(5 * MIB as usize), "retry".into()] {
             desk.session_mut().draft.text = draft;
-            assert!(store.start_autosave(&desk)?);
-            let error = store.finish_autosave().unwrap_err();
+            store.start(&mut desk, || {})?;
+            let error = store.finish(&mut desk).unwrap_err();
             assert_eq!(
                 error.downcast_ref::<std::io::Error>().map(|e| e.kind()),
                 Some(std::io::ErrorKind::StorageFull),
@@ -1068,8 +1157,8 @@ mod tests {
         }
         fs::remove_file(filler)?;
         assert!(fs2::available_space(&volume)? > 8 * MIB);
-        assert!(store.start_autosave(&desk)?);
-        store.finish_autosave()?;
+        store.start(&mut desk, || {})?;
+        store.finish(&mut desk)?;
         drop(store);
         let (_, desk) = Store::open(profile)?;
         assert_eq!(desk.session().draft.text, "retry");
@@ -1092,7 +1181,7 @@ mod tests {
         store.writer.after_backup = true;
         let (entered, resume) = store.hold_publication();
         desk.session_mut().draft.text = "after".into();
-        assert!(store.start_autosave(&desk)?);
+        store.start(&mut desk, || {})?;
         entered.recv_timeout(std::time::Duration::from_secs(5))?;
         let filler = base.path().join("fill");
         let mut file = File::create(&filler)?;
@@ -1103,7 +1192,7 @@ mod tests {
         assert!(fs2::available_space(&volume)? < 4096);
         resume.send(())?;
         // A metadata-only rename may still succeed on a full filesystem.
-        let result = store.finish_autosave();
+        let result = store.finish(&mut desk);
         fs::remove_file(filler)?;
         eprintln!("Replacement on full volume: {result:?}");
         assert_eq!(fs::read(profile.join("sessions.previous.json"))?, before);
@@ -1132,13 +1221,12 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn synchronous_save_follows_pending_autosave_and_commits_new_rows() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let (mut store, mut desk) = Store::open(dir.path().into())?;
         desk.session_mut().draft.text = "pending".into();
-        assert!(store.start_autosave(&desk)?);
+        store.start(&mut desk, || {})?;
         desk.session_mut().draft.text = "dispatch".into();
         desk.session_mut().note("new row", false);
         store.save(&mut desk)?;
@@ -1146,7 +1234,6 @@ mod tests {
             serde_json::from_slice(&fs::read(dir.path().join("sessions.previous.json"))?)?;
         assert_eq!(previous.desk.session().draft.text, "pending");
         desk.session_mut().note("another row", false);
-        assert!(!store.start_autosave(&desk)?);
         drop(store);
         let (_, desk) = Store::open(dir.path().into())?;
         assert_eq!(desk.session().draft.text, "dispatch");
@@ -1167,11 +1254,13 @@ mod tests {
             store.save(&mut desk)?;
             desk.session_mut().note("unpublished", false);
             let session = desk.session();
-            append_log(
-                &log_path(&profile, &session.id)?,
-                &session.history,
+            let (path, last) = (
+                log_path(&profile, &session.id)?,
                 store.history_index[&session.id],
-            )?;
+            );
+            let mut rows = vec![];
+            push_row(&mut rows, &session.history[1])?;
+            append_log(&path, &rows, last.bytes)?;
             // Leave the profile locked and skip all destructors before index publication.
             std::process::exit(77);
         }
@@ -1295,6 +1384,69 @@ mod tests {
         assert_eq!(details[1].output, "short");
         // The transcript and one result.
         assert_eq!(fs::read_dir(dir.path().join("history"))?.count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn a_save_in_the_background_changes_the_desk_only_once_it_is_on_disk() -> Result<()> {
+        use crate::model::{Entry, StepDetail, Work};
+        let dir = tempfile::tempdir()?;
+        let (mut store, mut desk) = Store::open(dir.path().into())?;
+        store.save(&mut desk)?;
+        let id = desk.session().id.clone();
+        let large = "test passed\n".repeat(1000);
+        let mut reply = Entry::output("Claude", "Answer");
+        reply.work = Some(Work {
+            details: vec![StepDetail {
+                output: large.clone(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        desk.session_mut().history.push(reply);
+        let result = |desk: &Desk| {
+            let work = desk.session().history[0].work.as_ref().unwrap();
+            let detail = &work.details[0];
+            (detail.output.clone(), detail.output_file.clone().unwrap())
+        };
+        let files = || Ok::<_, std::io::Error>(fs::read_dir(dir.path().join("history"))?.count());
+
+        // A folder in the way of the backup stops the first save at its last step.
+        let blocked = dir.path().join("sessions.previous.json");
+        let _ = fs::remove_file(&blocked);
+        fs::create_dir(&blocked)?;
+        store.start(&mut desk, || {})?;
+        assert!(store.start(&mut desk, || {}).is_err(), "one at a time");
+        assert!(store.finish(&mut desk).is_err() && !store.saving());
+        assert_eq!(store.saved_rows(&id), 0);
+        let (output, key) = result(&desk);
+        assert_eq!(output, large);
+        assert_eq!(files()?, 2);
+        fs::remove_dir(&blocked)?;
+
+        let (entered, resume) = store.hold_publication();
+        let (woken, wake) = mpsc::channel();
+        store.start(&mut desk, move || woken.send(()).unwrap())?;
+        entered.recv_timeout(std::time::Duration::from_secs(5))?;
+        // Rows and results that come in meanwhile belong to the next save.
+        desk.session_mut().note("later", false);
+        assert!(store.poll(&mut desk).is_none() && store.saving());
+        assert_eq!(store.saved_rows(&id), 0);
+        assert_eq!(result(&desk), (large.clone(), key.clone()));
+        resume.send(())?;
+        wake.recv_timeout(std::time::Duration::from_secs(5))?;
+        store.poll(&mut desk).context("the result is there")??;
+        assert_eq!(store.saved_rows(&id), 1);
+        assert_eq!(result(&desk), (String::new(), key.clone()));
+        assert_eq!(Store::tool_output(dir.path(), &key)?, large);
+        assert_eq!(files()?, 2);
+
+        store.save(&mut desk)?;
+        drop(store);
+        let (_store, desk) = Store::open(dir.path().into())?;
+        let bodies: Vec<_> = desk.session().history.iter().map(|e| &e.body).collect();
+        assert_eq!(bodies, ["Answer", "later"]);
+        assert_eq!(result(&desk), (String::new(), key));
         Ok(())
     }
 

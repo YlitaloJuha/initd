@@ -29,6 +29,8 @@ mod prompt_preview;
 mod provider_messages;
 #[cfg(unix)]
 mod reply_changes;
+#[cfg(unix)]
+mod saving;
 mod search;
 mod session_projects;
 #[cfg(any(windows, target_os = "macos"))]
@@ -2059,6 +2061,8 @@ fn timer_persists_one_occurrence_and_does_not_mix_with_pending_work() -> Result<
     second.task.draft.text = "must be skipped".into();
     app.desk.schedules = vec![schedule.clone(), second];
     app.timers(&ctx, &now);
+    app.save_due(&ctx);
+    app.store.finish(&mut app.desk)?;
     // App::drop saves again. Reopen the timer's checkpoint before shutdown.
     let checkpoint = dir.path().join("checkpoint");
     std::fs::create_dir(&checkpoint)?;
@@ -3625,33 +3629,12 @@ fn closing_the_window_never_drops_unsaved_files_or_an_unsaved_session() -> Resul
     Ok(())
 }
 
-#[cfg(unix)]
-#[test]
-fn a_prompt_that_cannot_be_recorded_goes_back_to_the_queue_unsent() -> Result<()> {
-    let (_f, _dir, mut app, ctx) = background::stand_in()?;
-    assert!(app.save_now());
-    let blocked = app.store.dir.join("sessions.previous.json");
-    let _ = std::fs::remove_file(&blocked);
-    std::fs::create_dir(&blocked)?;
-    app.desk.session_mut().draft.text = "Check the cart".into();
-    app.submit(&ctx, false)?;
-    app.dispatch(&ctx);
-    assert!(app.notice.contains("Could not save session"));
-    assert!(app.jobs.is_empty());
-    let s = app.desk.session();
-    assert_eq!(s.queue.len(), 1);
-    assert_eq!(s.queue[0].draft.text, "Check the cart");
-    assert!(s.history.is_empty() && s.paused);
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
 #[test]
 fn dispatch_leaves_queue_intact_until_autosave_finishes() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
     assert!(app.save_now());
     let (entered, resume) = app.store.hold_publication();
-    assert!(app.store.start_autosave(&app.desk)?);
+    app.store.start(&mut app.desk, || {})?;
     entered.recv_timeout(Duration::from_secs(5))?;
     let s = app.desk.session_mut();
     s.folders = vec![dir.path().to_owned()];
@@ -3660,16 +3643,15 @@ fn dispatch_leaves_queue_intact_until_autosave_finishes() -> Result<()> {
     s.push(Pending::plain(order, "/clear"))?;
     app.dispatch(&ctx);
     assert_eq!(app.desk.session().queue.len(), 1);
-    assert!(app.store.autosave_busy());
+    assert!(app.store.saving());
     resume.send(())?;
-    app.store.finish_autosave()?;
+    app.store.finish(&mut app.desk)?;
     app.dispatch(&ctx);
     assert!(app.desk.session().queue.is_empty());
     assert!(!app.desk.session().interrupted);
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn slow_autosave_keeps_rendering_and_coalesces_new_edits() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
@@ -3679,19 +3661,19 @@ fn slow_autosave_keeps_rendering_and_coalesces_new_edits() -> Result<()> {
     app.save_at = Some(Instant::now());
     render(&mut app, &ctx, [790, 570], 0.);
     entered.recv_timeout(Duration::from_secs(5))?;
-    assert!(app.store.autosave_busy() && app.save_at.is_none());
+    assert!(app.store.saving() && app.save_at.is_none());
     assert!(Store::open(app.store.dir.clone()).is_err());
     for i in 1..=5 {
         app.desk.session_mut().draft.text = format!("edit {i}");
         app.save_at = Some(Instant::now());
         render(&mut app, &ctx, [790, 570], i as f64);
-        assert!(app.store.autosave_busy() && app.save_at.is_some());
+        assert!(app.store.saving() && app.save_at.is_some());
     }
     resume.send(())?;
-    app.store.finish_autosave()?;
+    app.store.finish(&mut app.desk)?;
     render(&mut app, &ctx, [790, 570], 6.);
     assert!(app.save_at.is_none());
-    app.store.finish_autosave()?;
+    app.store.finish(&mut app.desk)?;
     let read = |file: &str| -> Result<String> {
         let json = std::fs::read(app.store.dir.join(file))?;
         Ok(serde_json::from_slice::<crate::store::Desk>(&json)?
@@ -3705,7 +3687,6 @@ fn slow_autosave_keeps_rendering_and_coalesces_new_edits() -> Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn autosave_error_is_visible_and_retry_preserves_prior_checkpoint() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
@@ -3718,11 +3699,11 @@ fn autosave_error_is_visible_and_retry_preserves_prior_checkpoint() -> Result<()
     app.save_at = Some(Instant::now());
     render(&mut app, &ctx, [790, 570], 0.);
     let deadline = Instant::now() + Duration::from_secs(5);
-    while app.store.autosave_busy() {
+    while app.store.saving() {
         assert!(Instant::now() < deadline);
         thread::sleep(Duration::from_millis(5));
+        render(&mut app, &ctx, [790, 570], 1.);
     }
-    render(&mut app, &ctx, [790, 570], 1.);
     assert!(app.notice.contains("Could not save session"));
     assert_eq!(std::fs::read(&index)?, original);
     std::fs::remove_dir(&previous)?;

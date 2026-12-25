@@ -236,6 +236,7 @@ fn claude_background_recordings() -> Result<()> {
                 })?;
                 let pending = s.take_turn().unwrap();
                 job.follow_up(Prepared::from(&pending, &s, &f.providers)?, &pending)?;
+                job.begin(&mut s);
             }
             for result in batch.iter().filter(|v| v["type"] == "result") {
                 let author = if result["origin"].is_null() {
