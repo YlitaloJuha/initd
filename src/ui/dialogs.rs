@@ -3,7 +3,7 @@ use super::*;
 impl App {
     pub(super) fn dialogs(&mut self, ctx: &Context) {
         let dialog = self.dialog.clone();
-        if dialog != Dialog::Setup {
+        if !matches!(self.page, Some(settings::Page::Provider(..))) {
             self.setup.confirm_update = None;
         }
         if dialog != Dialog::Palette {
@@ -12,7 +12,10 @@ impl App {
         if dialog != Dialog::Plugins {
             self.plugins.close();
         }
-        if !self.plugins.opened() {
+        if self.page.is_some_and(|page| page.home() != dialog) {
+            self.page = None;
+        }
+        if !self.page_open() {
             self.sheet.clear();
         }
         let name = match &dialog {
@@ -205,9 +208,9 @@ impl App {
             });
         // Escape is consumed by should_close, so evaluate it once.
         let mut done = close || modal.should_close();
-        if done && settings && self.plugins.opened() {
+        if done && settings && self.page_open() {
             // A click beside the settings leaves the page over them first.
-            self.close_plugin(ctx);
+            self.leave_page(ctx);
             done = false;
         }
         if done
@@ -251,10 +254,10 @@ impl App {
         }
     }
 
-    /// The settings, and over them the page of one plugin when there is one.
+    /// The settings, and over them the page that was opened from them.
     fn settings_page(&mut self, ui: &mut Ui, ctx: &Context, size: egui::Vec2) -> bool {
         let (_, bounds) = ui.allocate_space(size);
-        let over = self.plugins.opened() && self.sheet.ready(ctx, bounds);
+        let over = self.page_open() && self.sheet.ready(ctx, bounds);
         let mut close = false;
         if !(over && self.sheet.picture(ui, bounds)) {
             let mut below = ui.new_child(egui::UiBuilder::new().max_rect(bounds).id("settings"));
@@ -264,7 +267,7 @@ impl App {
             close = self.settings_sections(&mut below, ctx, bounds);
         }
         if over {
-            self.plugin_page(ui, ctx, bounds);
+            self.page_over(ui, ctx, bounds);
         }
         close
     }
@@ -853,226 +856,6 @@ impl App {
         }
     }
 
-    fn confirm_cli_update(&mut self, ui: &mut Ui, ctx: &Context, p: Provider) {
-        let i = p as usize;
-        let info = &self.setup.info[i];
-        ui.separator();
-        if !self.update_available(p) || info.bundled() {
-            ui.label("The update is no longer confirmed. Check the installed version again.");
-            if ui.button("Cancel").clicked() {
-                self.setup.confirm_update = None;
-            }
-            return;
-        }
-        ui.strong(format!(
-            "Update {} to {}?",
-            p.name(),
-            self.desk.news.channels[i].latest
-        ));
-        ui.label("The installed updater may download and replace this CLI. Its release channel determines the installed version.");
-        ui.add(egui::Label::new(RichText::new(info.exe.display().to_string()).monospace()).wrap());
-        copy(ui, ctx, &format!("{} update", p.cli()));
-        if self.plugins.changes(p) {
-            ui.label("Wait for the plugin change to finish.");
-        }
-        let ready = !self.setup.checking[i]
-            && !self.setup.updating[i]
-            && !self.provider_busy(p)
-            && !self.plugins.changes(p);
-        ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(ready, primary("Run updater")).clicked() {
-                let info = self.setup.info[i].clone();
-                self.setup.updating[i] = true;
-                self.setup.confirm_update = None;
-                self.background(ctx, move || {
-                    Message::Updated(p, provider::update(p, &info).map_err(|e| format!("{e:#}")))
-                });
-            }
-            if ui.button("Cancel").clicked() {
-                self.setup.confirm_update = None;
-            }
-        });
-    }
-
-    fn providers(&mut self, ui: &mut Ui, ctx: &Context) {
-        ui.label(label(
-            "Installed CLI versions are compared with the latest releases on npm.",
-        ));
-        ui.add_space(4.);
-        for p in BOTH {
-            let i = p as usize;
-            let check = &self.setup.versions[i];
-            if !self.setup.info[i].version.is_empty()
-                && !self.setup.updating[i]
-                && !self.setup.connections[i].running()
-                && matches!(check, VersionCheck::Unchecked | VersionCheck::Checked(_))
-                && !check.fresh()
-            {
-                self.check_versions(p, ctx);
-            }
-            card().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 4.;
-                let info = &self.setup.info[i];
-                let checking = self.setup.checking[i] || self.setup.updating[i];
-                let version_known = !info.version.is_empty();
-                let installed = version_known || !info.exe.as_os_str().is_empty();
-                let bundled = info.bundled();
-                let running = self.provider_busy(p);
-                let versions = &self.setup.versions[i];
-                let fetching = matches!(versions, VersionCheck::Checking);
-                let available = version_known && self.update_available(p);
-                let tags = &self.desk.news.channels[i];
-                let header = ui.horizontal_wrapped(|ui| {
-                    ui.set_height(26.);
-                    let (icon, ink) = Icon::route(Route::Single(p));
-                    let (_, slot) = ui.allocate_space(egui::vec2(18., 18.));
-                    icon.draw(ui.painter(), slot.center(), 17., ink);
-                    ui.label(title(p.name()));
-                    if self.setup.connections[i].running() {
-                        ui.label("Setup in progress");
-                    } else if checking && !installed {
-                        ui.label("Checking…");
-                    } else if !installed {
-                        ui.colored_label(colors().warn, "Not found");
-                    } else if info.signed_in {
-                        ui.colored_label(colors().good, "Signed in");
-                    } else {
-                        ui.colored_label(colors().warn, "Check sign-in");
-                    }
-                });
-                let result = self.setup.update_result[i].as_ref();
-                if installed || result.is_some() {
-                    let installed_version = if version_known {
-                        format!("Installed {}", provider_status::version(&info.version))
-                    } else if installed {
-                        "Installed".to_owned()
-                    } else {
-                        "Not detected".to_owned()
-                    };
-                    ui.label(format!(
-                        "{installed_version}    ·    {}",
-                        model::count(info.models.len(), "model")
-                    ))
-                    .on_hover_text(info.exe.display().to_string());
-                    // Reserve the same row for every check state. A label alone
-                    // is shorter than a horizontal row containing version tags.
-                    ui.horizontal(|ui| {
-                        ui.set_height(24.);
-                        let (color, status) = if self.setup.updating[i] {
-                            (colors().muted, "Installing update…")
-                        } else if result.is_some_and(Result::is_err) {
-                            (colors().warn, "Update failed")
-                        } else if (fetching || checking) && result.is_some() {
-                            (colors().muted, "Verifying installation…")
-                        } else if fetching || checking {
-                            (colors().muted, "Checking for updates…")
-                        } else if !version_known {
-                            (colors().muted, "Version unavailable")
-                        } else if let VersionCheck::Failed(_) = versions {
-                            (colors().warn, "Couldn’t check for updates. Try again.")
-                        } else if versions.fresh() {
-                            match tags.compare_installed(&info.version) {
-                                Some(std::cmp::Ordering::Less) => {
-                                    (colors().accent, "Update available")
-                                }
-                                Some(std::cmp::Ordering::Equal) => (colors().good, "Up to date"),
-                                Some(std::cmp::Ordering::Greater) => {
-                                    (colors().good, "Ahead of latest")
-                                }
-                                None => (colors().warn, "Can’t compare versions"),
-                            }
-                        } else {
-                            (colors().muted, "Version not checked")
-                        };
-                        provider_status::indicator(
-                            ui,
-                            (checking || fetching) && color != colors().warn,
-                            color,
-                        );
-                        ui.colored_label(color, status);
-                        if let Some(Ok(log) | Err(log)) = result {
-                            provider_status::details(ui, log);
-                        } else if let VersionCheck::Failed(error) = versions {
-                            provider_status::details(ui, error);
-                        } else if !tags.latest.is_empty() {
-                            ui.add(
-                                egui::Label::new(label(format!("·   Latest {}", tags.latest)))
-                                    .truncate(),
-                            );
-                        }
-                    });
-                    if bundled {
-                        ui.label(label(
-                            "Bundled CLI. Update the desktop app that supplied it.",
-                        ));
-                    }
-                }
-                if !info.notice.is_empty() {
-                    ui.colored_label(colors().warn, &info.notice);
-                }
-                let short_version = self.desk.news.channels[i].latest.len() <= 16;
-                let mut actions = |ui: &mut Ui| {
-                    if ui
-                        .add_enabled(!checking && !fetching, Button::new("Check again"))
-                        .clicked()
-                    {
-                        self.setup.update_result[i] = None;
-                        self.inspect(p, true, ctx);
-                        if version_known {
-                            self.check_versions(p, ctx);
-                        }
-                    }
-                    if let Some(action) = self.setup.connect_action(p)
-                        && ui.add(primary(action)).clicked()
-                    {
-                        self.dialog = Dialog::Connect(p);
-                    }
-                    if available
-                        && !checking
-                        && !bundled
-                        && ui
-                            .add_enabled(
-                                !running,
-                                primary(&if short_version {
-                                    format!("Update to {}…", self.desk.news.channels[i].latest)
-                                } else {
-                                    "Update…".to_owned()
-                                }),
-                            )
-                            .on_disabled_hover_text("Finish running tasks before updating.")
-                            .clicked()
-                    {
-                        self.setup.confirm_update = Some(p);
-                        self.setup.update_result[i] = None;
-                    }
-                };
-                // Keep Check again anchored as other actions appear and disappear.
-                // The layout depends on window width, never the fetched version.
-                let mut row = header.response.rect;
-                row.min.x += 220.;
-                row.max.x = ui.max_rect().right();
-                if row.width() >= 410. {
-                    let mut controls = ui.new_child(
-                        egui::UiBuilder::new()
-                            .max_rect(row)
-                            .layout(egui::Layout::right_to_left(egui::Align::Center)),
-                    );
-                    actions(&mut controls);
-                } else {
-                    ui.horizontal_wrapped(actions);
-                }
-                if self.setup.confirm_update == Some(p) {
-                    self.confirm_cli_update(ui, ctx, p);
-                }
-            });
-            ui.add_space(4.);
-        }
-        ui.separator();
-        ui.add_space(4.);
-        self.updates(ui, ctx);
-    }
-
     fn schedules(&mut self, ui: &mut Ui, ctx: &Context) {
         if self.trees.busy {
             ui.spinner();
@@ -1356,154 +1139,6 @@ impl App {
         if let Some(change) = pending {
             self.prepare_automation(ctx, change);
         } else if change {
-            self.changed(ctx);
-        }
-    }
-
-    fn updates(&mut self, ui: &mut Ui, ctx: &Context) {
-        let heading = ui.label(title("Provider updates"));
-        if std::mem::take(&mut self.setup.jump_to_updates) {
-            heading.scroll_to_me(Some(egui::Align::Min));
-        }
-        ui.label(label(
-            "Check Claude and Codex release notes and CLI versions on npm.",
-        ));
-        ui.add_space(4.);
-        let busy = self.setup.feed_busy.iter().any(|b| *b)
-            || self
-                .setup
-                .versions
-                .iter()
-                .any(|v| matches!(v, VersionCheck::Checking));
-        card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            if preferences::setting_switch(ui, &mut self.desk.news.watch, "Check daily while open")
-                .changed()
-            {
-                if self.desk.news.watch && !busy {
-                    self.feeds(ctx);
-                }
-                self.changed(ctx);
-            }
-            ui.separator();
-            preferences::setting_switch(ui, &mut self.setup.pins_only, "Pinned only");
-            preferences::setting_switch(ui, &mut self.setup.desktop_only, "Desktop mentions");
-        });
-        ui.add_space(4.);
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(
-                    !busy,
-                    primary(if busy { "Checking…" } else { "Check now" })
-                        .min_size(egui::vec2(102., 24.)),
-                )
-                .clicked()
-            {
-                self.feeds(ctx);
-            }
-            if self.desk.news.items.iter().any(|e| e.pinned)
-                && ui
-                    .button("Copy shortlist")
-                    .on_hover_text("Copy all pinned releases, links and notes")
-                    .clicked()
-            {
-                ctx.copy_text(self.desk.news.shortlist());
-            }
-            if ui.button("Mark all read").clicked() {
-                self.desk.news.changes.clear();
-                for item in &mut self.desk.news.items {
-                    item.unread = false;
-                }
-                self.changed(ctx);
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.hyperlink_to("Claude changelog", "https://claude.com/changelog");
-            ui.hyperlink_to(
-                "Codex changelog",
-                "https://developers.openai.com/codex/changelog/",
-            );
-            if let Some(when) = crate::model::local_time(self.desk.news.checked)
-                && self.desk.news.checked > 0
-            {
-                ui.label(label(format!(
-                    "Last check · {}",
-                    when.strftime("%d %b %H:%M")
-                )));
-            }
-        });
-        for s in &self.setup.updates_note {
-            if !s.is_empty() {
-                ui.colored_label(colors().warn, s);
-            }
-        }
-        if !self.setup.pins_only && !self.setup.desktop_only {
-            ui.add_space(4.);
-            provider_status::changes(ui, self);
-        }
-        ui.add_space(4.);
-        ui.label(title("Release notes"));
-        ui.label(label("Pin releases to add private notes. Only features reported by installed CLIs appear in model menus."));
-        let mut changed = false;
-        let mut shown = false;
-        for item in self
-            .desk
-            .news
-            .items
-            .iter_mut()
-            .filter(|i| !self.setup.pins_only || i.pinned)
-            .filter(|i| !self.setup.desktop_only || i.desktop())
-        {
-            shown = true;
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui
-                    .add_sized(
-                        [60., 24.],
-                        Button::new(if item.pinned { "Unpin" } else { "Pin" }),
-                    )
-                    .clicked()
-                {
-                    item.pinned = !item.pinned;
-                    changed = true;
-                }
-                ui.label(label(format!(
-                    "{}   ·   {}",
-                    item.provider.name(),
-                    item.date
-                )));
-                if item.unread {
-                    ui.colored_label(colors().good, "New");
-                }
-            });
-            if ui.hyperlink_to(&item.title, &item.url).clicked() {
-                item.unread = false;
-                changed = true;
-            }
-            if !item.summary.is_empty() {
-                ui.add(egui::Label::new(label(&item.summary)).wrap());
-            }
-            if item.pinned {
-                changed |= ui
-                    .add(
-                        TextEdit::multiline(&mut item.note)
-                            .id_salt(("release note", &item.url, &item.title))
-                            .desired_rows(1)
-                            .desired_width(f32::INFINITY)
-                            .char_limit(2000)
-                            .hint_text("What would be useful in initd?"),
-                    )
-                    .changed();
-            }
-        }
-        if !shown && !busy {
-            ui.label(label(if self.setup.pins_only || self.setup.desktop_only {
-                "No releases match these filters."
-            } else {
-                "Use Check now to load releases."
-            }));
-        }
-        if changed {
             self.changed(ctx);
         }
     }

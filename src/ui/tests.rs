@@ -1112,7 +1112,6 @@ fn providers_offer_only_confirmed_updates() -> Result<()> {
     app.dialog = Dialog::Setup;
     let out = settled(&mut app, &ctx, size, 0.);
     label_pos(&out, "Up to date");
-    label_pos(&out, "Update available");
     let updates = |out: &egui::FullOutput| {
         texts(out)
             .filter(|t| t.galley.text().starts_with("Update to "))
@@ -1121,22 +1120,27 @@ fn providers_offer_only_confirmed_updates() -> Result<()> {
     assert_eq!(updates(&out), 1);
     click(&mut app, &ctx, size, label_pos(&out, "Update to 0.178.0…"));
     assert!(app.dialog == Dialog::Setup && app.setup.confirm_update == Some(Provider::Codex));
-    let out = render(&mut app, &ctx, size, 0.5);
+    // It asks on the page of the CLI, which says more about it.
+    let out = settled(&mut app, &ctx, size, 1.);
     label_pos(&out, "Run updater");
+    label_pos(&out, "0.178.0 is out");
+    assert_eq!(updates(&out), 0);
     app.setup.info[1].version = "codex-cli 0.178.0".into();
-    let invalid = render(&mut app, &ctx, size, 0.6);
+    let invalid = render(&mut app, &ctx, size, 1.6);
     label_pos(&invalid, "Cancel");
     assert!(!shows(&invalid, "Run updater"));
-    app.setup.confirm_update = None;
+    app.leave_page(&ctx);
+    render(&mut app, &ctx, size, 1.7);
+    assert!(app.setup.confirm_update.is_none());
     app.setup.info[1].version = "codex-cli 0.177.4".into();
     app.setup.versions[1] = VersionCheck::Checking;
-    let pending = render(&mut app, &ctx, size, 0.7);
+    let pending = render(&mut app, &ctx, size, 1.8);
     label_pos(&pending, "Checking for updates…");
     assert_eq!(updates(&pending), 0);
     app.tx
         .send(Message::Versions(Provider::Codex, Err("offline".into())))
         .unwrap();
-    let failed = render(&mut app, &ctx, size, 0.8);
+    let failed = render(&mut app, &ctx, size, 1.9);
     label_pos(&failed, "Couldn’t check for updates. Try again.");
     assert_eq!(updates(&failed), 0);
     app.tx
@@ -1144,7 +1148,7 @@ fn providers_offer_only_confirmed_updates() -> Result<()> {
         .unwrap();
     app.setup.info[1].version = "codex-cli 0.179.0-alpha.1".into();
     app.setup.info[0].version = "unknown".into();
-    let other = render(&mut app, &ctx, size, 0.9);
+    let other = render(&mut app, &ctx, size, 2.);
     label_pos(&other, "Ahead of latest");
     label_pos(&other, "Can’t compare versions");
     assert_eq!(updates(&other), 0);
@@ -1238,7 +1242,7 @@ fn dialogs_show_their_controls_and_close_at_minimum_size() -> Result<()> {
     let size = [790, 570];
     for (n, (dialog, heading, content)) in [
         (Dialog::Help, "Commands", "/permissions"),
-        (Dialog::Setup, "Settings", "Check again"),
+        (Dialog::Setup, "Settings", "Release notes"),
         (Dialog::Schedule, "Automations", "Schedule draft"),
         (
             Dialog::Terminal("/mcp".into()),
@@ -2396,6 +2400,7 @@ fn previews() -> Result<()> {
                 || ((name == "freehand-tooltip"
                     || name.starts_with("tabs-hover")
                     || name.starts_with("plugins")
+                    || name.starts_with("settings")
                     || name.starts_with("tabs-setting"))
                     && pass < 12)
             {

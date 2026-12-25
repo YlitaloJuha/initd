@@ -49,6 +49,11 @@ impl Sheet {
         self.back = None;
     }
 
+    /// Another page takes its place.
+    pub fn turn(&mut self) {
+        self.focus = self.back.is_some();
+    }
+
     pub fn close(&mut self, ctx: &Context) {
         self.behind = Behind::Closed;
         if let Some(back) = self.back.take() {
@@ -162,7 +167,7 @@ impl Sheet {
             let slot = Rect::from_min_max(egui::pos2(head.right() - 30., head.top()), head.max);
             let close = ui
                 .scope_builder(UiBuilder::new().max_rect(slot), |ui| {
-                    Icon::Close.button(ui, 30., false, "Back to the list")
+                    Icon::Close.button(ui, 30., false, "Back to settings")
                 })
                 .inner;
             if std::mem::take(&mut self.focus) {

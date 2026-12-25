@@ -28,10 +28,12 @@ mod plugins;
 mod preferences;
 mod prompt_preview;
 mod provider_status;
+mod providers;
 mod rank;
 mod rows;
 mod session_labels;
 mod session_tabs;
+mod settings;
 mod sheet;
 mod skillopt;
 mod stacks;
@@ -205,6 +207,8 @@ struct Setup {
     jump_to_updates: bool,
     pins_only: bool,
     desktop_only: bool,
+    /// The release that is open in the list, by its address and title.
+    release: Option<(String, String)>,
 }
 impl Setup {
     // The CLI binary can stay unchanged when the provider rejects a cached
@@ -234,6 +238,7 @@ impl Default for Setup {
             jump_to_updates: false,
             pins_only: false,
             desktop_only: false,
+            release: None,
         }
     }
 }
@@ -339,6 +344,8 @@ pub struct App {
     learning: skillopt::Learning,
     plugins: plugins::View,
     sheet: sheet::Sheet,
+    /// What the sheet shows, unless it is a plugin.
+    page: Option<settings::Page>,
     session_editor: session_labels::Editor,
     dialog: Dialog,
     documents: documents::Documents,
@@ -437,6 +444,7 @@ impl App {
             learning: Default::default(),
             plugins: Default::default(),
             sheet: Default::default(),
+            page: None,
             schedule: ScheduleForm::default(),
             session_editor: Default::default(),
             dialog: Dialog::None,

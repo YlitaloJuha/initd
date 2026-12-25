@@ -389,7 +389,7 @@ fn step(id: &str, name: &str, input: &Value) -> StepUpdate {
 
 fn expired_login(events: &Events) -> Result<()> {
     events.emit(Signal::SignInRequired);
-    bail!("Claude sign-in expired. Run claude auth login, then select Check again in Providers.")
+    bail!("Claude sign-in expired. Run claude auth login, then select Check now in Providers.")
 }
 
 fn check_result(v: &Value, events: &Events) -> Result<()> {

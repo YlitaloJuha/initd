@@ -129,7 +129,7 @@ impl Environment {
         let exe = match self.locate(p) {
             Some(path) => path,
             None if allow_install => self.install(p, dir.path(), cancel, &report)?,
-            None => bail!("The CLI is missing. Choose Check again in Providers before installing."),
+            None => bail!("The CLI is missing. Choose Check now in Providers before installing."),
         };
         report(Event::Progress(Step::Checking));
         let mut info = probe(p, exe, dir.path(), cancel)?;

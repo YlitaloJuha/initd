@@ -34,6 +34,14 @@ pub(super) fn divide(ui: &Ui, r: Rect, first: bool) {
     }
 }
 
+/// What belongs to one of many, with the line above it.
+pub(super) fn part<R>(ui: &mut Ui, id: impl std::hash::Hash, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let first = first(ui);
+    let part = ui.push_id(id, add);
+    divide(ui, part.response.rect, first);
+    part.inner
+}
+
 /// The name of a line, for controls that bring a label of their own.
 pub(super) fn name(text: &str) -> RichText {
     RichText::new(text).size(13.).family(bold())
@@ -55,11 +63,23 @@ pub(super) fn within(ui: &mut Ui, slot: Rect) -> Ui {
     )
 }
 
+/// What the user gets by selecting a line.
+#[derive(Clone, Copy)]
+pub(super) enum End<'a> {
+    Page,
+    /// Whether its list is open.
+    List(bool),
+    Web(&'a str),
+    Again,
+}
+
 #[derive(Default)]
 pub(super) struct Line<'a> {
     name: &'a str,
     about: &'a str,
     warn: bool,
+    icon: Option<(Icon, Color32)>,
+    dot: Option<Color32>,
 }
 
 pub(super) fn line(name: &str) -> Line<'_> {
@@ -81,6 +101,16 @@ impl<'a> Line<'a> {
         self
     }
 
+    pub fn icon(mut self, icon: Icon, ink: Color32) -> Self {
+        self.icon = Some((icon, ink));
+        self
+    }
+
+    pub fn dot(mut self, ink: Color32) -> Self {
+        self.dot = Some(ink);
+        self
+    }
+
     fn said(&self) -> String {
         match self.about {
             "" => self.name.to_owned(),
@@ -92,12 +122,25 @@ impl<'a> Line<'a> {
         let c = colors();
         let p = ui.painter();
         let mut text = r.with_min_x(r.left() + PAD).with_max_x(edge);
+        if let Some((icon, ink)) = self.icon {
+            icon.draw(p, r.left_center() + vec2(20., 0.), 15., ink);
+            text.min.x = r.left() + 35.;
+        }
+        if let Some(dot) = self.dot {
+            p.circle_filled(egui::pos2(text.left() + 4., r.center().y), 3.5, dot);
+            text.min.x += 15.;
+        }
         let font = FontId::new(13., bold());
         let name = p.layout_no_wrap(self.name.to_owned(), font.clone(), c.fg);
+        let mut width = name.size().x;
+        if !self.about.is_empty() {
+            width = width.min((text.width() * 0.7).max(120.));
+        }
         let ink = if ui.is_enabled() { c.fg } else { c.faint };
-        chrome::line(p, text, self.name, font, ink);
-        text.min.x += name.size().x + 10.;
-        if text.width() > 24. {
+        let left = text.with_max_x(text.right().min(text.left() + width));
+        chrome::line(p, left, self.name, font, ink);
+        text.min.x += width + 10.;
+        if text.width() > 24. && !self.about.is_empty() {
             let ink = if self.warn { c.warn } else { c.muted };
             chrome::line(p, text, self.about, FontId::proportional(13.), ink);
         }
@@ -123,6 +166,42 @@ impl<'a> Line<'a> {
         let (r, resp) = self.place(ui, Sense::hover(), WidgetType::Label);
         let (edge, inner) = right(ui, r.with_max_x(r.right() - PAD), controls);
         self.draw(ui, r, edge);
+        (resp, inner)
+    }
+
+    /// A line that opens something, and what stands before its end.
+    pub fn open<R>(
+        &self,
+        ui: &mut Ui,
+        end: End,
+        controls: impl FnOnce(&mut Ui) -> R,
+    ) -> (Response, R) {
+        let kind = match end {
+            End::Web(_) => WidgetType::Link,
+            _ => WidgetType::Button,
+        };
+        let (r, resp) = self.place(ui, Sense::click(), kind);
+        if let End::List(open) = end {
+            ui.ctx()
+                .accesskit_node_builder(resp.id, |node| node.set_expanded(open));
+        }
+        let icon = match end {
+            End::Page | End::List(false) => Icon::Right,
+            End::List(true) => Icon::Down,
+            End::Web(_) => Icon::Globe,
+            End::Again => Icon::Refresh,
+        };
+        let at = r.right_center() - vec2(17., 0.);
+        icon.draw(ui.painter(), at, 13., colors().muted);
+        let (edge, inner) = right(ui, r.with_max_x(r.right() - 34.), controls);
+        self.draw(ui, r, edge);
+        let mut resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if let End::Web(page) = end {
+            resp = resp.on_hover_text(page);
+            if resp.clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(page));
+            }
+        }
         (resp, inner)
     }
 

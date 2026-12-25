@@ -85,67 +85,91 @@ fn change(ui: &mut Ui, item: &str) {
     }
 }
 
-pub(super) fn changes(ui: &mut Ui, app: &App) {
+/// The latest change in a few words.
+fn brief(item: &str) -> String {
+    let parts = events(item).map(|event| {
+        if let Some((old, new)) = event.split_once(" → ") {
+            format!("{} → {}", version(old), version(new))
+        } else if let Some(name) = event.strip_prefix("New model · ") {
+            format!("Added {name}")
+        } else {
+            event.to_owned()
+        }
+    });
+    parts.collect::<Vec<_>>().join(" · ")
+}
+
+/// One line for each CLI with its versions, and all that changed when it is selected.
+pub(super) fn changes(ui: &mut Ui, app: &App, of: Option<Provider>) {
     let news = &app.desk.news;
-    let items = &news.changes;
-    if items.is_empty() && news.channels.iter().all(|c| c.latest.is_empty()) {
+    let own = |s: &str, p: Provider| {
+        let (name, item) = s.split_once('·')?;
+        (name.trim() == p.name()).then(|| item.trim().to_owned())
+    };
+    let sides = BOTH
+        .into_iter()
+        .filter(|p| of.is_none_or(|of| of == *p))
+        .map(|p| {
+            let updates: Vec<_> = news.changes.iter().filter_map(|s| own(s, p)).collect();
+            (p, updates, &news.channels[p as usize])
+        })
+        .filter(|(_, updates, tags)| !updates.is_empty() || !tags.latest.is_empty())
+        .collect::<Vec<_>>();
+    let others = news
+        .changes
+        .iter()
+        .filter(|s| of.is_none() && BOTH.iter().all(|&p| own(s, p).is_none()))
+        .collect::<Vec<_>>();
+    if sides.is_empty() && others.is_empty() {
         return;
     }
-    ui.label(title(if items.is_empty() {
-        "CLI versions"
-    } else {
-        "CLI changes"
-    }));
-    for p in BOTH {
-        let mut updates = items
-            .iter()
-            .filter_map(|s| s.split_once('·'))
-            .filter_map(|(name, item)| (name.trim() == p.name()).then_some(item.trim()));
-        let first = updates.next();
-        let tags = &news.channels[p as usize];
-        if first.is_none() && tags.latest.is_empty() {
-            continue;
-        }
-        ui.push_id(p, |ui| {
-            card().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 3.;
-                ui.horizontal_wrapped(|ui| {
-                    let (icon, ink) = Icon::route(Route::Single(p));
-                    let (_, r) = ui.allocate_space(egui::vec2(18., 18.));
-                    icon.draw(ui.painter(), r.center(), 16., ink);
-                    ui.label(RichText::new(format!("{} CLI", p.name())).family(bold()));
-                    if !tags.latest.is_empty() {
-                        let cached = if app.setup.versions[p as usize].fresh() {
-                            ""
-                        } else {
-                            "Cached · "
-                        };
-                        ui.label(label(format!("{cached}{}", tags.label())));
-                    }
-                });
-                let Some(first) = first else { return };
-                ui.indent("changes", |ui| {
-                    change(ui, first);
-                    let count = updates.clone().count();
-                    if count > 0 {
-                        ui.collapsing(format!("History ({count})"), |ui| {
-                            for event in updates {
-                                ui.separator();
-                                change(ui, event);
-                            }
-                        });
-                    }
-                });
+    rows::boxed(ui, |ui| {
+        for (p, updates, tags) in sides {
+            let mut about = updates.first().map(|item| brief(item)).unwrap_or_default();
+            if !tags.latest.is_empty() {
+                if !about.is_empty() {
+                    about.push_str(" · ");
+                }
+                if !app.setup.versions[p as usize].fresh() {
+                    about.push_str("Cached · ");
+                }
+                about.push_str(&tags.label());
+            }
+            let name = format!("{} CLI", p.name());
+            let (icon, ink) = Icon::route(Route::Single(p));
+            let row = rows::line(&name).about(&about).icon(icon, ink);
+            rows::part(ui, p, |ui| {
+                if updates.is_empty() {
+                    row.show(ui, |_| {});
+                    return;
+                }
+                let id = ui.id().with("changes");
+                let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or_default();
+                if row.open(ui, rows::End::List(open), |_| {}).0.clicked() {
+                    ui.data_mut(|d| d.insert_temp(id, !open));
+                }
+                if open {
+                    let margin = egui::Margin {
+                        left: 35,
+                        right: 14,
+                        top: 0,
+                        bottom: 10,
+                    };
+                    Frame::new().inner_margin(margin).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 3.;
+                        for item in &updates {
+                            change(ui, item);
+                        }
+                    });
+                }
             });
-        });
-    }
-    for item in items.iter().filter(|s| {
-        !s.split_once('·')
-            .is_some_and(|(name, _)| BOTH.iter().any(|p| name.trim() == p.name()))
-    }) {
-        ui.label(label(item));
-    }
+        }
+        for item in others {
+            rows::contents(ui, std::slice::from_ref(item), rows::PAD, false);
+        }
+    });
+    ui.add_space(8.);
 }
 
 #[test]

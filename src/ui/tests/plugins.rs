@@ -143,7 +143,7 @@ fn nothing_changes_before_the_second_click() -> Result<()> {
     label_pos(&out, "MCP servers · mail");
     let out = press(&mut app, &ctx, "By · Example");
     assert!(shows(&out, "mail@curated") && !shows(&out, "Skills · draft"));
-    press(&mut app, &ctx, "Back to the list");
+    press(&mut app, &ctx, "Back to settings");
     // The question says it as well, for someone who never opened the page.
     let out = press(&mut app, &ctx, "Install · Mail · Codex");
     label_pos(&out, "Install Mail for Codex?");
@@ -199,14 +199,14 @@ fn a_page_shows_the_plugin_of_both_and_goes_back_to_the_list() -> Result<()> {
     // The list stays until its picture is there, or until none comes.
     let now = ctx.input(|i| i.time);
     let out = render(&mut app, &ctx, SIZE, now + 0.05);
-    assert!(app.plugins.opened() && !named(&out, "Back to the list"));
+    assert!(app.plugins.opened() && !named(&out, "Back to settings"));
     let out = look(&mut app, &ctx);
-    assert!(named(&out, "Back to the list") && named(&out, "By · Not stated"));
+    assert!(named(&out, "Back to settings") && named(&out, "By · Not stated"));
     // Each of the ways back leaves the settings open and the list where it was.
     let beside = egui::pos2(24., 450.);
     let ways: [&dyn Fn(&mut App); 4] = [
         &|app| {
-            press(app, &ctx, "Back to the list");
+            press(app, &ctx, "Back to settings");
         },
         &|app| {
             click(app, &ctx, SIZE, beside);
@@ -230,7 +230,7 @@ fn a_page_shows_the_plugin_of_both_and_goes_back_to_the_list() -> Result<()> {
         // A click on the page itself does nothing.
         click(&mut app, &ctx, SIZE, egui::pos2(620., 700.));
     }
-    press(&mut app, &ctx, "Back to the list");
+    press(&mut app, &ctx, "Back to settings");
     // The other one is offered on the same page, and nothing was fetched for it.
     app.plugins.browse(false);
     press(&mut app, &ctx, "Notes · Claude · On · Sign-in needed");
@@ -267,9 +267,9 @@ fn a_still_picture_of_the_settings_stands_behind_the_page() -> Result<()> {
     look(&mut app, &ctx);
     let new = ask(&mut app);
     // One that was asked for before is not of this list.
-    assert!(!named(&picture(&mut app, &ctx, old), "Back to the list"));
+    assert!(!named(&picture(&mut app, &ctx, old), "Back to settings"));
     let out = picture(&mut app, &ctx, new);
-    assert!(named(&out, "Back to the list") && !named(&out, "calendar · Claude"));
+    assert!(named(&out, "Back to settings") && !named(&out, "calendar · Claude"));
     wait_while(&mut app, &ctx, |app| app.plugins.busy());
     // It asks for no more frames, and for no more pictures.
     let out = look(&mut app, &ctx);
@@ -279,7 +279,7 @@ fn a_still_picture_of_the_settings_stands_behind_the_page() -> Result<()> {
     assert!(!causes.iter().any(|cause| page(cause.file)), "{causes:?}");
     // With another window size it no longer fits, so the settings themselves are there.
     let out = look_at(&mut app, &ctx, [900, 700]);
-    assert!(named(&out, "Back to the list") && named(&out, "calendar · Claude"));
+    assert!(named(&out, "Back to settings") && named(&out, "calendar · Claude"));
     Ok(())
 }
 
@@ -322,7 +322,7 @@ fn a_name_in_both_lists_is_only_a_hint() -> Result<()> {
     let out = press(&mut app, &ctx, "By · First");
     label_pos(&out, "Codex has another plugin with this name · Example");
     assert!(!named(&out, "Install · Calendar · Codex"));
-    press(&mut app, &ctx, "Back to the list");
+    press(&mut app, &ctx, "Back to settings");
     let out = press(&mut app, &ctx, "Install · calendar · Claude");
     assert!(shows(&out, "Install calendar for Claude?") && !mentions(&out, "Also for"));
     Ok(())
@@ -358,7 +358,7 @@ fn an_installed_plugin_is_turned_off_and_on_and_removed() -> Result<()> {
     press(&mut app, &ctx, "1 built in");
     let out = press(&mut app, &ctx, "tidy · Claude · On");
     assert!(said(&out, "From · Claude Code") && !starts(&out, "Remove"));
-    press(&mut app, &ctx, "Back to the list");
+    press(&mut app, &ctx, "Back to settings");
     press(&mut app, &ctx, "More · tidy · Claude");
     assert!(!starts(&look(&mut app, &ctx), "Remove"));
     let ask = "Turn off tidy in Claude?";
@@ -521,7 +521,7 @@ fn rows_switches_and_menus_work_from_the_keyboard() -> Result<()> {
     let out = go(&mut app, Key::Enter);
     label_pos(&out, "2 skills, 1 hook, 1 server");
     // The page takes the keyboard, and keeps it.
-    assert_eq!(focused(&out).0, "Back to the list");
+    assert_eq!(focused(&out).0, "Back to settings");
     let adds = "Adds · 2 skills, 1 hook, 1 server";
     walk(&mut app, adds);
     assert_eq!(focused(&look(&mut app, &ctx)).1.is_expanded(), Some(false));
@@ -621,7 +621,7 @@ fn a_failure_and_a_refusal_are_explained() -> Result<()> {
     let out = press(&mut app, &ctx, "Blocked · Codex · Not available");
     label_pos(&out, "Your plan does not include it.");
     assert!(!starts(&out, "Install · Blocked"));
-    press(&mut app, &ctx, "Back to the list");
+    press(&mut app, &ctx, "Back to settings");
     // A CLI that could not be checked is never changed.
     wait_while(&mut app, &ctx, |app| app.setup.checking[0]);
     press(&mut app, &ctx, "Install · calendar · Claude");
@@ -940,7 +940,7 @@ fn other_plugins_that_come_along_are_named_before_and_after() -> Result<()> {
     let out = press(&mut app, &ctx, "Install");
     assert!(named(&out, "needy in Claude"));
     assert!(mentions(&out, "Also on now: ") && !mentions(&out, "did not name"));
-    press(&mut app, &ctx, "Back to the list");
+    press(&mut app, &ctx, "Back to settings");
     // Off again, and the question about turning it on names them as well.
     press(&mut app, &ctx, "Installed");
     for name in ["needy", "helper"] {
@@ -1020,8 +1020,11 @@ fn a_change_an_update_and_quitting_wait_for_each_other() -> Result<()> {
     app.setup.versions[1] = VersionCheck::Checked(Instant::now());
     app.setup.info[1].version = "0.1.0".into();
     app.desk.news.channels[1].latest = "9.0.0".into();
+    look_at_dialog(&mut app, &ctx, Dialog::Setup);
+    app.open_page(settings::Page::Provider(p, false), None, &ctx);
     app.setup.confirm_update = Some(p);
-    let out = look_at_dialog(&mut app, &ctx, Dialog::Setup);
+    look(&mut app, &ctx);
+    let out = look(&mut app, &ctx);
     assert!(mentions(&out, "Wait for the plugin change to finish."));
     assert!(off(&out, "Run updater"));
     app.begin_setup(p, &ctx);

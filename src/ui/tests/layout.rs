@@ -114,55 +114,48 @@ fn model_picker_stays_anchored_when_effort_changes() -> Result<()> {
 #[test]
 fn checking_installed_and_latest_versions_keeps_settings_still() -> Result<()> {
     for size in [[790, 570], [1127, 727], [1564, 1230]] {
-        let (_dir, mut app, ctx) = app()?;
-        provider_versions(&mut app);
-        app.dialog = Dialog::Setup;
-        render(&mut app, &ctx, size, 0.);
-        let idle = render(&mut app, &ctx, size, 0.15);
-        let marks = [
-            "Check again",
-            "Codex",
-            "Provider updates",
-            "Check daily while open",
-        ];
-        let anchor = marks.map(|label| label_pos(&idle, label));
-        let footer = (size[1] > 600).then(|| {
-            (
-                label_pos(&idle, "Check now"),
-                label_pos(&idle, "Mark all read"),
-            )
-        });
-        for (i, state) in [(true, true), (false, true), (true, false), (false, false)]
-            .into_iter()
-            .enumerate()
-        {
-            app.setup.checking = [state.0; 2];
-            app.setup.feed_busy = [state.1; 2];
-            for version in &mut app.setup.versions {
-                *version = if state.1 {
-                    VersionCheck::Checking
-                } else {
-                    VersionCheck::Checked(Instant::now())
-                };
+        for open in [None, Some(settings::Page::Provider(Provider::Codex, false))] {
+            let (_dir, mut app, ctx) = app()?;
+            provider_versions(&mut app);
+            app.dialog = Dialog::Setup;
+            settled(&mut app, &ctx, size, 0.);
+            if let Some(page) = open {
+                app.open_page(page, None, &ctx);
             }
-            let out = render(&mut app, &ctx, size, 0.3 + i as f64 * 0.15);
-            for (name, pos) in marks.iter().zip(anchor) {
-                steady(pos, label_pos(&out, name));
+            let idle = settled(&mut app, &ctx, size, 1.);
+            let marks = if open.is_some() {
+                ["Update", "Models", "Check now"]
+            } else {
+                ["Codex", "Check for updates daily", "Release notes"]
+            };
+            let anchor = marks.map(|label| label_pos(&idle, label));
+            for (i, state) in [(true, true), (false, true), (true, false), (false, false)]
+                .into_iter()
+                .enumerate()
+            {
+                app.setup.checking = [state.0; 2];
+                app.setup.feed_busy = [state.1; 2];
+                for version in &mut app.setup.versions {
+                    *version = if state.1 {
+                        VersionCheck::Checking
+                    } else {
+                        VersionCheck::Checked(Instant::now())
+                    };
+                }
+                let out = render(&mut app, &ctx, size, 2. + i as f64 * 0.15);
+                for (name, pos) in marks.iter().zip(anchor) {
+                    steady(pos, label_pos(&out, name));
+                }
             }
-            if let Some((check, read)) = footer {
-                steady(read, label_pos(&out, "Mark all read"));
-                steady(
-                    check,
-                    label_pos(&out, if state.1 { "Checking…" } else { "Check now" }),
-                );
+            click(&mut app, &ctx, size, label_pos(&idle, "Update to 0.178.0…"));
+            let out = settled(&mut app, &ctx, size, 4.);
+            assert!(app.dialog == Dialog::Setup);
+            let out = click(&mut app, &ctx, size, label_pos(&out, "Cancel"));
+            assert!(app.dialog == Dialog::Setup && app.setup.confirm_update.is_none());
+            if open.is_some() {
+                steady(anchor[0], label_pos(&out, "Update"));
             }
         }
-        let out = click(&mut app, &ctx, size, label_pos(&idle, "Update to 0.178.0…"));
-        assert!(app.dialog == Dialog::Setup);
-        steady(anchor[1], label_pos(&out, "Codex"));
-        let out = click(&mut app, &ctx, size, label_pos(&out, "Cancel"));
-        assert!(app.dialog == Dialog::Setup && app.setup.confirm_update.is_none());
-        steady(anchor[2], label_pos(&out, "Provider updates"));
     }
     Ok(())
 }
@@ -464,6 +457,10 @@ fn installer_diagnostics_stay_out_of_provider_cards() -> Result<()> {
             label_pos(&out, status);
             assert!(!mentions(&out, log));
             if i == 2 {
+                // The page of the CLI has it.
+                click(&mut app, &ctx, size, label_pos(&out, "Claude"));
+                let out = settled(&mut app, &ctx, size, 2.);
+                assert!(!mentions(&out, log));
                 let opened = click(&mut app, &ctx, size, label_pos(&out, "Details"));
                 label_pos(&opened, log);
             }

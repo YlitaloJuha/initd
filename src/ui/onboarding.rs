@@ -278,7 +278,7 @@ impl App {
         ui.collapsing("Set up manually", |ui| {
             ui.hyperlink_to("Installation instructions", manual);
             ui.label(label(
-                "Run this in your terminal, then choose Check again in Providers.",
+                "Run this in your terminal, then choose Check now in Providers.",
             ));
             dialogs::copy(ui, ctx, login);
         });

@@ -204,7 +204,7 @@ impl Prepared {
         );
         ensure!(
             installation.signed_in,
-            "Check {} sign-in under Providers, then choose Check again.",
+            "Check {} sign-in under Providers, then choose Check now.",
             p.name()
         );
         let mut profile = pending.order.profiles[i].clone();
