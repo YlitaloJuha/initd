@@ -1186,6 +1186,7 @@ impl App {
         let hold = queue::Hold {
             background: self.waiting_for_background(idx),
             commit: self.committing(&self.desk.session().folders),
+            undo: self.undoing(&self.desk.session().folders),
             automations: self.automated(idx),
         };
         let queue = queue::show(

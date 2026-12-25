@@ -695,6 +695,8 @@ fn an_undo_waits_for_agents_and_can_be_tried_again() -> Result<()> {
     app.undoing = Some(vec![shop.clone()]);
     send(&mut app, &ctx, Provider::Claude, "Go on")?;
     assert!(app.jobs.is_empty() && !app.ready_to_exit());
+    let out = now(&mut app, &ctx, SIZE);
+    assert!(shows(&out, "Waiting for files to be put back"));
     app.undoing = None;
     until(&mut app, &ctx, idle);
 
