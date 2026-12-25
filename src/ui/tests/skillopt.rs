@@ -348,6 +348,68 @@ fn idle_consent_is_local_and_reversible() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn a_yes_to_one_run_is_no_yes_to_daily_runs() -> Result<()> {
+    const DAILY: &str = "I allow daily sharing and usage for this project";
+    let (_dir, mut app, ctx) = fixture()?;
+    app.open_macro(Codex);
+    press(&mut app, &ctx, "Suggest rules");
+    press(&mut app, &ctx, "Select all");
+    press(&mut app, &ctx, CONSENT);
+    press(&mut app, &ctx, "When idle");
+    press(&mut app, &ctx, "Suggest when idle");
+    assert!(app.desk.skills.idle.is_none());
+    // And the other way around.
+    press(&mut app, &ctx, DAILY);
+    press(&mut app, &ctx, "Run once");
+    press(&mut app, &ctx, "Suggest now");
+    assert!(!app.learning.running() && app.desk.skills.last_run.is_none());
+    press(&mut app, &ctx, "When idle");
+    press(&mut app, &ctx, "Suggest when idle");
+    assert!(app.desk.skills.idle.is_none());
+    press(&mut app, &ctx, DAILY);
+    press(&mut app, &ctx, "Suggest when idle");
+    assert!(app.desk.skills.idle.is_some());
+    Ok(())
+}
+
+#[test]
+fn the_rules_close_when_another_chat_is_in_front() -> Result<()> {
+    let (_dir, mut app, ctx) = fixture()?;
+    // It has the same folders and the same model.
+    let s = app.desk.session();
+    let mut other = model::Session::new(s.folders.clone(), s.order.route);
+    other.order = s.order.clone();
+    app.desk.sessions.push(other);
+    app.dialog = Dialog::Learning;
+    for (line, page) in [
+        ("Rules", settings::Page::Rules),
+        ("Suggestions", settings::Page::Suggestions),
+    ] {
+        app.desk.active = 0;
+        press(&mut app, &ctx, line);
+        assert!(app.page == Some(page));
+        let time = ctx.input(|i| i.time);
+        render(&mut app, &ctx, [1100, 800], time + 1.);
+        assert!(app.page == Some(page));
+        app.desk.active = 1;
+        render(&mut app, &ctx, [1100, 800], time + 2.);
+        assert!(app.page.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn the_line_of_idle_runs_tells_folders_of_one_name_apart() -> Result<()> {
+    let (_dir, mut app, ctx) = fixture()?;
+    let path = allow_idle(&mut app)[0].display().to_string();
+    app.desk.session_mut().folders.clear();
+    app.dialog = Dialog::Learning;
+    let out = settled(&mut app, &ctx, [1100, 800], 0.);
+    label_pos(&out, &format!("{path} · Codex → Codex · {MODEL}"));
+    Ok(())
+}
+
 fn allow_idle(app: &mut App) -> Vec<PathBuf> {
     let folders = app.desk.session().folders.clone();
     app.desk.skills.idle = Some(Plan {

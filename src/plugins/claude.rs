@@ -183,6 +183,7 @@ fn available(found: &Value, markets: &[Market]) -> Vec<Plugin> {
             });
             let plugin = &mut plugins[i];
             plugin.along = along(row, &market.name);
+            plugin.inline = inline(row);
             if plugin.version.is_empty() {
                 plugin.version = version(text(row, "version"));
             }
@@ -309,6 +310,7 @@ pub(super) fn offers(
             same && old.from == plugin.version
                 && old.plugin.source == entry.source
                 && old.plugin.along == entry.along
+                && old.plugin.inline == entry.inline
                 && old.new != Some(New::Unknown)
         });
         let offer = match old {
@@ -406,10 +408,25 @@ pub(super) fn news(
     let added = new.lines.iter().filter(|line| !old.lines.contains(line));
     news.extend(added.map(|line| (super::does(line).into(), apart(line, &old.lines))));
     // The report names the servers only, and the same name can start something else.
+    let named = |details: &Details, name: &String| {
+        details.parts.iter().any(|part| part.names.contains(name))
+    };
     for (name, set) in &new.servers {
         let before = old.servers.iter().filter(|(other, _)| other == name);
         let before: Vec<_> = before.map(|(_, set)| set).collect();
-        if before.is_empty() || before.contains(&set) {
+        if before.contains(&set) {
+            continue;
+        }
+        if before.is_empty() {
+            // It is among the new parts, or nobody knows what it was.
+            if !named(&new, name) || named(&old, name) {
+                let line = Some(starts(set)).filter(|line| !line.is_empty());
+                let line = line.unwrap_or_else(|| set.to_string());
+                news.push((
+                    "Server".into(),
+                    format!("{name}: {}", clean(&line, MOST_SHOWN)),
+                ));
+            }
             continue;
         }
         let line = starts(set);
@@ -451,55 +468,108 @@ fn apart(line: &str, old: &[String]) -> String {
     format!("{} … {}", clean(&start, 60), clean(&rest, MOST_SHOWN - 60))
 }
 
+/// Servers by name, from a list, a file of the plugin or the settings themselves.
+fn add_servers(
+    value: &Value,
+    key: &str,
+    folder: Option<&Path>,
+    found: &mut Vec<(String, Value)>,
+) -> Option<()> {
+    match value {
+        Value::Null => {}
+        Value::Array(all) => {
+            for value in all {
+                add_servers(value, key, folder, found)?;
+            }
+        }
+        // A file of the plugin. One that names another file is not followed.
+        Value::String(path) => {
+            let file = folder?.join(source::within(path).ok()?);
+            add_servers(
+                &read(&source::small(&file, 1024 * 1024)?).ok()?,
+                key,
+                None,
+                found,
+            )?;
+        }
+        Value::Object(map) => {
+            let map = map.get(key).map_or(Some(map), Value::as_object)?;
+            let servers = map
+                .iter()
+                .map(|(name, set)| (clean(name, 100), set.clone()));
+            found.extend(servers);
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
 /// The servers that a plugin sets up, from the places where Claude Code looks.
 fn servers_in(folder: &Path, gaps: &mut Vec<String>) -> Vec<(String, Value)> {
-    fn add(
-        value: &Value,
-        key: &str,
-        folder: Option<&Path>,
-        found: &mut Vec<(String, Value)>,
-    ) -> Option<()> {
-        match value {
-            Value::Null => {}
-            Value::Array(all) => {
-                for value in all {
-                    add(value, key, folder, found)?;
-                }
-            }
-            // A file of the plugin. One that names another file is not followed.
-            Value::String(path) => {
-                let file = folder?.join(source::within(path).ok()?);
-                add(
-                    &read(&source::small(&file, 1024 * 1024)?).ok()?,
-                    key,
-                    None,
-                    found,
-                )?;
-            }
-            Value::Object(map) => {
-                let map = map.get(key).map_or(Some(map), Value::as_object)?;
-                let servers = map
-                    .iter()
-                    .map(|(name, set)| (clean(name, 100), set.clone()));
-                found.extend(servers);
-            }
-            _ => return None,
-        }
-        Some(())
-    }
     let manifest = manifest(folder).unwrap_or_default();
     let mut found = vec![];
     let mut whole = true;
     for (file, key) in [(".mcp.json", "mcpServers"), (".lsp.json", "lspServers")] {
         if folder.join(file).symlink_metadata().is_ok() {
-            whole &= add(&file.into(), key, Some(folder), &mut found).is_some();
+            whole &= add_servers(&file.into(), key, Some(folder), &mut found).is_some();
         }
-        whole &= add(&manifest[key], key, Some(folder), &mut found).is_some();
+        whole &= add_servers(&manifest[key], key, Some(folder), &mut found).is_some();
     }
     if !whole {
         gaps.push("The settings of its servers could not all be read.".into());
     }
     found
+}
+
+/// What a marketplace can set for a plugin, and what to call it.
+const INLINE: [(&str, &str); 8] = [
+    ("mcpServers", "MCP servers"),
+    ("lspServers", "LSP servers"),
+    ("hooks", "hooks"),
+    ("commands", "commands"),
+    ("agents", "agents"),
+    ("skills", "skills"),
+    ("outputStyles", "output styles"),
+    ("experimental", "other parts"),
+];
+
+fn inline(row: &Value) -> serde_json::Map<String, Value> {
+    let none = |value: &Value| match value {
+        Value::Null => true,
+        Value::Array(all) => all.is_empty(),
+        Value::Object(all) => all.is_empty(),
+        _ => false,
+    };
+    let sets = INLINE.iter().filter(|(key, _)| !none(&row[key]));
+    sets.map(|(key, _)| ((*key).into(), row[key].clone()))
+        .collect()
+}
+
+/// Claude Code reads what the marketplace sets only once the plugin is installed. For an installed
+/// one it takes what the marketplace says now, so there is nothing older to compare it with.
+fn from_market(plugin: &Plugin, folder: Option<&Path>, again: bool, details: &mut Details) {
+    let sets = INLINE
+        .iter()
+        .filter(|(key, _)| plugin.inline.contains_key(*key));
+    let names: Vec<_> = sets.map(|(_, name)| *name).collect();
+    if names.is_empty() {
+        return;
+    }
+    details.gaps.push(format!(
+        "Its marketplace also sets {} for it, which {}.",
+        names.join(", "),
+        if again {
+            "could not be compared"
+        } else {
+            "may not be listed here"
+        }
+    ));
+    for key in ["mcpServers", "lspServers"] {
+        if let Some(value) = plugin.inline.get(key) {
+            // What cannot be read is in the gap already.
+            _ = add_servers(value, key, folder, &mut details.servers);
+        }
+    }
 }
 
 /// `Skills` inside a line, and `MCP servers` as it is.
@@ -573,6 +643,7 @@ fn look(info: &Installation, plugin: &Plugin, again: bool, cancel: &AtomicBool) 
     if let Some(folder) = &folder {
         details.servers = servers_in(folder, &mut details.gaps);
     }
+    from_market(plugin, folder.as_deref(), again, &mut details);
     let wanted = named(plugin, folder.as_deref(), again, &mut details.gaps);
     if !wanted.is_empty() {
         needed(&cli, info, plugin, wanted, &files, cancel, &mut details)?;
@@ -705,7 +776,13 @@ fn mark(plugin: &Plugin) -> Result<String> {
         Source::Folder(path) if path.is_dir() => source::digest(path)?,
         _ => None,
     };
-    Ok(format!("{:?} {:?} {files:?}", plugin.source, plugin.along))
+    let Plugin {
+        source,
+        along,
+        inline,
+        ..
+    } = plugin;
+    Ok(format!("{source:?} {along:?} {inline:?} {files:?}"))
 }
 
 pub(super) fn again(

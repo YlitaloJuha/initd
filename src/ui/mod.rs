@@ -234,6 +234,8 @@ struct Setup {
     desktop_only: bool,
     /// The release that is open in the list, by its address and title.
     release: Option<(String, String)>,
+    /// Reads the latest versions. Tests stay offline.
+    latest: fn(Provider, &Path, bool) -> Result<Option<news::Channels>>,
 }
 impl Setup {
     // The CLI binary can stay unchanged when the provider rejects a cached
@@ -264,6 +266,11 @@ impl Default for Setup {
             pins_only: false,
             desktop_only: false,
             release: None,
+            latest: if cfg!(test) {
+                |_, _, _| anyhow::bail!("Tests do not ask npm")
+            } else {
+                news::versions
+            },
         }
     }
 }
@@ -616,11 +623,9 @@ impl App {
         // Only reuse an ETag when this session received its matching data.
         let cached = matches!(self.setup.versions[i], VersionCheck::Checked(_));
         self.setup.versions[i] = VersionCheck::Checking;
+        let latest = self.setup.latest;
         self.background(ctx, move || {
-            Message::Versions(
-                p,
-                news::versions(p, &cache, cached).map_err(|e| format!("{e:#}")),
-            )
+            Message::Versions(p, latest(p, &cache, cached).map_err(|e| format!("{e:#}")))
         });
     }
     fn update_available(&self, p: Provider) -> bool {

@@ -709,6 +709,89 @@ fn a_provider_and_its_release_notes_open_over_the_settings_and_lead_back() -> Re
 }
 
 #[test]
+fn the_keyboard_stays_on_models_and_the_version_is_checked_behind_a_picture() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let size = [790, 570];
+    provider_versions(&mut app);
+    app.dialog = Dialog::Setup;
+    settled(&mut app, &ctx, size, 0.);
+    let codex = Provider::Codex;
+    let page = settings::Page::Provider(codex, false);
+    app.open_page(page, Some(egui::Id::new("a line")), &ctx);
+    let out = render(&mut app, &ctx, size, 0.2);
+    let mut commands = out.viewport_output.values().flat_map(|v| &v.commands);
+    let which = commands.find_map(|command| match command {
+        egui::ViewportCommand::Screenshot(which) => Some(which.clone()),
+        _ => None,
+    });
+    let window = egui::ColorImage::filled(size.map(|side| side as usize), Color32::GRAY);
+    let picture = egui::Event::Screenshot {
+        viewport_id: egui::ViewportId::ROOT,
+        user_data: which.unwrap(),
+        image: window.into(),
+    };
+    frame(&mut app, &ctx, size, 0.3, vec![picture]);
+    let focus = |out: &egui::FullOutput| {
+        let tree = out.platform_output.accesskit_update.as_ref().unwrap();
+        let node = tree.nodes.iter().find(|(id, _)| *id == tree.focus);
+        let name = node.and_then(|(_, n)| n.label().map(str::to_owned));
+        name.unwrap_or_default()
+    };
+    let mut time = 0.4;
+    let mut hit = |app: &mut App, k: Key| {
+        time += 0.1;
+        frame(app, &ctx, size, time, vec![key(k)]);
+        time += 0.1;
+        render(app, &ctx, size, time)
+    };
+    for _ in 0..12 {
+        if focus(&hit(&mut app, Key::Tab)).starts_with("Models") {
+            break;
+        }
+    }
+    for open in [true, false] {
+        let out = hit(&mut app, Key::Enter);
+        assert!(app.page == Some(settings::Page::Provider(codex, open)));
+        assert!(focus(&out).starts_with("Models"), "{}", focus(&out));
+    }
+    // The list of the providers is not drawn now, so this is up to the page.
+    app.setup.versions = Default::default();
+    render(&mut app, &ctx, size, 9.);
+    let [claude, codex] = &app.setup.versions;
+    assert!(matches!(claude, VersionCheck::Unchecked));
+    assert!(matches!(codex, VersionCheck::Checking));
+    Ok(())
+}
+
+#[test]
+fn the_updater_waits_for_running_tasks() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let size = [790, 570];
+    provider_versions(&mut app);
+    let codex = Provider::Codex;
+    running(&mut app, &ctx, codex, working(), 42);
+    app.dialog = Dialog::Setup;
+    settled(&mut app, &ctx, size, 0.);
+    app.open_page(settings::Page::Provider(codex, false), None, &ctx);
+    app.setup.confirm_update = Some(codex);
+    render(&mut app, &ctx, size, 0.5);
+    let out = settled(&mut app, &ctx, size, 1.);
+    click(&mut app, &ctx, size, label_pos(&out, "Run updater"));
+    assert!(!app.setup.updating[1] && app.setup.confirm_update == Some(codex));
+    // Without the task it starts. There is no such program here.
+    app.jobs.clear();
+    app.setup.info[1].exe = "/absent/codex".into();
+    let time = ctx.input(|i| i.time);
+    let out = settled(&mut app, &ctx, size, time + 0.5);
+    click(&mut app, &ctx, size, label_pos(&out, "Run updater"));
+    // It may have failed already.
+    let started = app.setup.updating[1] || app.setup.update_result[1].is_some();
+    assert!(started && app.setup.confirm_update.is_none());
+    Ok(())
+}
+
+#[test]
 fn the_line_of_a_provider_says_what_is_wrong_and_has_the_button_for_it() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     let size = [790, 570];

@@ -417,6 +417,25 @@ fn an_update_without_new_parts_says_so() -> Result<()> {
 }
 
 #[test]
+fn an_update_that_could_not_be_compared_never_says_nothing_is_new() -> Result<()> {
+    let (_f, _dir, mut app, ctx) = opened(|dir| {
+        state(dir, &[("notes@directory", false)]);
+        std::fs::write(dir.join("fresh"), r#"{"notes":"1.1.0"}"#).unwrap();
+        std::fs::write(dir.join("nothing-new"), "").unwrap();
+        let row = r#"[{"name":"notes","displayName":"Notes","description":"","source":"./notes","hooks":"./more.json"}]"#;
+        std::fs::write(dir.join("extra"), row).unwrap();
+    })?;
+    press(&mut app, &ctx, "Check for updates");
+    let out = press(&mut app, &ctx, "Update to 1.1.0 · Notes · Claude");
+    assert!(!mentions(&out, "No new parts or commands"));
+    assert!(mentions(
+        &out,
+        "Its marketplace also sets hooks for it, which could not be compared."
+    ));
+    Ok(())
+}
+
+#[test]
 fn an_update_without_a_version_is_gone_once_it_is_installed() -> Result<()> {
     let (f, _dir, mut app, ctx) = opened(|dir| {
         state(dir, &[("plain@directory", true)]);
