@@ -36,6 +36,43 @@ const LARGE: &str = "It is larger than 10 MB, so initd kept no copy.";
 const FILTERED: &str = "A Git filter such as LFS handles it, so initd kept no copy.";
 const MANY: &str = "There was more than 200 MB to copy, so initd kept no copy.";
 const UNREADABLE: &str = "initd cannot read it.";
+const KEYS: &str = "A file with this name usually holds keys or passwords, so initd kept no copy.";
+const SAME: &str = "It has the content of a file for keys or passwords, so initd kept no copy.";
+
+/// Whether a file with this name usually holds keys or passwords. `scripts/check-secrets.py`
+/// has a similar list.
+fn holds_keys(name: &str) -> bool {
+    let name = name.rsplit('/').next().unwrap_or(name).to_lowercase();
+    let ends = |ends: &[&str]| ends.iter().any(|end| name.ends_with(end));
+    match &*name {
+        ".netrc" | ".pgpass" | ".git-credentials" => true,
+        "id_rsa" | "id_dsa" | "id_ecdsa" | "id_ed25519" => true,
+        _ if name.starts_with(".env.") => !ends(&[".example", ".sample", ".template"]),
+        _ if name.starts_with("credentials") || name.starts_with("service-account") => {
+            ends(&[".json"])
+        }
+        _ => ends(&[
+            ".env",
+            ".pem",
+            ".p12",
+            ".pfx",
+            ".p8",
+            ".key",
+            ".jks",
+            ".keystore",
+            ".mobileprovision",
+        ]),
+    }
+}
+
+/// Length and hash of what files for keys hold. This stays in memory.
+type Keys = HashSet<(u64, String)>;
+
+fn content(file: &Path) -> Option<(u64, String)> {
+    let bytes = fs::read(file).ok()?;
+    let hash = <sha2::Sha256 as sha2::Digest>::digest(&bytes);
+    Some((bytes.len() as u64, format!("{hash:x}")))
+}
 
 /// A file as it was on disk.
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -90,6 +127,7 @@ pub(crate) struct Shot {
     left: BTreeMap<String, (&'static str, String)>,
     /// What else was there: ignored files, and folders that end with a slash.
     hidden: BTreeSet<String>,
+    keys: Keys,
 }
 impl Shot {
     fn hides(&self, name: &str) -> bool {
@@ -198,8 +236,9 @@ fn read(
     Ok(rows.split_terminator('\0').filter_map(row).collect())
 }
 
-/// Reads a repository, or nothing when Git finds none here.
-fn take(root: &Path, store: &Path, before: Option<&Shot>) -> Result<Option<Shot>> {
+/// Reads a repository, or nothing when Git finds none here. No copy is made of what is in
+/// `keys`, or in a file for keys that is found here.
+fn take(root: &Path, store: &Path, before: Option<&Shot>, mut keys: Keys) -> Result<Option<Shot>> {
     let began = SystemTime::now();
     let mut about = trees::command(root)?;
     about.args(["rev-parse", "--path-format=absolute"]);
@@ -292,6 +331,11 @@ fn take(root: &Path, store: &Path, before: Option<&Shot>) -> Result<Option<Shot>
             left.insert(name, (LARGE, format!("{:?}", stamp(&file))));
         } else if meta.is_file() && !readable(&meta) {
             left.insert(name, (UNREADABLE, format!("{:?}", stamp(&file))));
+        } else if meta.is_file() && holds_keys(&name) {
+            let content = content(&file);
+            left.insert(name, (KEYS, format!("{} {content:?}", mode(&meta))));
+            // Many files are empty.
+            keys.extend(content.filter(|(size, _)| *size > 0));
         } else if meta.is_file() || meta.is_symlink() {
             let saved = Saved {
                 oid: String::new(),
@@ -388,7 +432,14 @@ fn take(root: &Path, store: &Path, before: Option<&Shot>) -> Result<Option<Shot>
         // The smallest first, for as many copies as possible and the same ones each time.
         let size = |name: &String| root.join(name).symlink_metadata().map_or(0, |m| m.len());
         let copy = copy.into_iter().map(|(name, _)| (size(name), name.clone()));
-        let (mut copy, mut total) = (copy.collect::<Vec<_>>(), 0);
+        // The agent can have moved the content of a file for keys here. An undo that removed
+        // this could not bring that file back.
+        let known = |size| keys.iter().any(|(known, _)| *known == size);
+        let same = |(size, name): &(u64, String)| {
+            known(*size) && content(&root.join(name)).is_some_and(|c| keys.contains(&c))
+        };
+        let (same, mut copy): (Vec<_>, Vec<_>) = copy.partition(same);
+        let mut total = 0;
         copy.sort();
         let fit = copy.iter().take_while(|(size, _)| {
             total += size;
@@ -397,7 +448,8 @@ fn take(root: &Path, store: &Path, before: Option<&Shot>) -> Result<Option<Shot>
         let many = copy.split_off(fit.count());
         let many = many.iter().map(|(_, name)| (name.as_str(), MANY));
         let filtered = filtered.into_iter().map(|name| (name, FILTERED));
-        for (name, why) in filtered.chain(many) {
+        let same = same.iter().map(|(_, name)| (name.as_str(), SAME));
+        for (name, why) in filtered.chain(many).chain(same) {
             let saved = files.remove(name).unwrap_or_default();
             left.insert(name.into(), (why, mark(&saved)));
         }
@@ -431,6 +483,7 @@ fn take(root: &Path, store: &Path, before: Option<&Shot>) -> Result<Option<Shot>
         files,
         left,
         hidden,
+        keys,
     }))
 }
 
@@ -502,7 +555,7 @@ fn shots(folders: &[PathBuf], store: &Path) -> Result<Vec<Shot>> {
                 let root = entry.file_type().is_dir()
                     && (entry.path().join(".git").exists() || part && entry.depth() == 0);
                 if root && roots.len() < 64 && roots.insert(entry.path().to_owned()) {
-                    tasks.push(s.spawn(move || take(entry.path(), store, None)));
+                    tasks.push(s.spawn(move || take(entry.path(), store, None, Keys::new())));
                 }
             }
         }
@@ -523,12 +576,14 @@ fn conclude(before: &[Shot], store: &Path) -> Result<Option<(Changes, Vec<PathBu
         ..Default::default()
     };
     let dir = store.join(&changes.id);
+    // A file can move from one repository to another.
+    let keys: Keys = before.iter().flat_map(|shot| &shot.keys).cloned().collect();
     let result = thread::scope(|s| {
         let tasks = before.iter().enumerate().map(|(n, shot)| {
-            let dir = dir.join(n.to_string());
+            let (dir, keys) = (dir.join(n.to_string()), keys.clone());
             s.spawn(move || {
                 // Agents make worktrees and take them away. The other folders still count.
-                let Some(after) = take(&shot.root, store, Some(shot))? else {
+                let Some(after) = take(&shot.root, store, Some(shot), keys)? else {
                     return Ok(None);
                 };
                 compare(shot, &after, &dir)
