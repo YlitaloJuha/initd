@@ -26,6 +26,7 @@ impl App {
             Dialog::Stats => "Usage",
             Dialog::Commit => "Commit details",
             Dialog::Review => "Review changes",
+            Dialog::Push => "Push",
             Dialog::Reply => "Changes in this reply",
             Dialog::Schedule => "Automations",
             Dialog::GitHub => "Clone from GitHub",
@@ -73,6 +74,7 @@ impl App {
                 Some((Icon::Folder, 510.))
             }
             Dialog::Worktrees => Some((self.trees.heading().1, 620.)),
+            Dialog::Push => Some((Icon::Branch, 590.)),
             Dialog::Unsafe(_, _) => Some((Icon::Unlocked, 482.)),
             #[cfg(any(windows, target_os = "macos"))]
             Dialog::DiscardNote(_) => Some((Icon::File, 408.)),
@@ -113,7 +115,7 @@ impl App {
                         .inner_margin(egui::Margin::symmetric(20, 15))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            if dialog == Dialog::Worktrees {
+                            if matches!(dialog, Dialog::Worktrees | Dialog::Push) {
                                 ui.set_max_height((ctx.content_rect().height()-136.).max(140.));
                                 ScrollArea::vertical().id_salt(name)
                                     .show(ui, |ui| self.dialog_content(ui, ctx, &dialog));
@@ -215,6 +217,7 @@ impl App {
                 self.commit = None;
                 self.review = None;
                 self.past = None;
+                self.close_push();
                 #[cfg(any(windows, target_os = "macos"))]
                 if let Dialog::SetUp(folders, _) = dialog {
                     // A no to this worktree says nothing about the others.
@@ -397,6 +400,7 @@ impl App {
                 }
             }
             Dialog::Review => self.review_changes(ui, ctx),
+            Dialog::Push => self.push_view(ui, ctx),
             Dialog::Reply => self.reply_changes(ui, ctx),
             Dialog::Schedule => self.schedules(ui, ctx),
             Dialog::GitHub => self.github(ui, ctx),
@@ -686,6 +690,11 @@ impl App {
                 for draft in self.drafts.values().filter(|d| d.running()) {
                     if ui.button("Stop the commit").clicked() {
                         draft.stop();
+                    }
+                }
+                for push in self.pushes.values().filter(|p| p.running()) {
+                    if ui.button("Stop the push").clicked() {
+                        push.stop();
                     }
                 }
                 ui.separator();

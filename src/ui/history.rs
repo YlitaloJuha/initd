@@ -5,6 +5,7 @@ mod graph;
 mod inspection;
 mod reply;
 mod review;
+mod ship;
 use super::*;
 use crate::workspace::history::{self as git, Commit, Log};
 pub(super) use commit::Draft;
@@ -12,6 +13,7 @@ use egui::{Align2, FontId, Rect, Sense, vec2};
 pub(super) use inspection::Inspection;
 pub(super) use reply::Past;
 pub(super) use review::Review;
+pub(super) use ship::Push;
 
 const PAGE: usize = 100;
 const ROW_HEIGHT: f32 = 43.;

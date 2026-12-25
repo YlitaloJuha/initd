@@ -240,15 +240,7 @@ impl App {
         };
         let roots = past.record.get().map(|(repos, _)| turns::roots(repos));
         let roots = roots.unwrap_or_default();
-        let off = self.worker(&roots).or_else(|| {
-            let (commit, tree) = (self.committing(&roots), self.trees.busy);
-            let why = match (commit, tree) {
-                (true, _) => "Off while a commit runs in this folder.",
-                (_, true) => "Off while a worktree is being changed.",
-                _ => return None,
-            };
-            Some(why.into())
-        });
+        let off = self.busy_here(&roots);
         let (store, id) = (past.store.clone(), past.changes.id.clone());
         match past.show(ui, off.as_deref(), self.undoing.is_some()) {
             Some(Ask::Open(file)) => {

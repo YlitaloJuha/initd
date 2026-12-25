@@ -131,9 +131,26 @@ The status bar shows the current branch beside the Git status. Right-click the b
 
 Right-click a changed file in **Files** or **Git changes** and choose **Review changes** to read what was added and removed since the last commit, with staged and unstaged changes together. Select another file on the left to step through the rest. You can also click a deleted file, or the **+** and **−** count above an open file. New files show every line as added. Binary files and changes over 2 MiB show a short message instead. The text is read-only and leaves out unsaved edits. It follows the folder as agents finish and you save files, and keeps your place. Choose **Refresh** in the view to check sooner.
 
-To commit, choose **Review and commit…** above the changed files. Tick the files, write a message and press **Commit 2 files**. The line beside the button names the branch and repository. initd commits exactly the ticked files as they are on disk, and leaves what you staged for other files as it is. It never pushes or amends. If you staged only part of a ticked file, the whole file is committed. When a file changed after you read its changes, initd shows it again and waits for another press. The button is off while an agent works in that folder or files are [put back](chat.md#sending-and-reviewing) there, and messages you send there wait until the commit ends.
+To commit, choose **Review and commit…** above the changed files. Tick the files, write a message and press **Commit 2 files**. The line beside the button names the branch and repository. initd commits exactly the ticked files as they are on disk, and leaves what you staged for other files as it is. It never amends, and a commit never pushes by itself. If you staged only part of a ticked file, the whole file is committed. When a file changed after you read its changes, initd shows it again and waits for another press. The button is off while an agent works in that folder or files are [put back](chat.md#sending-and-reviewing) there, and messages you send there wait until the commit ends.
 
 Your Git hooks and signing run as they do in a terminal, except that nothing can ask a question there. Use a graphical prompt for your signing key. You can close the view while the commit runs, or choose **Stop**. If it fails, the message stays and the view shows what Git or the hook reported, or the end of a very long report. The message and the ticks are kept until you quit initd.
+
+### Push
+
+Releases do not have this yet. It is in builds you [make yourself](building.md) with `sh scripts/build.sh debug`, until initd can check the commits for keys and passwords first.
+
+Choose **Push…** under **Git changes**, or after a commit in **Review changes**. initd asks the server what it has and lists the commits that are new there. **Push 3 commits** sends exactly those to the branch in the heading, with your own Git, so it works with GitHub, GitLab, Bitbucket, Gitea, Forgejo, Azure DevOps and any other Git server. It never sends tags, never replaces commits on the server and never opens a pull request by itself. If something is new since you looked, you see it and press again.
+
+- Git's settings say which remote is used. When they do not, or when the branch follows one of another name, you choose.
+- The server's default branch needs a tick at **Push straight to main** first.
+- When the server has commits that you do not have, push is off. Pull or merge in a terminal, or ask an agent.
+- Your `pre-push` hooks run. They get the commit's ID where a push in a terminal gives the local branch name. A hook that looks only at that name may skip its check.
+- Nothing can ask a question there. SSH keys must be in an agent, and passwords in a credential helper. If the sign-in fails, `git push` in a terminal shows what it asks.
+- Push is off while an agent works in that folder, and messages you send there wait until it ends.
+- After **Stop** or a broken connection, the server can still have taken the push. initd asks it again and says what it found, or that it does not know.
+- Some servers print the address of a page to open a pull or merge request. It is shown in full and opens when you click it.
+
+initd gives agents no tool to push. An agent can still run `git push` in its own shell when its permissions allow that.
 
 Select a repository in the vertical list under **Git changes**. The **Commit tree** below the working files shows branches, merges and the current checkout. Drag its upper divider to resize it, click its heading to collapse it, or switch between all locally known branches and the current branch. Select a commit to inspect its message and individual file diffs, or copy its SHA. Merge diffs use the first parent. History reads local objects only. Use **Refresh** to pick up new commits.
 

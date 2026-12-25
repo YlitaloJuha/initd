@@ -27,6 +27,7 @@ mod project_commands;
 mod prompt_preview;
 #[cfg(unix)]
 mod provider_messages;
+mod pushes;
 #[cfg(unix)]
 mod reply_changes;
 #[cfg(unix)]
@@ -2676,6 +2677,10 @@ export function total(cart: Cart) {
     #[cfg(unix)]
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("commits-")) {
         return commit_files::shots(&mut draw);
+    }
+    #[cfg(unix)]
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("push-")) {
+        return pushes::shots(&mut draw);
     }
     #[cfg(unix)]
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("reply-")) {

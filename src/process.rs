@@ -530,16 +530,30 @@ pub(crate) fn run(
     Ok((status, String::from_utf8_lossy(&text).into_owned()))
 }
 
-/// The PATH of the person's own shell. An app opened from the desktop gets a
-/// short one, where Git finds no hook tools or gpg from Homebrew and the like.
+/// Settings from the person's own shell, those that it has. An app opened from the desktop gets a
+/// short PATH, where Git finds no hook tools or gpg from Homebrew and the like.
 #[cfg(unix)]
-pub(crate) fn shell_path(shell: &Path) -> Option<std::ffi::OsString> {
+pub(crate) fn shell_env(
+    shell: &Path,
+    names: &[&'static str],
+) -> Vec<(&'static str, std::ffi::OsString)> {
     use std::os::unix::ffi::OsStringExt;
-    let print = "printf '\\ninitd-path:%s\\n' \"$PATH\"";
-    let text = output(detached(shell).args(["-ilc", print]), 10, 1024 * 1024).ok()?;
-    let mut lines = text.split(|b| *b == b'\n').rev();
-    let path = lines.find_map(|line| line.strip_prefix(b"initd-path:"))?;
-    Some(std::ffi::OsString::from_vec(path.into()))
+    let mut print = String::new();
+    for name in names {
+        print += &format!("printf '\\ninitd-env:{name}=%s\\n' \"${name}\"; ");
+    }
+    let text = output(detached(shell).args(["-ilc", &print]), 10, 1024 * 1024);
+    let text = text.unwrap_or_default();
+    let mut found = vec![];
+    for name in names {
+        let start = format!("initd-env:{name}=");
+        let mut lines = text.split(|b| *b == b'\n').rev();
+        let value = lines.find_map(|line| line.strip_prefix(start.as_bytes()));
+        if let Some(value) = value.filter(|value| !value.is_empty()) {
+            found.push((*name, std::ffi::OsString::from_vec(value.into())));
+        }
+    }
+    found
 }
 
 pub(crate) const HIDDEN: &str = "Provider details hidden. Check sign-in and settings in Providers.";
@@ -839,16 +853,20 @@ mod tests {
 
         let temp = tempfile::tempdir()?;
         let shell = temp.path().join("shell");
-        let script = "#!/bin/sh\necho Welcome back\nPATH=/tools:$PATH\neval \"$2\"\necho Bye\n";
+        let script = "#!/bin/sh\necho Welcome back\nPATH=/tools:$PATH\nINITD_AGENT='/tmp/two words'\neval \"$2\"\necho Bye\n";
         fs::write(&shell, script)?;
         fs::set_permissions(&shell, fs::Permissions::from_mode(0o755))?;
-        let path = shell_path(&shell).unwrap();
-        assert_eq!(env::split_paths(&path).next(), Some("/tools".into()));
+        let found = shell_env(&shell, &["PATH", "INITD_NOT_SET", "INITD_AGENT"]);
+        let [("PATH", path), ("INITD_AGENT", agent)] = &found[..] else {
+            panic!("{found:?}");
+        };
+        assert_eq!(agent, "/tmp/two words");
+        assert_eq!(env::split_paths(path).next(), Some("/tools".into()));
         assert_eq!(
-            env::split_paths(&path).count(),
+            env::split_paths(path).count(),
             1 + env::split_paths(&env::var_os("PATH").unwrap()).count()
         );
-        assert!(shell_path(Path::new("/usr/bin/false")).is_none());
+        assert!(shell_env(Path::new("/usr/bin/false"), &["PATH"]).is_empty());
         Ok(())
     }
 
