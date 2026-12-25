@@ -34,10 +34,11 @@ const RULES: &[Rule] = &[
         left: &[("chat/queue.rs", 1)],
     },
     Rule {
-        find: &["egui::Spinner", "Vec2::angled(angle"],
-        instead: "the dot matrix",
-        fine: &[],
-        left: &[("agents.rs", 1), ("provider_status.rs", 1)],
+        find: &["Spinner", ".spinner()", "Vec2::angled("],
+        instead: "the dot matrix, dots::show or dots::paint",
+        // The round corner of a frame.
+        fine: &[("theme.rs", 1)],
+        left: &[],
     },
     Rule {
         find: &["egui::Slider"],
