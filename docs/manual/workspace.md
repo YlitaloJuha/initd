@@ -52,6 +52,7 @@ Open the gear at the bottom right or type `/settings`. Select a section in the l
 - **Appearance** lets you follow the system, select Light or Dark, pick a theme, adjust the frame glow and reduce motion. The default is **Neutral** in Dark mode. Light and Dark both use white highlights. Try **JetBrains Grey** in either mode. Colored themes tint the frame glow, Flick’s tail, the main Git branch, sliders and switches. Neutral keeps the tail and branch blue.
 - **Interface scale** enlarges or shrinks everything from 80% to 150% of the default interface size, on top of the display’s own scaling. The new 100% matches the previous 110%. Use **Ctrl +** and **Ctrl −** (**⌘** on macOS), or **Ctrl 0** for 100%. The smallest window grows with the scale so layouts keep their room.
 - **Scroll speed** sets how far the mouse wheel and trackpad move everything in initd, from 25% to 300% of the system speed. Ctrl or ⌘ with the wheel still zooms at its usual speed.
+- **Notifications** chooses when macOS or Windows tells you about a [finished or waiting chat](chat.md), with or without its name and a sound.
 - **Typography and layout** starts with 15 px Inter for chat, 13 px [JetBrains Mono](../../assets/fonts/OFL.txt) for code and an 840 px maximum chat width. Existing settings keep their saved sizes. Both stacks can be hidden. Restore defaults keeps your custom themes.
 
 ### Shortcuts
