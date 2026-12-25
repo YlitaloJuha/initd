@@ -1190,7 +1190,7 @@ impl App {
             draft: s.chat_draft(&order),
             order,
         };
-        self.send(self.desk.active, pending, enqueue)?;
+        self.send(self.desk.active, pending, None, enqueue)?;
         self.desk.session_mut().draft = Draft::default();
         self.focus_prompt = true;
         self.notice.clear();
@@ -1200,10 +1200,19 @@ impl App {
     }
 
     /// Starts a finished prompt in a chat, or adds it to the queue. Messages and comments
-    /// on changes both come through here, so this is the place to check them for secrets. An
-    /// error leaves everything as it was.
-    fn send(&mut self, i: usize, pending: Pending, enqueue: bool) -> Result<()> {
+    /// on changes both come through here, so this is the place to check them for secrets.
+    /// `check` follows it and looks at the result. An error leaves everything as it was.
+    fn send(
+        &mut self,
+        i: usize,
+        pending: Pending,
+        check: Option<Pending>,
+        enqueue: bool,
+    ) -> Result<()> {
         let s = &self.desk.sessions[i];
+        if let Some(check) = &check {
+            Prepared::from(check, s, &self.setup.info)?;
+        }
         if !pending.order.clear {
             Prepared::from(&pending, s, &self.setup.info)?;
             if let Some(guest) = pending.guest() {
@@ -1226,7 +1235,10 @@ impl App {
             });
         }
         let s = &mut self.desk.sessions[i];
-        if enqueue {
+        if let Some(check) = check {
+            s.push_checked(pending, check, !enqueue)?;
+            s.staged |= enqueue && idle;
+        } else if enqueue {
             s.push(pending)?;
             // On an idle chat the prompt waits for Send now or Enter.
             s.staged |= idle;
@@ -1343,7 +1355,7 @@ impl App {
         }
         let p = next.order.primary();
         let job = self.background_jobs.get(&(i, p));
-        if next.draft.peer.is_some() {
+        if next.draft.peer.is_some() || next.draft.check {
             return BOTH
                 .iter()
                 .any(|q| self.background_jobs.contains_key(&(i, *q)));

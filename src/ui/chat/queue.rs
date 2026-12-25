@@ -54,7 +54,10 @@ impl Edit {
             return Err("Enter a prompt or remove it from the queue.");
         }
         if crate::coordination::invited(&self.text, self.original.order.primary())
-            != self.original.draft.peer.as_ref().map(|(p, _)| *p)
+            != crate::coordination::invited(
+                &self.original.draft.text,
+                self.original.order.primary(),
+            )
             || model::addressed(&self.text).map(|(p, _)| p)
                 != model::addressed(&self.original.draft.text).map(|(p, _)| p)
             || model::addressed(&self.text).is_some_and(|(_, question)| question.is_empty())

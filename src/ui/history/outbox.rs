@@ -3,6 +3,30 @@ use super::comments::{self, Notes};
 use super::*;
 use crate::review::{self, Comment, Found, Place, Subject};
 
+/// Who gets the comments.
+#[derive(Clone, Copy, PartialEq)]
+pub(in crate::ui) struct To {
+    first: Provider,
+    /// The other one looks at the result in a turn of its own.
+    check: bool,
+}
+
+impl To {
+    fn all() -> [Self; 4] {
+        let to = |first, check| Self { first, check };
+        let [a, b] = BOTH;
+        [to(a, false), to(b, false), to(a, true), to(b, true)]
+    }
+    fn name(self) -> String {
+        let name = self.first.name();
+        if self.check {
+            format!("{name}, then {} checks", model::other(self.first).name())
+        } else {
+            name.into()
+        }
+    }
+}
+
 /// What can be done with the comments.
 pub(in crate::ui) enum Go {
     Jump(u64),
@@ -10,8 +34,8 @@ pub(in crate::ui) enum Go {
     /// Those on a folder that is not in the chat any more.
     Clear,
     /// Who gets them from now on.
-    To(Provider),
-    Send(Provider),
+    To(To),
+    Send(To),
     /// Into the message box instead.
     Draft,
     Chat,
@@ -22,14 +46,14 @@ struct Look {
     /// The chat it was started in, which can be behind another one by then.
     chat: String,
     /// Nobody when the comments go into the message box.
-    to: Option<Provider>,
+    to: Option<To>,
     ids: Vec<u64>,
 }
 
 #[derive(Default)]
 pub(in crate::ui) struct Outbox {
     /// Chosen for a chat instead of its own provider.
-    to: Option<(String, Provider)>,
+    to: Option<(String, To)>,
     look: Option<Look>,
     /// What came of the last time, by chat.
     said: Option<(String, Reply<String>)>,
@@ -52,7 +76,9 @@ impl Outbox {
 /// Everything around the comments in a diff, worked out before it is drawn.
 pub(super) struct Offer {
     folders: Vec<PathBuf>,
-    to: Provider,
+    to: To,
+    /// Every choice, with the reason when it is off.
+    choices: Vec<(To, Option<String>)>,
     /// How many can be sent, and how the button starts.
     count: usize,
     verb: &'static str,
@@ -144,19 +170,23 @@ impl Offer {
             if draft.clicked() {
                 go = Some(Go::Draft);
             }
-            let (icon, tint) = Icon::route(Route::Single(self.to));
+            let (icon, tint) = Icon::route(Route::Single(self.to.first));
             let font = FontId::proportional(13.);
-            let name = self.to.name();
+            let name = &self.to.name();
             let to = chrome::tinted(ui, Some((icon, tint)), name, colors().fg, true, font);
             let to = art::named(to, &format!("Send to {name}"));
             egui::Popup::menu(&to)
                 .frame(chrome::menu_frame(ui.ctx()))
                 .show(|ui| {
-                    ui.set_width(190.);
+                    ui.set_width(220.);
                     ui.spacing_mut().item_spacing.y = 0.;
-                    for p in BOTH {
-                        if chrome::menu_choice(ui, p.name(), p == self.to).clicked() {
-                            go = Some(Go::To(p));
+                    for (to, missing) in &self.choices {
+                        let choice = ui.add_enabled_ui(missing.is_none(), |ui| {
+                            chrome::menu_choice(ui, &to.name(), *to == self.to)
+                        });
+                        let why = missing.as_deref().unwrap_or_default();
+                        if choice.inner.on_disabled_hover_text(why).clicked() {
+                            go = Some(Go::To(*to));
                             ui.close();
                         }
                     }
@@ -181,10 +211,17 @@ impl App {
     pub(super) fn offer(&self, ctx: &Context) -> Offer {
         let i = self.desk.active;
         let s = &self.desk.sessions[i];
-        let own = |(chat, _): &&(String, Provider)| *chat == s.id;
+        let own = |(chat, _): &&(String, To)| *chat == s.id;
         let to = self.outbox.to.as_ref().filter(own).map(|(_, p)| *p);
-        let to = to.unwrap_or(s.order.route.provider());
-        let order = self.desk.order_on(s, Route::Single(to));
+        let to = to.unwrap_or(To {
+            first: s.order.route.provider(),
+            check: false,
+        });
+        let mut settings = self.desk.order_on(s, Route::Single(to.first)).describe();
+        if to.check {
+            let by = Route::Single(model::other(to.first));
+            settings += &format!("   then   {}", self.desk.order_on(s, by).describe());
+        }
         let count = sendable(s).count();
         let (verb, to_or_for) = if self.comments_wait(ctx, i) {
             ("Queue", "for")
@@ -192,19 +229,18 @@ impl App {
             ("Send", "to")
         };
         let mut button = format!("{verb} {}", model::count(count, "comment"));
-        if let Some(peer) = sendable(s).find_map(|c| crate::coordination::invited(&c.text, to)) {
-            button += &format!(" {to_or_for} {} and {}", to.name(), peer.name());
+        let first = to.first;
+        let peer = sendable(s).find_map(|c| crate::coordination::invited(&c.text, first));
+        if let Some(peer) = peer.filter(|_| !to.check) {
+            button += &format!(" {to_or_for} {} and {}", first.name(), peer.name());
         }
         let looking = self.outbox.looking();
-        let info = &self.setup.info[to as usize];
         let missing = if looking {
             Some("Looking at the files…".into())
         } else if count == 0 {
             Some("Their folder is not in this chat any more.".into())
-        } else if info.exe.as_os_str().is_empty() || !info.signed_in {
-            Some(format!("Set up {} under Providers first.", to.name()))
         } else {
-            None
+            self.cannot_get(s, to)
         };
         let mut warnings = vec![];
         if s.paused || (s.staged && self.comments_wait(ctx, i)) {
@@ -221,16 +257,35 @@ impl App {
         Offer {
             folders: s.folders.clone(),
             to,
+            choices: To::all()
+                .map(|to| (to, to.check.then(|| self.cannot_get(s, to)).flatten()))
+                .into(),
             count,
             verb,
             button,
             missing,
-            settings: order.describe(),
+            settings,
             warnings,
             said: said.filter(|(chat, _)| *chat == s.id).map(|s| s.1.clone()),
             looking: self.outbox.look.as_ref().is_some_and(|l| l.chat == s.id),
             asks: asking.map(|job| job.route.provider()),
         }
+    }
+
+    /// Why comments cannot go there now.
+    fn cannot_get(&self, s: &model::Session, to: To) -> Option<String> {
+        let who = [to.first, model::other(to.first)];
+        let who = &who[..1 + usize::from(to.check)];
+        let missing = who.iter().find(|p| {
+            let info = &self.setup.info[**p as usize];
+            info.exe.as_os_str().is_empty() || !info.signed_in
+        });
+        if let Some(p) = missing {
+            return Some(format!("Set up {} under Providers first.", p.name()));
+        }
+        let free = |p: &Provider| self.desk.order_on(s, Route::Single(*p)).freehand();
+        // The check reads the answer of the other one, which FreeHand keeps apart.
+        (to.check && who.iter().any(free)).then(|| "Turn off FreeHand for both providers.".into())
     }
 
     /// Whether comments would wait in the queue instead of starting a turn.
@@ -268,7 +323,7 @@ impl App {
         self.hide_chat = false;
     }
 
-    fn look(&mut self, ctx: &Context, to: Option<Provider>) {
+    fn look(&mut self, ctx: &Context, to: Option<To>) {
         let s = self.desk.session();
         let list: Vec<_> = sendable(s).cloned().collect();
         if list.is_empty() || self.outbox.looking() {
@@ -336,25 +391,40 @@ impl App {
         let mut text = review::message(&list, name);
         let what = model::count(list.len(), "comment");
         let said = if let Some(to) = look.to {
-            let own = s.order.route.provider();
-            if to != own {
-                text = format!("@{} {text}", to.name());
+            let To { first, check } = to;
+            if first != s.order.route.provider() {
+                text = format!("@{} {text}", first.name());
             }
-            let order = self.desk.order_on(s, Route::Single(to));
-            let draft = model::Draft {
-                text,
-                ..Default::default()
+            let pending = |text, to| {
+                let order = self.desk.order_on(s, Route::Single(to));
+                let draft = model::Draft {
+                    text,
+                    ..Default::default()
+                };
+                let draft = s.addressed_draft(draft, &order);
+                Pending { order, draft }
             };
-            let pending = Pending {
-                draft: s.addressed_draft(draft, &order),
-                order,
+            let mut sent = pending(text, first);
+            let by = model::other(first);
+            let check = check.then(|| {
+                let mut check = pending(review::check(&list, name, first, by), by);
+                check.draft.check = true;
+                // Both get every comment, so a name in one invites nobody.
+                check.draft.peer = None;
+                sent.draft.peer = None;
+                check
+            });
+            let then = if check.is_some() {
+                format!(" {} checks afterwards.", by.name())
+            } else {
+                String::new()
             };
             let wait = self.comments_wait(ctx, i);
-            self.send(i, pending, wait)?;
+            self.send(i, sent, check, wait)?;
             if wait {
-                format!("{what} added to the queue for {}.", to.name())
+                format!("{what} added to the queue for {}.{then}", first.name())
             } else {
-                format!("Sent {what} to {}.", to.name())
+                format!("Sent {what} to {}.{then}", first.name())
             }
         } else {
             text.push('\n');

@@ -552,6 +552,21 @@ pub fn message(comments: &[&Comment], name: impl Fn(&Subject) -> String) -> Stri
     )
 }
 
+/// The message for `by`, who looks at what `of` did about them.
+pub fn check(
+    comments: &[&Comment],
+    name: impl Fn(&Subject) -> String,
+    of: crate::model::Provider,
+    by: crate::model::Provider,
+) -> String {
+    let of = of.name();
+    format!(
+        "@{} check what {of} did about the review comments below. {of}’s answer is in the recent messages. Look at the files as they are now and say for each comment whether it is done. Do not edit files. {QUOTED}{}",
+        by.name(),
+        list(comments, name)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

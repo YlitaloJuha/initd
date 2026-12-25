@@ -257,6 +257,9 @@ pub struct Draft {
     pub group: Option<(Provider, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer: Option<(Provider, String)>,
+    /// Looks at what the turn before it did, so the chat text is taken when it starts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub check: bool,
     pub text: String,
     pub images: Vec<PathBuf>,
     #[serde(default)]
@@ -947,6 +950,19 @@ impl Session {
         Ok(())
     }
 
+    /// Adds a prompt and one that checks what came of it, next to each other. `now` as in
+    /// `send_now`. The queue takes both or neither.
+    pub fn push_checked(&mut self, p: Pending, check: Pending, now: bool) -> Result<()> {
+        ensure!(self.queue.len() < 99, "Queue full");
+        if !now {
+            self.push(p)?;
+            return self.push(check);
+        }
+        self.send_now(p)?;
+        self.queue.insert(1, check);
+        Ok(())
+    }
+
     /// Let the waiting prompts run, in order.
     pub fn release(&mut self) {
         self.staged = false;
@@ -977,7 +993,12 @@ impl Session {
         if !self.continues() {
             return None;
         }
-        let next = self.queue.pop_front()?;
+        let mut next = self.queue.pop_front()?;
+        if next.draft.check {
+            let to = next.order.primary();
+            let recent = crate::coordination::excerpt(self, to, next.order.freehand());
+            next.draft.group = Some((to, recent));
+        }
         self.interrupted = true;
         Some(next)
     }
