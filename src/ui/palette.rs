@@ -48,6 +48,7 @@ impl Target {
             Self::Window(Dialog::Schedule) => (Icon::Automation, None),
             Self::ProviderUpdates => (Icon::Refresh, None),
             Self::Window(Dialog::Setup) => (Icon::Package, None),
+            Self::Window(Dialog::Plugins) => (Icon::Plug, None),
             Self::Window(Dialog::Help | Dialog::About) => (Icon::Info, None),
             #[cfg(any(windows, target_os = "macos"))]
             Self::Window(Dialog::ProjectCommands) | Self::Run(_) => (Icon::Terminal, None),
@@ -129,6 +130,10 @@ impl App {
             ("Automations", Target::Window(Dialog::Schedule)),
             ("Provider updates", Target::ProviderUpdates),
             ("Providers", Target::Window(Dialog::Setup)),
+            (
+                "Plugins · Claude and Codex plugins, MCP sign-in",
+                Target::Window(Dialog::Plugins),
+            ),
             (
                 "Settings · Learning, SkillOpt and Sleep",
                 Target::Window(Dialog::Learning),

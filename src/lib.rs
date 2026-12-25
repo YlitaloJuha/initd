@@ -8,6 +8,7 @@ mod markitdown;
 mod media;
 mod model;
 mod news;
+mod plugins;
 mod process;
 mod provider;
 pub mod sleep;

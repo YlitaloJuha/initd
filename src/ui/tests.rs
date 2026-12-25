@@ -23,6 +23,8 @@ mod live_chat;
 #[cfg(unix)]
 mod notifications;
 mod onboarding;
+#[cfg(unix)]
+mod plugins;
 mod preferences;
 #[cfg(target_os = "macos")]
 mod project_commands;
@@ -589,7 +591,7 @@ fn send_stays_inside_the_composer_at_narrow_and_wide_sizes() -> Result<()> {
         .into_iter()
         .enumerate()
     {
-        app.desk.session_mut().draft.text = "/plugins".into();
+        app.desk.session_mut().draft.text = "/mcp".into();
         for i in 0..3 {
             render(&mut app, &ctx, size, n as f64 + i as f64 * 0.1);
         }
@@ -613,7 +615,7 @@ fn send_stays_inside_the_composer_at_narrow_and_wide_sizes() -> Result<()> {
         assert!(send.x > picker.x && (send.y - picker.y).abs() < 3.);
         click(&mut app, &ctx, size, send);
         assert!(matches!(app.dialog, Dialog::Terminal(_)));
-        assert_eq!(app.desk.session().draft.text, "/plugins");
+        assert_eq!(app.desk.session().draft.text, "/mcp");
         app.dialog = Dialog::None;
     }
     Ok(())
@@ -1236,9 +1238,9 @@ fn dialogs_show_their_controls_and_close_at_minimum_size() -> Result<()> {
         (Dialog::Setup, "Settings", "Check again"),
         (Dialog::Schedule, "Automations", "Schedule draft"),
         (
-            Dialog::Terminal("/plugins".into()),
+            Dialog::Terminal("/mcp".into()),
             "Open in your terminal",
-            "claude plugin list",
+            "Your draft is unchanged. No message was sent.",
         ),
     ]
     .into_iter()
@@ -1265,16 +1267,17 @@ fn commands_do_not_spend_a_turn() -> Result<()> {
     for route in BOTH.map(Route::Single) {
         app.dialog = Dialog::None;
         let session = app.desk.session_mut();
-        session.draft.text = "/plugins".into();
+        session.draft.text = "/mcp".into();
         session.order.route = route;
         app.submit(&ctx, false)?;
-        assert!(
-            app.dialog == Dialog::Terminal("/plugins".into()),
-            "{route:?}"
-        );
+        assert!(app.dialog == Dialog::Terminal("/mcp".into()), "{route:?}");
         assert!(app.jobs.is_empty() && app.desk.session().history.is_empty());
         assert!(app.desk.session().queue.is_empty());
-        assert_eq!(app.desk.session().draft.text, "/plugins");
+        assert_eq!(app.desk.session().draft.text, "/mcp");
+        app.desk.session_mut().draft.text = "/plugins".into();
+        app.submit(&ctx, false)?;
+        assert!(app.dialog == Dialog::Plugins);
+        assert!(app.jobs.is_empty() && app.desk.session().draft.text.is_empty());
     }
     Ok(())
 }
@@ -3371,8 +3374,10 @@ export function total(cart: Cart) {
     app.dialog = Dialog::None;
     app.desk.session_mut().draft.text.clear();
     app.hide_editor = true;
-    app.dialog = Dialog::Terminal("/plugins".into());
-    draw(&mut app, "plugins", [920, 635])?;
+    app.dialog = Dialog::Terminal("/mcp".into());
+    draw(&mut app, "terminal", [920, 635])?;
+    #[cfg(unix)]
+    plugins::pictures(&ctx, &mut draw)?;
     app.desk.news.items.push(news::Item {
         provider: Provider::Codex,
         title: "Example desktop release".into(),

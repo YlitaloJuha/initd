@@ -432,10 +432,50 @@ pub(crate) fn stream<T: Send + 'static>(
     cmd: &mut Command,
     until: Instant,
     cancel: &std::sync::atomic::AtomicBool,
+    read: impl FnMut(&mut dyn BufRead) -> Option<T> + Send + 'static,
+    take: impl FnMut(T) -> bool,
+) -> Result<Option<i32>> {
+    follow(
+        Group::start(cmd.stdin(Stdio::null()))?,
+        until,
+        cancel,
+        read,
+        take,
+    )
+}
+
+/// As `stream`, for a server that answers a few short questions on its input. It would leave
+/// when its input closes, so that stays open until `take` has enough.
+pub(crate) fn ask<T: Send + 'static>(
+    cmd: &mut Command,
+    questions: &[Value],
+    until: Instant,
+    cancel: &std::sync::atomic::AtomicBool,
+    read: impl FnMut(&mut dyn BufRead) -> Option<T> + Send + 'static,
+    take: impl FnMut(T) -> bool,
+) -> Result<Option<i32>> {
+    let mut group = Group::start(cmd.stdin(Stdio::piped()))?;
+    let mut stdin = group.child.stdin.take().unwrap();
+    let mut text = vec![];
+    for question in questions {
+        serde_json::to_writer(&mut text, question)?;
+        text.push(b'\n');
+    }
+    // A pipe holds this much on every system, so a stalled CLI cannot block it.
+    ensure!(text.len() < 4096, "Too much to ask");
+    stdin.write_all(&text)?;
+    let result = follow(group, until, cancel, read, take);
+    drop(stdin);
+    result
+}
+
+fn follow<T: Send + 'static>(
+    mut group: Group,
+    until: Instant,
+    cancel: &std::sync::atomic::AtomicBool,
     mut read: impl FnMut(&mut dyn BufRead) -> Option<T> + Send + 'static,
     mut take: impl FnMut(T) -> bool,
 ) -> Result<Option<i32>> {
-    let mut group = Group::start(cmd.stdin(Stdio::null()))?;
     let mut out = BufReader::new(group.child.stdout.take().unwrap());
     capture(group.child.stderr.take().unwrap(), 0);
     let (tx, rx) = mpsc::sync_channel(64);
@@ -594,7 +634,7 @@ pub struct Pipe {
 }
 // JavaScript can cut an emoji in half when it shortens text. The half that is
 // left becomes a lone \uD83D, which JSON.stringify writes and serde rejects.
-fn whole_escapes(mut text: &[u8]) -> Vec<u8> {
+pub(crate) fn whole_escapes(mut text: &[u8]) -> Vec<u8> {
     let unit = |text: &[u8]| {
         let hex = text.strip_prefix(b"\\u")?.get(..4)?;
         u16::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()

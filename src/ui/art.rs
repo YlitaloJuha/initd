@@ -197,6 +197,7 @@ pub(super) enum Icon {
     Info,
     Lock,
     Package,
+    Plug,
     Sparkle,
     TextQuote,
     Sun,
@@ -341,6 +342,24 @@ impl Icon {
                     color,
                     Stroke::NONE,
                 ));
+                return;
+            }
+            Self::Plug => {
+                let at = |x, y| center + vec2(x, y) * (size / 24.);
+                let stroke = Stroke::new(size / 12., color);
+                for x in [-3., 3.] {
+                    p.line_segment([at(x, -10.), at(x, -4.)], stroke);
+                }
+                p.line_segment([at(0., 5.), at(0., 10.)], stroke);
+                let mut body = vec![at(-6., -4.), at(6., -4.), at(6., 1.)];
+                body.extend([
+                    at(4.8, 3.8),
+                    at(2., 5.),
+                    at(-2., 5.),
+                    at(-4.8, 3.8),
+                    at(-6., 1.),
+                ]);
+                p.add(egui::Shape::closed_line(body, stroke));
                 return;
             }
             Self::Clock => '\u{e087}',       // clock

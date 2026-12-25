@@ -7,7 +7,7 @@ use crate::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::collections::{HashMap, HashSet};
 
-pub(super) const STREAM: &[&str] = &[
+pub(crate) const STREAM: &[&str] = &[
     "--print",
     "--input-format",
     "stream-json",
