@@ -733,7 +733,7 @@ pub(crate) fn lines(store: &Path, id: &str, repos: &[Repo], n: usize) -> Result<
 /// An undo needs its copies until it is done, and the way back after that.
 static PUT_BACK: Mutex<()> = Mutex::new(());
 
-/// Deletes copies that were not used for a month, and the oldest once all take over a gigabyte.
+/// Deletes copies that are a month old, and the oldest once all take over a gigabyte.
 /// What a repository was read into starts anew when it has grown large.
 pub(crate) fn prune(store: &Path) {
     let _busy = PUT_BACK.lock();
