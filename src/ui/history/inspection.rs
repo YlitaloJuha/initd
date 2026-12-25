@@ -1,4 +1,5 @@
-use super::files::{Files, Reading};
+use super::diff::Page;
+use super::files::{Files, Listing, Reading};
 use super::*;
 use git::Details;
 
@@ -67,9 +68,19 @@ impl Inspection {
             return;
         }
         let (root, id) = (&self.root, &c.id);
-        self.files.show(ui, id, &details.files, None, None, |file| {
+        let files = Listing {
+            files: &details.files,
+            ticks: None,
+            note: None,
+        };
+        self.files.show(ui, id, files, None, |file, _| {
             let (dir, id, file) = (root.clone(), id.clone(), file.to_owned());
-            move || Ok((None, workspace::patch::committed(&dir, &id, &file)?))
+            move || {
+                Ok(Page {
+                    rows: workspace::patch::committed(&dir, &id, &file)?,
+                    ..Default::default()
+                })
+            }
         });
     }
 }

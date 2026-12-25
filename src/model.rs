@@ -838,6 +838,9 @@ pub struct Session {
     pub background: [bool; 2],
     #[serde(default)]
     pub subsessions: VecDeque<Subsession>,
+    /// Comments on lines of a diff that have not been sent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<crate::review::Comment>,
 }
 
 impl Session {
@@ -887,6 +890,7 @@ impl Session {
             interrupted: false,
             background: [false; 2],
             subsessions: VecDeque::new(),
+            comments: vec![],
         }
     }
 

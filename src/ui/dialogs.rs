@@ -216,6 +216,8 @@ impl App {
                 self.commit = None;
                 self.review = None;
                 self.past = None;
+                let comments = &mut self.desk.session_mut().comments;
+                comments.retain(|c| !c.blank());
                 #[cfg(any(windows, target_os = "macos"))]
                 if let Dialog::SetUp(folders, _) = dialog {
                     // A no to this worktree says nothing about the others.

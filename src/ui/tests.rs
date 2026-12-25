@@ -14,6 +14,7 @@ mod code;
 mod commit_files;
 mod commits;
 mod compose;
+mod diff_comments;
 mod find;
 mod find_text;
 mod jump;
@@ -2676,6 +2677,10 @@ export function total(cart: Cart) {
     #[cfg(unix)]
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("commits-")) {
         return commit_files::shots(&mut draw);
+    }
+    #[cfg(unix)]
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("comments-")) {
+        return diff_comments::shots(&mut draw);
     }
     #[cfg(unix)]
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("reply-")) {

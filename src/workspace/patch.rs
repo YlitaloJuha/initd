@@ -1,8 +1,8 @@
 //! Historical file changes are read from objects, independent of the working tree.
 //! Uncommitted changes compare the saved files with HEAD.
 use super::history;
-use crate::process;
-use anyhow::{Result, bail, ensure};
+use crate::{process, review::key};
+use anyhow::{Result, anyhow, ensure};
 use std::{
     ffi::OsString,
     fs,
@@ -19,15 +19,31 @@ pub struct Row {
     /// The number of this line before and after the change. Both are missing for headers and notes.
     pub old: Option<u32>,
     pub new: Option<u32>,
+    /// Tells the whole line apart when the text is cut off.
+    full: Option<u64>,
 }
 
 impl Row {
+    pub fn numbered(&self) -> bool {
+        self.old.or(self.new).is_some()
+    }
+
+    /// Equal for lines with the same text, whatever their sign.
+    pub fn key(&self) -> u64 {
+        self.full.unwrap_or_else(|| key(content(&self.text)))
+    }
+
     pub(super) fn note(text: &str) -> Self {
         Self {
             text: text.into(),
             ..Default::default()
         }
     }
+}
+
+/// A line without its sign. Git can leave out the space of an empty one.
+fn content(line: &str) -> &str {
+    line.get(1..).unwrap_or_default()
 }
 
 /// Counts the lines of a file while its diff is read.
@@ -125,14 +141,30 @@ fn patch(root: &Path, id: &str, path: &str) -> Result<String> {
 // Laying out one minified file on a single line would stall the window.
 const LINE_LIMIT: usize = 2000;
 
-/// The lines to show for one file with uncommitted changes, staged or not.
-pub fn working(root: &Path, path: &str) -> Result<Vec<Row>> {
+/// The commit that uncommitted changes are compared with, or the empty tree before the first.
+pub fn base(root: &Path) -> Result<String> {
+    let head = history::head(root).and_then(|head| {
+        if !head.is_empty() {
+            return Ok(head);
+        }
+        let id = git(root, &["hash-object", "-t", "tree", "--stdin"], &[])?;
+        Ok(String::from_utf8(id)?.trim().to_owned())
+    });
+    head.map_err(|e| failed(&e))
+}
+
+/// The lines to show for one file with changes since this commit, staged or not.
+pub fn working(root: &Path, path: &str, base: &str) -> Result<Vec<Row>> {
+    ensure!(history::object_id(base), "Invalid commit ID");
     let path = Path::new(path);
     ensure!(
         path.file_name().is_some() && path.components().all(|c| matches!(c, Component::Normal(_))),
         "Expected a repository-relative file path"
     );
-    shown(compare(root, path), "No changes since the last commit.")
+    shown(
+        compare(root, path, base),
+        "No changes since the last commit.",
+    )
 }
 
 /// The lines to show for one file in a repository of initd's own, which has no files on disk.
@@ -156,28 +188,35 @@ fn shown(diff: Result<String>, none: &str) -> Result<Vec<Row>> {
         Err(e) if e.to_string() == process::TOO_LARGE => {
             Ok(vec![Row::note("This change is too large to show here.")])
         }
-        Err(e) => {
-            let text = e.to_string();
-            let reason = text.split_once(" · ").map_or(&*text, |(_, reason)| reason);
-            let reason = reason.lines().next().unwrap_or_default();
-            bail!("Could not compare this file · {reason}")
-        }
+        Err(e) => Err(failed(&e)),
     }
 }
 
-fn compare(root: &Path, path: &Path) -> Result<String> {
-    let files = super::file_pathspecs(path);
-    let mut base = history::head(root)?;
-    if base.is_empty() {
-        // Before the first commit every file is new. Git knows the empty tree.
-        let id = git(root, &["hash-object", "-t", "tree", "--stdin"], &[])?;
-        base = String::from_utf8(id)?.trim().to_owned();
+fn failed(e: &anyhow::Error) -> anyhow::Error {
+    let text = e.to_string();
+    let reason = text.split_once(" · ").map_or(&*text, |(_, reason)| reason);
+    let reason = reason.lines().next().unwrap_or_default();
+    anyhow!("Could not compare this file · {reason}")
+}
+
+/// What tells the lines of a file on disk apart. A link or a very large file has none.
+pub fn saved(root: &Path, path: &str) -> Vec<u64> {
+    let file = root.join(path);
+    let plain = file.symlink_metadata();
+    if !plain.is_ok_and(|m| m.is_file() && m.len() <= LIMIT as u64) {
+        return vec![];
     }
+    let bytes = fs::read(file).unwrap_or_default();
+    String::from_utf8_lossy(&bytes).lines().map(key).collect()
+}
+
+fn compare(root: &Path, path: &Path, base: &str) -> Result<String> {
+    let files = super::file_pathspecs(path);
     let args = [
         &["-c", "core.quotePath=false", "diff"][..],
         &["--ignore-submodules=none"],
         &FORMAT,
-        &[&base],
+        &[base],
     ]
     .concat();
     let mut text = String::from_utf8_lossy(&git(root, &args, &files)?).into_owned();
@@ -193,7 +232,7 @@ fn compare(root: &Path, path: &Path) -> Result<String> {
         return Ok(text);
     }
     if !untracked(&["--exclude-standard"], &files[..1])? {
-        let args = ["diff", "--cached", "--name-status", &base];
+        let args = ["diff", "--cached", "--name-status", base];
         let staged = match git(root, &args, &files)?.first() {
             None => "",
             Some(b'U') => "This file has a merge conflict. The saved file matches the last commit.",
@@ -269,7 +308,13 @@ fn readable(text: &str) -> Vec<Row> {
         let end = line.char_indices().nth(LINE_LIMIT);
         cut |= end.is_some();
         let text = end.map_or(line.into(), |(i, _)| format!("{}…", &line[..i]));
-        lines.push(Row { text, old, new });
+        let full = end.is_some().then(|| key(content(line)));
+        lines.push(Row {
+            text,
+            old,
+            new,
+            full,
+        });
     }
     if cut {
         notes.push("Long lines are cut off here.");
@@ -282,6 +327,10 @@ fn readable(text: &str) -> Vec<Row> {
 mod tests {
     use super::*;
     use crate::workspace::fixture_git;
+
+    fn working(root: &Path, path: &str) -> Result<Vec<Row>> {
+        super::working(root, path, &base(root)?)
+    }
 
     fn text(rows: &[Row]) -> String {
         let lines = rows.iter().map(|row| row.text.as_str());

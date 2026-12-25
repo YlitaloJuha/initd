@@ -1,5 +1,6 @@
 //! What one reply changed on disk, however the folder looks by now.
-use super::files::{Files, Reading};
+use super::diff::Page;
+use super::files::{Files, Listing, Reading};
 use super::*;
 use crate::workspace::turns::{self, Outcome, Repo};
 use std::{collections::BTreeSet, sync::Arc};
@@ -173,11 +174,21 @@ impl Past {
                 }
                 None => {
                     let id = &self.changes.id;
-                    self.files.show(ui, id, rows, None, None, |file| {
+                    let files = Listing {
+                        files: rows,
+                        ticks: None,
+                        note: None,
+                    };
+                    self.files.show(ui, id, files, None, |file, _| {
                         let (store, id, repos) = (self.store.clone(), id.clone(), repos.clone());
                         let n = rows.iter().position(|(_, name)| name == file);
                         let n = n.unwrap_or_default();
-                        move || Ok((None, turns::lines(&store, &id, &repos, n)?))
+                        move || {
+                            Ok(Page {
+                                rows: turns::lines(&store, &id, &repos, n)?,
+                                ..Default::default()
+                            })
+                        }
                     });
                 }
             });

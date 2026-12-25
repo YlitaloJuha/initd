@@ -1,5 +1,5 @@
 //! Choosing changed files and committing them.
-use super::{files::Files, *};
+use super::{comments::Notes, files::Files, *};
 use crate::workspace::commit::{self, Order, Stamp};
 use std::{
     collections::BTreeSet,
@@ -12,6 +12,8 @@ use std::{
 pub(super) enum Ask {
     Refresh,
     Commit(Order),
+    /// To this comment, in whatever repository.
+    Jump(u64),
 }
 
 /// A commit being prepared for one repository. It outlives the dialog.
@@ -208,7 +210,14 @@ impl App {
         let off = off.or_else(|| self.undoing(root).then(|| undoing.into()));
         let draft = self.drafts.entry(review.root.clone()).or_default();
         let ex = &self.explorer[&i];
-        match review.show(ui, ex, draft, &unsaved, off.as_deref()) {
+        let mut notes = Notes::new(&mut self.desk.sessions[i].comments);
+        let ask = review.show(ui, ex, draft, &unsaved, off.as_deref(), &mut notes);
+        let changed = notes.changed;
+        match ask {
+            Some(Ask::Jump(id)) => {
+                self.review = Some(review);
+                return self.show_comment(id);
+            }
             Some(Ask::Refresh) => self.refresh(ctx, i),
             Some(Ask::Commit(order)) => {
                 let stop = Arc::new(AtomicBool::new(false));
@@ -220,6 +229,9 @@ impl App {
                 });
             }
             None => {}
+        }
+        if changed {
+            self.changed(ctx);
         }
         self.review = Some(review);
     }

@@ -1,7 +1,11 @@
 //! Changed files beside the selected file's patch.
-use super::diff::Diff;
+use super::comments::Notes;
+use super::diff::{Diff, Page, View};
 use super::*;
-use crate::workspace::{commit::Stamp, patch::Row};
+use crate::{
+    review::{Comment, Subject},
+    workspace::commit::Stamp,
+};
 use std::collections::BTreeSet;
 
 pub(super) struct Reading<T> {
@@ -45,6 +49,22 @@ pub(super) struct Files {
     reread: bool,
     /// The lines, and the file they were read from when it is one on disk.
     patch: Option<Reading<Diff>>,
+    view: View,
+}
+
+/// The files to choose from, and what else is shown with them.
+pub(super) struct Listing<'a> {
+    pub(super) files: &'a [(String, String)],
+    /// The chosen files, and whether they can be changed now.
+    pub(super) ticks: Option<(&'a mut BTreeSet<String>, bool)>,
+    /// Something to know about the file on the screen.
+    pub(super) note: Option<&'a str>,
+}
+
+/// One row of the list.
+enum Item<'a> {
+    File(&'a str, &'a str),
+    Heading(&'static str),
 }
 
 impl Files {
@@ -57,6 +77,22 @@ impl Files {
         }
     }
 
+    /// Shows another file.
+    fn open(&mut self, path: &str) {
+        self.selected = path.into();
+        self.patch = None;
+        self.view = View::default();
+    }
+
+    /// Shows a comment and lets the person go on writing it.
+    pub(super) fn jump(&mut self, c: &Comment) {
+        if self.selected != c.subject.file {
+            self.open(&c.subject.file);
+            self.reveal = true;
+        }
+        self.view.goto = Some(c.id);
+    }
+
     /// Read the patch again, showing the last one until the new one arrives.
     /// False while an earlier read is still running.
     pub(super) fn reread(&mut self) -> bool {
@@ -64,17 +100,38 @@ impl Files {
         self.reread
     }
 
-    /// Returns what the file on the screen was like when it was read.
-    pub(super) fn show<F: FnOnce() -> Result<(Stamp, Vec<Row>)> + Send + 'static>(
+    /// Returns what the file on the screen was like when it was read. The subject says what
+    /// comments are about here, whatever the file.
+    pub(super) fn show<F: FnOnce() -> Result<Page> + Send + 'static>(
         &mut self,
         ui: &mut Ui,
         key: impl std::hash::Hash + Copy,
-        files: &[(String, String)],
-        // The chosen files, and whether they can be changed now.
-        mut ticks: Option<(&mut BTreeSet<String>, bool)>,
-        note: Option<&str>,
-        read: impl Fn(&str) -> F,
+        Listing {
+            files,
+            mut ticks,
+            note,
+        }: Listing,
+        mut notes: Option<(&mut Notes, &Subject)>,
+        read: impl Fn(&str, Vec<Comment>) -> F,
     ) -> Option<Stamp> {
+        if let Some((notes, _)) = &mut notes {
+            notes.tidy(ui.ctx(), self.view.goto);
+        }
+        let own = |subject: &Subject, c: &Comment| c.subject.beside(subject);
+        let only = notes.iter().flat_map(|(notes, subject)| {
+            let here = notes.list.iter().filter(|c| own(subject, c));
+            here.map(|c| c.subject.file.clone())
+        });
+        let mut only: Vec<_> = only
+            .filter(|file| !files.iter().any(|(_, path)| path == file))
+            .collect();
+        only.sort();
+        only.dedup();
+        let mut items: Vec<_> = files.iter().map(|(s, path)| Item::File(s, path)).collect();
+        if !only.is_empty() {
+            items.push(Item::Heading("No longer changed"));
+            items.extend(only.iter().map(|path| Item::File("", path)));
+        }
         let area = ui.available_rect_before_wrap();
         let split = area.left() + (area.width() * 0.32).clamp(210., 305.);
         let mut list = area;
@@ -82,8 +139,10 @@ impl Files {
         ui.painter()
             .vline(split, area.y_range(), Stroke::new(1_f32, colors().edge));
         if self.selected.is_empty() {
-            self.selected.clone_from(&files[0].1);
+            let first = files.first().map(|(_, path)| path).or(only.first());
+            self.selected = first.cloned().unwrap_or_default();
         }
+        let mut open = None;
         ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
             let heading = label(format!("Changed files   {}", files.len()));
             // Git ends a nested repository with a slash. It cannot be committed here.
@@ -111,25 +170,42 @@ impl Files {
             ui.spacing_mut().item_spacing.y = 0.;
             let mut list = ScrollArea::vertical().id_salt(("files", key));
             if std::mem::take(&mut self.reveal)
-                && let Some(row) = files.iter().position(|f| f.1 == self.selected)
+                && let Some(row) = items
+                    .iter()
+                    .position(|item| matches!(item, Item::File(_, path) if *path == self.selected))
             {
                 let room = ui.available_height();
-                let end = (files.len() as f32 * 28. - room).max(0.);
+                let end = (items.len() as f32 * 28. - room).max(0.);
                 list = list.vertical_scroll_offset((row as f32 * 28. - room / 2.).clamp(0., end));
             }
-            list.show_rows(ui, 28., files.len(), |ui, rows| {
-                for (status, path) in &files[rows] {
-                    let (r, resp) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click());
-                    let resp = art::named(resp, path);
+            list.show_rows(ui, 28., items.len(), |ui, rows| {
+                for (n, item) in items.iter().enumerate().take(rows.end).skip(rows.start) {
+                    let size = vec2(ui.available_width(), 28.);
+                    let (status, path) = match item {
+                        Item::File(status, path) => (*status, *path),
+                        Item::Heading(text) => {
+                            let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+                            let font = FontId::proportional(12.5);
+                            let r = r.shrink2(vec2(3., 0.));
+                            chrome::line(ui.painter(), r, text, font, colors().muted);
+                            continue;
+                        }
+                    };
+                    let comments = notes.as_ref();
+                    let comments = comments.map_or(0, |(notes, s)| notes.count(s, path));
+                    let (r, resp) = ui.allocate_exact_size(size, Sense::click());
+                    let mut name = path.to_owned();
+                    if comments > 0 {
+                        name += &format!(", {}", model::count(comments, "comment"));
+                    }
+                    let resp = art::named(resp, &name);
                     if resp.clicked() && self.selected != *path {
-                        self.selected.clone_from(path);
-                        self.patch = None;
+                        open = Some(path.to_owned());
                     }
                     let selected = self.selected == *path;
                     choice_background(ui, r, &resp, selected, Color32::TRANSPARENT);
                     let mut text = r;
-                    if let Some((ticks, enabled)) = &mut ticks {
+                    if let Some((ticks, enabled)) = ticks.as_mut().filter(|_| n < files.len()) {
                         text.min.x += 21.;
                         let mut on = ticks.contains(path);
                         let place = egui::UiBuilder::new()
@@ -142,7 +218,7 @@ impl Files {
                         let tick = checkbox(&mut ui, &mut on, "");
                         art::field_name(&tick, &format!("Choose {path}"));
                         if tick.changed() && on {
-                            ticks.insert(path.clone());
+                            ticks.insert(path.into());
                         } else if tick.changed() {
                             ticks.remove(path);
                         }
@@ -156,9 +232,24 @@ impl Files {
                     );
                     text.min.x += 25.;
                     text.max.x -= 5.;
+                    if comments > 0 {
+                        let font = FontId::proportional(12.);
+                        let count = ui.painter();
+                        let count =
+                            count.layout_no_wrap(comments.to_string(), font, colors().accent);
+                        let size = vec2(count.size().x.max(8.) + 10., 18.);
+                        let middle = text.right_center() - vec2(size.x / 2., 0.);
+                        let edge = Stroke::new(1_f32, colors().accent);
+                        let place = Rect::from_center_size(middle, size);
+                        let inside = egui::StrokeKind::Inside;
+                        ui.painter().rect_stroke(place, 9., edge, inside);
+                        let at = middle - count.size() / 2.;
+                        ui.painter().galley(at, count, colors().accent);
+                        text.max.x = place.left() - 5.;
+                    }
                     let font = FontId::proportional(13.);
-                    let mut shown = path.clone();
-                    let mut rest = path.as_str();
+                    let mut shown = path.to_owned();
+                    let mut rest = path;
                     while self.names
                         && let Some((_, end)) = rest.split_once('/')
                         && !end.is_empty()
@@ -176,16 +267,23 @@ impl Files {
                 }
             });
         });
+        if let Some(path) = open {
+            self.open(&path);
+        }
         let path = &self.selected;
-        let read = |path: &str| {
-            let read = read(path);
-            move || read().map(|(stamp, rows)| Diff::new(stamp, rows))
+        let read = |notes: &Option<(&mut Notes, &Subject)>| {
+            let comments = notes.iter().flat_map(|(notes, subject)| {
+                let here = notes.list.iter().filter(|c| own(subject, c));
+                here.filter(|c| c.subject.file == *path).cloned()
+            });
+            let read = read(path, comments.collect());
+            move || read().map(Diff::new)
         };
         let patch = self
             .patch
-            .get_or_insert_with(|| Reading::new(ui.ctx(), read(path)));
+            .get_or_insert_with(|| Reading::new(ui.ctx(), read(&notes)));
         if std::mem::take(&mut self.reread) {
-            patch.task = Some(Task::start(ui.ctx(), read(path)));
+            patch.task = Some(Task::start(ui.ctx(), read(&notes)));
         }
         let mut diff = area;
         diff.min.x = split + 9.;
@@ -196,7 +294,12 @@ impl Files {
                 ui.label(label(note).color(colors().warn));
             }
             let diff = patch.show(ui, "Reading changes…")?;
-            diff.show(ui, (key, path));
+            let mut notes = notes.map(|(notes, _)| notes);
+            if !diff.settle(&mut self.view, notes.as_deref_mut()) {
+                self.reread = true;
+                ui.ctx().request_repaint();
+            }
+            diff.show(ui, (key, path), &mut self.view, notes);
             Some(diff.stamp)
         })
         .inner

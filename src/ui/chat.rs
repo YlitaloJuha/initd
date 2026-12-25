@@ -1179,6 +1179,7 @@ impl App {
         }
         let dropping = self.takes_drop(ctx) && ctx.input(|i| !i.raw.hovered_files.is_empty());
         let mut compact = self.compact_first(ui);
+        let unsent = self.unsent(ui);
         let route = self.desk.session().order.route;
         if let Some(job) = active_job {
             turn_status(ui, idx, job, route, self.desk.appearance);
@@ -1682,6 +1683,9 @@ impl App {
         }
         if explore {
             self.explore_code(Default::default(), String::new());
+        }
+        if let Some(unsent) = unsent {
+            self.answer_unsent(ctx, &unsent);
         }
         if compact && let Err(e) = self.compact(ctx) {
             self.notice = e.to_string();

@@ -419,7 +419,10 @@ impl Store {
         let sessions: Vec<_> = desk
             .sessions
             .iter()
-            .map(|s| (&s.title, &s.folders, &s.draft, &s.history, &s.queue))
+            .map(|s| {
+                let (draft, history) = (&s.draft, &s.history);
+                (&s.title, &s.folders, draft, history, &s.queue, &s.comments)
+            })
             .collect();
         serde_json::to_writer_pretty(&mut file, &sessions)?;
         file.as_file().sync_all()?;

@@ -126,7 +126,7 @@ impl App {
             .collect();
     }
 
-    fn can_switch_checkout(&self) -> Result<()> {
+    pub(super) fn can_switch_checkout(&self) -> Result<()> {
         let i = self.desk.active;
         let s = self.desk.session();
         ensure!(
@@ -135,6 +135,10 @@ impl App {
                 && !s.background.contains(&true)
                 && s.queue.is_empty(),
             "Finish active work and resolve queued messages before switching."
+        );
+        ensure!(
+            s.comments.iter().all(crate::review::Comment::blank),
+            "Send or delete the comments on changes before switching."
         );
         ensure!(
             !self.desk.schedules.iter().any(|a| a.session == s.id),
@@ -384,6 +388,15 @@ impl App {
             ensure!(
                 !remove || !linked || !self.desk.open_tabs.contains(&i),
                 "Close tabs using the isolated folder first. Saved chats will keep the old path."
+            );
+            ensure!(
+                !remove
+                    || !s
+                        .comments
+                        .iter()
+                        .any(|c| !c.blank() && overlap(&c.subject.root, &t.path)),
+                "Send or delete the comments on changes in the isolated folder first. They are in “{}”.",
+                s.name()
             );
             ensure!(
                 self.session_jobs(i).next().is_none()
