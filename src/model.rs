@@ -260,6 +260,9 @@ pub struct Draft {
     /// Looks at what the turn before it did, so the chat text is taken when it starts.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub check: bool,
+    /// The next prompt in the queue is such a check of this one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub checked: bool,
     pub text: String,
     pub images: Vec<PathBuf>,
     #[serde(default)]
@@ -952,8 +955,9 @@ impl Session {
 
     /// Adds a prompt and one that checks what came of it, next to each other. `now` as in
     /// `send_now`. The queue takes both or neither.
-    pub fn push_checked(&mut self, p: Pending, check: Pending, now: bool) -> Result<()> {
+    pub fn push_checked(&mut self, mut p: Pending, check: Pending, now: bool) -> Result<()> {
         ensure!(self.queue.len() < 99, "Queue full");
+        p.draft.checked = true;
         if !now {
             self.push(p)?;
             return self.push(check);
@@ -961,6 +965,69 @@ impl Session {
         self.send_now(p)?;
         self.queue.insert(1, check);
         Ok(())
+    }
+
+    /// Whether the prompt after this one checks what comes of it.
+    fn has_check(&self, index: usize) -> bool {
+        let mut pair = self.queue.iter().skip(index);
+        pair.next().is_some_and(|p| p.draft.checked) && pair.next().is_some_and(|p| p.draft.check)
+    }
+
+    /// Takes a waiting prompt out of the queue, and with it the one that checks it.
+    pub fn unqueue(&mut self, index: usize) {
+        let last = index + usize::from(self.has_check(index));
+        if last < self.queue.len() {
+            self.queue.drain(index..=last);
+        }
+    }
+
+    /// What moves along with a waiting prompt, and where that begins afterwards. A prompt and
+    /// its check stay next to each other.
+    fn steps(&self, from: usize, to: usize) -> (std::ops::Range<usize>, usize) {
+        let start = from - usize::from(from > 0 && self.has_check(from - 1));
+        let end = start + 1 + usize::from(self.has_check(start));
+        // One step from either of the two goes past both.
+        let to = match to {
+            _ if !(start..end).contains(&to) || to == from => to,
+            _ if to > from => end.min(self.queue.len() - 1),
+            _ => start.saturating_sub(1),
+        };
+        let mut at = if to >= end {
+            to + 1 + start - end
+        } else {
+            to.min(start)
+        };
+        // Not between two others that belong together.
+        if at > start && self.has_check(at - 1 + end - start) {
+            at += 1;
+        } else if at > 0 && at < start && self.has_check(at - 1) {
+            at -= 1;
+        }
+        (start..end, at)
+    }
+
+    /// The place in the queue that a prompt gets with `reorder`.
+    pub fn landing(&self, from: usize, to: usize) -> usize {
+        let (moved, at) = self.steps(from, to);
+        at + from - moved.start
+    }
+
+    pub fn reorder(&mut self, from: usize, to: usize) {
+        if from.max(to) >= self.queue.len() {
+            return;
+        }
+        let (moved, at) = self.steps(from, to);
+        let moved: Vec<_> = self.queue.drain(moved).collect();
+        for (n, p) in moved.into_iter().enumerate() {
+            self.queue.insert(at + n, p);
+        }
+    }
+
+    /// Whether this provider said something since the last prompt.
+    fn answered(&self, p: Provider) -> bool {
+        let since = self.history.iter().rev().take_while(|e| !e.input);
+        let mut own = since.filter(|e| e.author == p.name());
+        own.any(|e| !e.failed && !e.body.trim().is_empty())
     }
 
     /// Let the waiting prompts run, in order.
@@ -998,6 +1065,11 @@ impl Session {
             let to = next.order.primary();
             let recent = crate::coordination::excerpt(self, to, next.order.freehand());
             next.draft.group = Some((to, recent));
+            let of = other(to);
+            if !self.answered(of) {
+                let text = &next.draft.text;
+                next.draft.text = crate::review::unanswered(text, of);
+            }
         }
         self.interrupted = true;
         Some(next)
@@ -1841,5 +1913,74 @@ mod tests {
             let time = DateTime::new(2026, 12, 14 + day, 9, 0, 0, 0).unwrap();
             assert_eq!(restored.due(time), matches!(day, 1 | 5 | 6));
         }
+    }
+
+    #[test]
+    fn a_prompt_and_its_check_stay_together_in_the_queue() -> Result<()> {
+        let prompt = |text: &str| Pending::plain(Order::new(Route::Single(Provider::Claude)), text);
+        let queue = |names: &str| -> Result<Session> {
+            let mut s = Session::new(vec!["/shop".into()], Route::Single(Provider::Claude));
+            for name in names.chars() {
+                // A capital is a prompt with a check.
+                if name.is_uppercase() {
+                    let mut check = prompt(&name.to_lowercase().to_string());
+                    check.draft.check = true;
+                    s.push_checked(prompt(&name.to_string()), check, false)?;
+                } else {
+                    s.push(prompt(&name.to_string()))?;
+                }
+            }
+            Ok(s)
+        };
+        let names = |s: &Session| -> String { s.queue.iter().map(|p| &*p.draft.text).collect() };
+        for (from, to, expected) in [
+            // xAayBbz, one step each.
+            (0, 1, "Aaxy"),
+            (1, 0, "Aaxy"),
+            (2, 1, "Aaxy"),
+            (1, 2, "xyAa"),
+            (2, 3, "xyAa"),
+            (3, 2, "xyAa"),
+            // And farther.
+            (2, 0, "Aaxy"),
+            (0, 3, "Aayx"),
+            (3, 0, "yxAa"),
+            (0, 0, "xAay"),
+        ] {
+            let mut s = queue("xAy")?;
+            let (name, at) = (s.queue[from].clone(), s.landing(from, to));
+            s.reorder(from, to);
+            assert_eq!(names(&s), expected, "{from} to {to}");
+            assert_eq!(s.queue[at], name, "{from} to {to}");
+        }
+        for from in 0..4 {
+            for to in 0..4 {
+                let mut s = queue("AB")?;
+                s.reorder(from, to);
+                let other =
+                    if from / 2 == to / 2 && !(from < to && from < 2) && !(from > to && from > 1) {
+                        "AaBb"
+                    } else {
+                        "BbAa"
+                    };
+                assert_eq!(names(&s), other, "{from} to {to}");
+            }
+        }
+        // The first one takes its check along. The check can go alone.
+        let mut s = queue("xAy")?;
+        s.unqueue(1);
+        assert_eq!(names(&s), "xy");
+        let mut s = queue("xAy")?;
+        s.unqueue(2);
+        assert_eq!(names(&s), "xAy");
+        s.unqueue(1);
+        assert_eq!(names(&s), "xy");
+        // One that has begun is not taken along by another in front of its check.
+        let mut s = queue("Ay")?;
+        s.queue.pop_front();
+        s.queue.push_front(prompt("x"));
+        s.unqueue(0);
+        assert_eq!(names(&s), "ay");
+        Ok(())
     }
 }

@@ -4,7 +4,6 @@ use crate::{
     markitdown::fence_length,
     workspace::patch::{self, Row},
 };
-use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -688,9 +687,11 @@ pub fn find(root: &Path, file: &str, base: &str, rows: &[Row], comments: &[Comme
 }
 
 /// Looks at the files of all these comments once more. Those on a reply or a commit stay
-/// where they are.
-pub fn look(comments: &[Comment]) -> Result<Vec<Found>> {
+/// where they are. A file that cannot be compared does not stop the others. Its comments count
+/// as changed, and the reasons are given for each repository.
+pub fn look(comments: &[Comment]) -> (Vec<Found>, Vec<String>) {
     let mut found: Vec<Found> = vec![];
+    let mut failed = vec![];
     for c in comments {
         if c.subject.past().is_some() || found.iter().any(|f| f.id == c.id) {
             continue;
@@ -698,11 +699,27 @@ pub fn look(comments: &[Comment]) -> Result<Vec<Found>> {
         let Subject { root, file, .. } = &c.subject;
         let own = comments.iter().filter(|o| o.subject.same(&c.subject));
         let own: Vec<_> = own.cloned().collect();
-        let base = patch::base(root)?;
-        let rows = patch::working(root, file, &base)?;
-        found.extend(find(root, file, &base, &rows, &own));
+        let rows = patch::base(root).and_then(|base| {
+            let rows = patch::working(root, file, &base)?;
+            Ok((base, rows))
+        });
+        match rows {
+            Ok((base, rows)) => found.extend(find(root, file, &base, &rows, &own)),
+            Err(e) => {
+                let name = root.file_name().unwrap_or(root.as_os_str());
+                let why = format!("{}: {e:#}", visible(&name.to_string_lossy()));
+                if !failed.contains(&why) {
+                    failed.push(why);
+                }
+                found.extend(own.iter().map(|c| Found {
+                    id: c.id,
+                    place: Place::Changed,
+                    lines: None,
+                }));
+            }
+        }
     }
-    Ok(found)
+    (found, failed)
 }
 
 /// Inline code, also around a name with a backtick or a line break.
@@ -802,6 +819,19 @@ pub fn message(comments: &[&Comment], name: impl Fn(&Subject) -> String) -> Stri
     )
 }
 
+fn answered(of: crate::model::Provider) -> String {
+    format!("{}’s answer is in the recent messages.", of.name())
+}
+
+/// The message of `check` when the turn of `of` failed.
+pub fn unanswered(check: &str, of: crate::model::Provider) -> String {
+    let text = format!(
+        "{}’s turn ended without an answer, so the work can be half done.",
+        of.name()
+    );
+    check.replacen(&answered(of), &text, 1)
+}
+
 /// The message for `by`, who looks at what `of` did about them.
 pub fn check(
     comments: &[&Comment],
@@ -809,10 +839,11 @@ pub fn check(
     of: crate::model::Provider,
     by: crate::model::Provider,
 ) -> String {
-    let of = of.name();
     format!(
-        "@{} check what {of} did about the review comments below. {of}’s answer is in the recent messages. Look at the files as they are now and say for each comment whether it is done. Do not edit files. {QUOTED}{}",
+        "@{} check what {} did about the review comments below. {} Look at the files as they are now and say for each comment whether it is done. Do not edit files. {QUOTED}{}",
         by.name(),
+        of.name(),
+        answered(of),
         list(comments, name)
     )
 }
@@ -821,6 +852,7 @@ pub fn check(
 mod tests {
     use super::*;
     use crate::workspace::fixture_git;
+    use anyhow::Result;
     use std::fs;
 
     struct Repo {
@@ -1107,6 +1139,32 @@ mod tests {
         assert_eq!(repo.find(&middle)?.0, Place::Shown);
         repo.write(&text(5, &[]))?;
         assert_eq!(repo.find(&middle)?.0, Place::Changed);
+        Ok(())
+    }
+
+    #[test]
+    fn a_broken_repository_does_not_stop_the_others() -> Result<()> {
+        let [good, broken] = [Repo::new("1\n")?, Repo::new("1\n")?];
+        let mut comments = vec![];
+        for repo in [&good, &broken, &broken] {
+            repo.write("1\n2\n")?;
+            comments.push(on(repo, 2)?);
+        }
+        let places = |comments: &[Comment]| {
+            let (found, failed) = look(comments);
+            assert!(found.iter().zip(comments).all(|(f, c)| f.id == c.id));
+            (found.iter().map(|f| f.place).collect::<Vec<_>>(), failed)
+        };
+        assert_eq!(places(&comments), (vec![Place::Shown; 3], vec![]));
+        fs::remove_dir_all(broken.dir.path().join(".git"))?;
+        let (found, failed) = places(&comments);
+        assert_eq!(found, [Place::Shown, Place::Changed, Place::Changed]);
+        let name = broken.dir.path().file_name().unwrap().to_string_lossy();
+        let start = format!("{name}: Could not compare this file");
+        assert!(
+            failed.len() == 1 && failed[0].starts_with(&start),
+            "{failed:?}"
+        );
         Ok(())
     }
 

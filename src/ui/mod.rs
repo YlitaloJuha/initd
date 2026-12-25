@@ -94,7 +94,7 @@ enum Message {
     Texture(PathBuf, bool, Reply<image::RgbaImage>),
     Committed(workspace::commit::Order, Reply<Option<String>>),
     /// Where the lines of comments are, just before they are sent.
-    Looked(Reply<Vec<crate::review::Found>>),
+    Looked(Vec<crate::review::Found>, Vec<String>),
     Restored(String, bool, Reply<workspace::turns::Outcome>),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -712,7 +712,7 @@ impl App {
             match m {
                 Message::Trees(result) => self.tree_result(ctx, result),
                 Message::Committed(order, result) => self.committed(ctx, order, result),
-                Message::Looked(result) => self.looked(ctx, result),
+                Message::Looked(found, failed) => self.looked(ctx, &found, &failed),
                 Message::Restored(id, redo, result) => self.restored(ctx, &id, redo, result),
                 Message::Imported(p, result) => self.stats.finish_import(p, result),
                 Message::Quota(result) => self.stats.finish_quota(result),

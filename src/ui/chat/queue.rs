@@ -112,12 +112,6 @@ enum Action {
     Move(usize, usize),
 }
 
-fn reorder(s: &mut Session, from: usize, to: usize) {
-    if let Some(p) = s.queue.remove(from) {
-        s.queue.insert(to, p);
-    }
-}
-
 /// The tray behind the top edge of the message box.
 fn tray() -> Frame {
     Frame::new()
@@ -307,7 +301,7 @@ fn rows(ui: &mut Ui, s: &Session, size: f32, job: Option<&Job>) -> Option<Action
                                 && let Some(to) = to
                             {
                                 action = Some(Action::Move(i, to));
-                                let next = place(to).with("grip");
+                                let next = place(s.landing(i, to)).with("grip");
                                 ui.memory_mut(|m| m.request_focus(next));
                             }
                         }
@@ -530,7 +524,7 @@ pub(super) fn show(
         match action.inner {
             Some(Action::Steer(index)) => steer = Some(index),
             Some(Action::Remove(index)) => {
-                s.queue.remove(index);
+                s.unqueue(index);
                 if s.queue.is_empty() {
                     s.staged = false;
                 }
@@ -538,12 +532,12 @@ pub(super) fn show(
                 changed = true;
             }
             Some(Action::Send(index)) => {
-                reorder(s, index, 0);
+                s.reorder(index, 0);
                 s.release();
                 changed = true;
             }
             Some(Action::Move(from, to)) => {
-                reorder(s, from, to);
+                s.reorder(from, to);
                 changed = true;
             }
             Some(Action::Edit(index)) => {

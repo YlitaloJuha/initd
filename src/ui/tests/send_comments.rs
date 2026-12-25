@@ -2,7 +2,7 @@
 use super::background::{idle, until};
 use super::commit_files::{now, place, press};
 use super::commits::{SIZE, wait_for};
-use super::diff_comments::{beside, cart, comment, comments, send_events, tap_key};
+use super::diff_comments::{beside, cart, comment, comments, refresh, send_events, tap_key};
 use super::*;
 use crate::engine::tests::Fixture;
 use crate::review::Place;
@@ -249,6 +249,98 @@ fn a_comment_on_a_removed_line_is_not_sent_about_a_similar_one() -> Result<()> {
 }
 
 #[test]
+fn comments_on_other_repositories_can_go_when_one_is_broken() -> Result<()> {
+    let mut t = commented("Is this right?")?;
+    let tea = model::normalise(&t.shop)?.with_file_name("tea");
+    fs::create_dir(&tea)?;
+    crate::workspace::fixture_git(&tea, &["init", "-q", "-b", "main"])?;
+    fs::write(tea.join("list.txt"), "Assam\n")?;
+    t.app.dialog = Dialog::None;
+    t.session().folders.push(tea.clone());
+    refresh(&mut t.app, &t.ctx);
+    t.app.review_file(&tea.join("list.txt"));
+    wait_for(&mut t.app, &t.ctx, "+Assam");
+    comment(&mut t.app, &t.ctx, "+Assam", "How much?");
+    fs::remove_dir_all(tea.join(".git"))?;
+    let out = t.send("Send 2 comments");
+    let why = "Nothing was sent. The lines of 1 comment have changed or could not be compared. tea: Could not compare this file";
+    assert!(mentions(&out, why));
+    let places: Vec<_> = comments(&t.app).iter().map(|c| c.place).collect();
+    assert_eq!(places, [Place::Shown, Place::Changed]);
+    assert!(t.session().queue.is_empty() && t.app.jobs.is_empty());
+    t.send("Send 2 comments");
+    t.finish();
+    let asked = t.asked().join("");
+    assert!(asked.contains("Is this right?") && asked.contains("How much?"));
+    assert!(asked.contains("list.txt#L1` (these lines have changed since I wrote this)"));
+    Ok(())
+}
+
+#[test]
+fn nothing_is_sent_when_the_comments_are_deleted_meanwhile() -> Result<()> {
+    let mut t = commented("Is this right?")?;
+    for name in ["Send 1 comment", "Add to draft"] {
+        let list = t.session().comments.clone();
+        t.press(name);
+        assert!(t.app.outbox.looking());
+        t.session().comments.clear();
+        t.looked();
+        label_pos(&t.now(), "Nothing was sent. The comments are gone.");
+        assert!(t.session().queue.is_empty() && t.app.jobs.is_empty());
+        assert!(t.session().draft.text.is_empty() && t.asked().is_empty());
+        t.session().comments = list;
+    }
+    Ok(())
+}
+
+#[test]
+fn every_chat_keeps_its_own_recipient() -> Result<()> {
+    let mut t = commented("Is this right?")?;
+    t.press("Send to Claude");
+    t.press("Codex");
+    let s = t.session();
+    let first = (s.folders.clone(), s.comments.clone());
+    t.app.desk.new_session(true);
+    let s = t.session();
+    (s.folders, s.comments) = first;
+    t.app.dialog = Dialog::None;
+    refresh(&mut t.app, &t.ctx);
+    t.app.review_file(&t.shop.join("src/cart.ts"));
+    wait_for(&mut t.app, &t.ctx, CART);
+    t.press("Send to Claude");
+    t.press("Claude, then Codex checks");
+    t.app.desk.active = 0;
+    place(&mut t.app, &t.ctx, SIZE, "Send to Codex");
+    t.app.desk.active = 1;
+    let both = "Send to Claude, then Codex checks";
+    place(&mut t.app, &t.ctx, SIZE, both);
+    Ok(())
+}
+
+#[test]
+fn a_check_leaves_the_queue_with_the_prompt_it_checks() -> Result<()> {
+    let mut t = commented("Is this right?")?;
+    t.press("Send to Claude");
+    t.press("Claude, then Codex checks");
+    t.session().hold();
+    let waiting = Pending::plain(
+        model::Order::new(Route::Single(Provider::Claude)),
+        "Waiting",
+    );
+    t.session().push(waiting)?;
+    t.send("Queue 1 comment");
+    assert_eq!(t.session().queue.len(), 3);
+    t.press("Show chat");
+    let out = t.now();
+    let role = egui::accesskit::Role::Button;
+    let remove = super::chat_transcript::controls(&out, role, "Remove from queue");
+    click(&mut t.app, &t.ctx, SIZE, remove[1]);
+    let queue = &t.session().queue;
+    assert!(queue.len() == 1 && queue[0].draft.text == "Waiting");
+    Ok(())
+}
+
+#[test]
 fn the_chat_that_sends_gets_the_turn_whatever_is_in_front_by_then() -> Result<()> {
     let mut t = commented("Is this right?")?;
     let at = label_pos(&t.now(), "Send 1 comment");
@@ -465,6 +557,10 @@ fn a_check_waits_after_a_failed_turn_a_stop_and_a_restart() -> Result<()> {
         t.finish();
         assert_eq!(heads(&t)[1], "You  ·  Codex");
         assert!(!t.session().paused, "{how}");
+        let check = t.asked()[1];
+        assert!(!check.contains("answer is in the recent"), "{how}: {check}");
+        let text = "Claude’s turn ended without an answer, so the work can be half done. Look at";
+        assert!(check.contains(text), "{how}: {check}");
     }
     Ok(())
 }

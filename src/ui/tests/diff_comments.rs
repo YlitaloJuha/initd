@@ -96,9 +96,10 @@ fn write_lines(shop: &Path, count: usize) -> Result<String> {
     Ok(text)
 }
 
-fn refresh(app: &mut App, ctx: &Context) {
-    app.refresh(ctx, 0);
-    wait_while(app, ctx, |app| app.explorer[&0].loading);
+pub(super) fn refresh(app: &mut App, ctx: &Context) {
+    let i = app.desk.active;
+    app.refresh(ctx, i);
+    wait_while(app, ctx, |app| app.explorer[&i].loading);
     now(app, ctx, SIZE);
 }
 

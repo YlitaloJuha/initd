@@ -52,8 +52,8 @@ struct Look {
 
 #[derive(Default)]
 pub(in crate::ui) struct Outbox {
-    /// Chosen for a chat instead of its own provider.
-    to: Option<(String, To)>,
+    /// Chosen for a chat, by its ID, instead of its own provider.
+    to: HashMap<String, To>,
     look: Option<Look>,
     /// What came of the last time, by chat.
     said: Option<(String, Reply<String>)>,
@@ -211,8 +211,7 @@ impl App {
     pub(super) fn offer(&self, ctx: &Context) -> Offer {
         let i = self.desk.active;
         let s = &self.desk.sessions[i];
-        let own = |(chat, _): &&(String, To)| *chat == s.id;
-        let to = self.outbox.to.as_ref().filter(own).map(|(_, p)| *p);
+        let to = self.outbox.to.get(&s.id).copied();
         let to = to.unwrap_or(To {
             first: s.order.route.provider(),
             check: false,
@@ -308,7 +307,9 @@ impl App {
                 self.desk.session_mut().comments = keep;
                 self.changed(ctx);
             }
-            Go::To(p) => self.outbox.to = Some((s.id.clone(), p)),
+            Go::To(p) => {
+                self.outbox.to.insert(s.id.clone(), p);
+            }
             Go::Send(to) => self.look(ctx, Some(to)),
             Go::Draft => self.look(ctx, None),
             Go::Chat => {
@@ -340,29 +341,33 @@ impl App {
         });
         self.outbox.said = None;
         self.background(ctx, move || {
-            Message::Looked(review::look(&list).map_err(|e| format!("{e:#}")))
+            let (found, failed) = review::look(&list);
+            Message::Looked(found, failed)
         });
     }
 
-    pub(in crate::ui) fn looked(&mut self, ctx: &Context, result: Reply<Vec<Found>>) {
+    pub(in crate::ui) fn looked(&mut self, ctx: &Context, found: &[Found], failed: &[String]) {
         let Some(look) = self.outbox.look.take() else {
             return;
         };
         let Some(i) = self.desk.sessions.iter().position(|s| s.id == look.chat) else {
             return;
         };
-        let said = match result {
-            Ok(found) => self
-                .deliver(ctx, i, &look, &found)
-                .map_err(|e| format!("{e:#}")),
-            Err(e) => Err(format!("Nothing was sent. {e}")),
-        };
+        let said = self.deliver(ctx, i, &look, found, failed);
+        let said = said.map_err(|e| format!("{e:#}"));
         self.outbox.said = Some((look.chat, said));
         // Neither a sent comment nor the prompt may be there twice after a crash.
         self.save_soon(ctx);
     }
 
-    fn deliver(&mut self, ctx: &Context, i: usize, look: &Look, found: &[Found]) -> Result<String> {
+    fn deliver(
+        &mut self,
+        ctx: &Context,
+        i: usize,
+        look: &Look,
+        found: &[Found],
+        failed: &[String],
+    ) -> Result<String> {
         let views = [Dialog::Review, Dialog::Reply, Dialog::Commit];
         let shown = self.desk.active == i && views.contains(&self.dialog);
         let mut news = vec![];
@@ -383,11 +388,21 @@ impl App {
                 self.show_comment(ctx, *first);
             }
             let what = model::count(news.len(), "comment");
-            bail!("Nothing was sent. The lines of {what} have changed. Check, then send again.");
+            let why = if failed.is_empty() {
+                format!("The lines of {what} have changed.")
+            } else {
+                format!(
+                    "The lines of {what} have changed or could not be compared. {}.",
+                    failed.join(". ")
+                )
+            };
+            bail!("Nothing was sent. {why} Check, then send again.");
         }
-        let ids = &look.ids;
         let s = &self.desk.sessions[i];
-        let list: Vec<_> = s.comments.iter().filter(|c| ids.contains(&c.id)).collect();
+        let list = sendable(s).filter(|c| look.ids.contains(&c.id));
+        let list: Vec<_> = list.collect();
+        ensure!(!list.is_empty(), "Nothing was sent. The comments are gone.");
+        let ids: Vec<_> = list.iter().map(|c| c.id).collect();
         let folders = &s.folders;
         let name = |subject: &Subject| {
             let path = subject.root.join(&subject.file);
