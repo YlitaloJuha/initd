@@ -23,6 +23,8 @@ $app = Join-Path $temp 'Installed app'
 $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$($id)_is1"
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) "$id.lnk"
 $uninstaller = "$app\unins000.exe"
+# initd writes this before its first notification.
+$notices = "HKCU:\Software\Classes\AppUserModelId\$id"
 
 function Invoke-SetupTest([string]$file, [string]$action, [bool]$success = $true) {
     $log = "$temp\$action.log"
@@ -92,7 +94,7 @@ function Invoke-LockRecoveryTest([string]$file, [string]$action, [switch]$Backgr
 }
 
 function Assert-Uninstalled {
-    if ((Test-Path $key) -or (Test-Path $shortcut) -or (Test-Path "$app\initd.exe") -or
+    if ((Test-Path $key) -or (Test-Path $notices) -or (Test-Path $shortcut) -or (Test-Path "$app\initd.exe") -or
         (Test-Path "$app\LICENSE.txt") -or (Test-Path "$app\THIRD-PARTY.txt") -or (Test-Path "$app\COPYRIGHT-library.html") -or
         (Get-Content "$app\keep.txt") -ne 'unrelated') { throw 'Uninstall validation failed.' }
 }
@@ -104,6 +106,8 @@ try {
     }
     Invoke-SetupTest "$temp\0.2.9.exe" Install
     Set-Content "$app\keep.txt" 'unrelated'
+    New-Item -Path $notices -Force | Out-Null
+    Set-ItemProperty -Path $notices -Name DisplayName -Value 'initd test'
     Set-Content "$app\initd.exe" 'broken'
     Set-Content "$app\THIRD-PARTY.txt" 'broken'
     Remove-Item -LiteralPath "$app\COPYRIGHT-library.html"
@@ -181,6 +185,7 @@ try {
         throw 'Removal touched an unrelated uninstaller slot.'
     }
 } finally {
+    if (Test-Path $notices) { Remove-Item -LiteralPath $notices -Recurse }
     # An orphan has no uninstall data. Never execute it during cleanup.
     if ((Test-Path $key) -and (Test-Path $uninstaller) -and
         (Test-Path ([IO.Path]::ChangeExtension($uninstaller, '.dat')))) {

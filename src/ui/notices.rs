@@ -7,6 +7,9 @@ use std::sync::{Arc, OnceLock};
 #[cfg(target_os = "macos")]
 #[path = "notices/macos.rs"]
 mod native;
+#[cfg(windows)]
+#[path = "notices/win32.rs"]
+mod native;
 
 // The system shows as many notifications as it likes. It only rings once for
 // chats that finish together.
@@ -72,12 +75,12 @@ pub(super) struct Notice {
 /// window, so a click that starts initd is not lost.
 #[derive(Clone)]
 pub(super) struct Clicks {
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
     tx: Sender<String>,
     window: Arc<OnceLock<Context>>,
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 impl Clicks {
     pub fn send(&self, key: String) {
         let _ = self.tx.send(key);
@@ -155,7 +158,7 @@ impl Notices {
     pub(crate) fn listen() -> Self {
         #[allow(unused_mut)]
         let mut notices = Self::default();
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             notices.system = native::system(notices.clicks.clone());
         }
@@ -298,7 +301,7 @@ impl App {
     /// know. On Windows a page in the Browser takes the focus from it, and on
     /// macOS so does any other window of initd.
     pub(super) fn in_front(&self, ctx: &Context) -> bool {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         if native::in_front(self.dock.native_parent) {
             return true;
         }
