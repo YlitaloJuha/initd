@@ -185,15 +185,18 @@ fn a_change_just_before_sending_is_shown_first() -> Result<()> {
     let edited = text.replace("'EUR'", "'SEK'");
     fs::write(&cart, &edited)?;
     let out = t.send("Send 1 comment");
-    let why = "Nothing was sent. The lines of 1 comment have changed. Check, then send again.";
+    let why = "Nothing was sent. The lines of 1 comment have changed or cannot be found for certain. Check, then send again.";
     label_pos(&out, why);
     assert!(t.session().queue.is_empty() && t.app.jobs.is_empty());
-    label_pos(&t.now(), "These lines have changed   ·   line 14");
+    label_pos(
+        &t.now(),
+        "These lines have changed or cannot be found for certain   ·   line 14",
+    );
     assert_eq!(comments(&t.app)[0].place, Place::Changed);
     t.send("Send 1 comment");
     t.finish();
     let asked = t.asked().join("");
-    let place = "1. `src/cart.ts#L14` (these lines have changed since I wrote this)";
+    let place = "1. `src/cart.ts#L14` (these lines may have changed since I wrote this)";
     assert!(asked.contains(place) && asked.contains(CART));
 
     // With the view closed, the line above the message box says why.
@@ -241,7 +244,7 @@ fn a_comment_on_a_removed_line_is_not_sent_about_a_similar_one() -> Result<()> {
         format!("// New\n{}{}", find("order", line), find("item", "")),
     )?;
     let out = t.send("Send 1 comment");
-    let why = "Nothing was sent. The lines of 1 comment have changed. Check, then send again.";
+    let why = "Nothing was sent. The lines of 1 comment have changed or cannot be found for certain. Check, then send again.";
     label_pos(&out, why);
     assert!(t.session().queue.is_empty() && t.app.jobs.is_empty());
     assert_eq!(comments(&t.app)[0].place, Place::Changed);
@@ -272,7 +275,78 @@ fn comments_on_other_repositories_can_go_when_one_is_broken() -> Result<()> {
     t.finish();
     let asked = t.asked().join("");
     assert!(asked.contains("Is this right?") && asked.contains("How much?"));
-    assert!(asked.contains("list.txt#L1` (these lines have changed since I wrote this)"));
+    assert!(asked.contains("list.txt#L1` (these lines may have changed since I wrote this)"));
+    Ok(())
+}
+
+#[test]
+fn a_repository_that_is_gone_leaves_the_view_as_it_is() -> Result<()> {
+    let mut t = commented("Is this right?")?;
+    let tea = model::normalise(&t.shop)?.with_file_name("tea");
+    fs::create_dir(&tea)?;
+    crate::workspace::fixture_git(&tea, &["init", "-q", "-b", "main"])?;
+    fs::write(tea.join("list.txt"), "Assam\n")?;
+    t.app.dialog = Dialog::None;
+    t.session().folders.push(tea.clone());
+    refresh(&mut t.app, &t.ctx);
+    t.app.review_file(&tea.join("list.txt"));
+    wait_for(&mut t.app, &t.ctx, "+Assam");
+    comment(&mut t.app, &t.ctx, "+Assam", "How much?");
+    fs::remove_dir_all(tea.join(".git"))?;
+    t.app.dialog = Dialog::None;
+    refresh(&mut t.app, &t.ctx);
+    t.app.review_file(&t.shop.join("src/cart.ts"));
+    wait_for(&mut t.app, &t.ctx, CART);
+    let out = t.send("Send 2 comments");
+    assert!(mentions(&out, "tea: Could not compare this file"));
+    label_pos(&out, CART);
+    assert!(t.app.notice.is_empty());
+    // Nor does the list of comments lead out of the view.
+    let id = comments(&t.app)[1].id;
+    t.app.show_comment(&t.ctx, id);
+    assert_eq!(t.app.notice, "tea is no longer open.");
+    label_pos(&t.now(), CART);
+    t.send("Send 2 comments");
+    assert!(comments(&t.app).is_empty());
+    t.finish();
+    assert!(t.asked()[0].contains("How much?"));
+    Ok(())
+}
+
+#[test]
+fn a_check_knows_its_own_turn_when_others_come_between() -> Result<()> {
+    for (failed, between) in [(false, "Codex"), (true, "Claude")] {
+        let mut t = commented("Is this right?")?;
+        t.press("Send to Claude");
+        t.press("Claude, then Codex checks");
+        t.app.trees.busy = true;
+        t.send("Send 1 comment");
+        let s = t.session();
+        let turn = |s: &mut model::Session, who: &str, failed: bool| -> Result<()> {
+            s.take_turn().context("no turn")?;
+            let mut asked = Entry::output("You", "Asked");
+            asked.input = true;
+            s.history.push(asked);
+            let mut answer = Entry::output(who, "Answered");
+            answer.failed = failed;
+            s.history.push(answer);
+            s.finish(true);
+            Ok(())
+        };
+        turn(s, "Claude", failed)?;
+        // Another prompt is moved in front of the check, and the app starts again.
+        let order = model::Order::new(Route::Single(Provider::Claude));
+        s.push(Pending::plain(order, "And this?"))?;
+        s.reorder(1, 0);
+        turn(s, between, false)?;
+        let saved = serde_json::to_vec(&s.queue)?;
+        s.queue = serde_json::from_slice(&saved)?;
+        let check = s.take_turn().context("no check")?.draft.text;
+        let text = "Claude’s answer is in the recent messages.";
+        assert_eq!(check.contains(text), !failed, "{check}");
+        let text = "Claude’s turn ended without an answer";
+        assert_eq!(check.contains(text), failed, "{check}");
+    }
     Ok(())
 }
 

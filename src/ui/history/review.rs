@@ -6,7 +6,7 @@ use super::diff::Page;
 use super::files::{Files, Listing};
 use super::outbox::Offer;
 use super::*;
-use crate::review::{self, Source, Subject};
+use crate::review::{self, Index, Source, Subject};
 
 pub(in crate::ui) struct Review {
     pub(super) root: PathBuf,
@@ -127,12 +127,15 @@ impl Review {
                         let stamp = workspace::commit::stamp(&root.join(&file));
                         let base = workspace::patch::base(&root)?;
                         let rows = workspace::patch::working(&root, &file, &base)?;
-                        let found = review::find(&root, &file, &base, &rows, &comments);
+                        let index = Index::read(&root, &file, &rows);
                         let source = Source::Working { base };
+                        let subject = Subject { root, file, source };
+                        let found = review::find(&subject, &rows, &index, &comments);
                         Ok(Page {
                             stamp,
                             rows,
-                            subject: Some(Subject { root, file, source }),
+                            subject: Some(subject),
+                            index: Some(index),
                             found,
                         })
                     }

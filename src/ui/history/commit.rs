@@ -189,12 +189,13 @@ impl Draft {
 
 impl App {
     pub(in crate::ui) fn review_file(&mut self, path: &Path) {
-        self.review = Review::new(&self.explorer[&self.desk.active], path);
-        if let Some(review) = &self.review {
+        // One that is open stays if there is no repository.
+        if let Some(review) = Review::new(&self.explorer[&self.desk.active], path) {
             let draft = self.drafts.entry(review.root.clone()).or_default();
             draft.keep(&review.changes);
             self.outbox.opened();
             self.dialog = Dialog::Review;
+            self.review = Some(review);
         }
     }
 

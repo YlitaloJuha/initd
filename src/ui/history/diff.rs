@@ -2,7 +2,7 @@
 use super::comments::{self, Notes};
 use super::*;
 use crate::{
-    review::{Comment, Found, Lines, Place, ROWS, Subject},
+    review::{Comment, Found, Index, Lines, Place, ROWS, Subject},
     workspace::{commit::Stamp, patch::Row},
 };
 use egui::{Modifiers, UiBuilder, pos2};
@@ -24,6 +24,8 @@ pub(super) struct Page {
     pub(super) rows: Vec<Row>,
     /// What a comment on these lines is about, if they take any.
     pub(super) subject: Option<Subject>,
+    /// Only for lines that can change.
+    pub(super) index: Option<Index>,
     /// Where the lines of the comments are now.
     pub(super) found: Vec<Found>,
 }
@@ -32,6 +34,7 @@ pub(super) struct Diff {
     pub(super) stamp: Stamp,
     rows: Vec<Row>,
     subject: Option<Subject>,
+    index: Option<Index>,
     found: RefCell<Vec<Found>>,
     fresh: Cell<bool>,
     /// How many digits the numbers before and after the change need.
@@ -211,6 +214,7 @@ impl Diff {
             stamp: page.stamp,
             rows,
             subject: page.subject,
+            index: page.index,
             found: RefCell::new(page.found),
             fresh: Cell::new(true),
             digits,
@@ -238,9 +242,7 @@ impl Diff {
                 continue;
             };
             notes.changed |= c.moved(found);
-            if c.place == Place::Shown {
-                c.subject.clone_from(subject);
-            }
+            c.rebase(subject, &self.rows, self.index.as_ref());
         }
         known
     }
@@ -310,7 +312,7 @@ impl Diff {
         } else if notes.full() {
             None
         } else {
-            let c = Comment::new(subject.clone(), &self.rows, from, to);
+            let c = Comment::new(subject.clone(), &self.rows, self.index.as_ref(), from, to);
             let id = c.id;
             notes.list.push(c);
             Some(id)

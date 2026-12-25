@@ -314,10 +314,32 @@ fn comments_follow_their_lines_and_the_open_box_stays_in_place() -> Result<()> {
         text.replace("line 66", "line sixty-six"),
     )?;
     refresh(&mut app, &ctx);
-    let out = wait_for(&mut app, &ctx, "These lines have changed   ·   line 69");
+    let out = wait_for(
+        &mut app,
+        &ctx,
+        "These lines have changed or cannot be found for certain   ·   line 69",
+    );
     label_pos(&out, "+// line 66");
     assert_eq!(comments(&app)[0].place, Place::Shown);
     assert_eq!(texts_of(&app), ["Above", "Half a sentence"]);
+    Ok(())
+}
+
+#[test]
+fn a_comment_belongs_to_the_diff_on_the_screen() -> Result<()> {
+    let (_dir, shop, mut app, ctx) = cart()?;
+    let file = shop.join("src/cart.ts");
+    let old = fs::read_to_string(&file)?;
+    wait_for(&mut app, &ctx, CART);
+    // An agent has added lines on both sides that are not on the screen yet.
+    fs::write(&file, format!("// new\n{old}// end\n"))?;
+    comment(&mut app, &ctx, CART, "Which one?");
+    assert_eq!(comments(&app)[0].lines.new, Some((14, 14)));
+    refresh(&mut app, &ctx);
+    wait_for(&mut app, &ctx, "+// new");
+    now(&mut app, &ctx, SIZE);
+    let c = &comments(&app)[0];
+    assert_eq!((c.place, c.lines.new), (Place::Shown, Some((15, 15))));
     Ok(())
 }
 
@@ -517,7 +539,11 @@ pub(super) fn shots(draw: provider_messages::Draw) -> Result<()> {
         );
         fs::write(shop.join("src/cart.ts"), old)?;
         refresh(&mut app, &ctx);
-        wait_for(&mut app, &ctx, "These lines have changed   ·   line 11");
+        wait_for(
+            &mut app,
+            &ctx,
+            "These lines have changed or cannot be found for certain   ·   line 11",
+        );
         let at = beside(&mut app, &ctx, CART);
         click(&mut app, &ctx, SIZE, at);
         for (kind, size) in [("", [1250, 800]), ("-small", [790, 570])] {

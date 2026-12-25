@@ -383,13 +383,17 @@ impl App {
                 c.warned = shown;
             }
         }
-        if let Some(first) = news.first() {
-            if shown {
-                self.show_comment(ctx, *first);
+        if !news.is_empty() {
+            // One on a repository that cannot be opened stays in the list of comments.
+            let list = &self.desk.sessions[i].comments;
+            let mut changed = list.iter().filter(|c| news.contains(&c.id));
+            let first = changed.find(|c| self.reachable(c)).map(|c| c.id);
+            if let Some(first) = first.filter(|_| shown) {
+                self.show_comment(ctx, first);
             }
             let what = model::count(news.len(), "comment");
             let why = if failed.is_empty() {
-                format!("The lines of {what} have changed.")
+                format!("The lines of {what} have changed or cannot be found for certain.")
             } else {
                 format!(
                     "The lines of {what} have changed or could not be compared. {}.",

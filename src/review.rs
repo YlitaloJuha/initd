@@ -160,7 +160,7 @@ impl Place {
             Self::Shown => None,
             Self::Committed => Some("Committed since you wrote this"),
             Self::Unchanged => Some("No longer part of a change"),
-            Self::Changed => Some("These lines have changed"),
+            Self::Changed => Some("These lines have changed or cannot be found for certain"),
         }
     }
 }
@@ -175,7 +175,7 @@ pub struct Comment {
     /// The start of the chosen lines, with hidden characters written out.
     pub quote: String,
     pub text: String,
-    /// Whether the person saw that the lines have changed.
+    /// Whether the person saw that the lines have changed or were not found.
     #[serde(default)]
     pub warned: bool,
 }
@@ -260,20 +260,28 @@ fn alike<'a>(kept: &[u64], here: impl Iterator<Item = &'a u64>) -> usize {
     same[kept.len()]
 }
 
-/// The rows of a diff, ready to look for lines in them.
-struct Diff<'a> {
-    rows: &'a [Row],
-    keys: Vec<u64>,
+/// What is worked out about the rows of a diff to look for lines in them and in the file. In a
+/// long one that takes a while, so do it in the background.
+pub struct Index {
     /// How many lines of the new file are above each row.
     at: Vec<usize>,
     /// All rows above each row, and all from it on.
     above: Vec<u64>,
     below: Vec<u64>,
     sums: Sums,
+    /// The lines of the file on disk, and whether the diff is of just that file.
+    file: Vec<u64>,
+    file_sums: Sums,
+    fits: bool,
 }
 
-impl<'a> Diff<'a> {
-    fn new(rows: &'a [Row]) -> Self {
+impl Index {
+    /// `rows` is the diff of this file with any commit.
+    pub fn read(root: &Path, file: &str, rows: &[Row]) -> Self {
+        Self::new(rows, patch::saved(root, file))
+    }
+
+    fn new(rows: &[Row], file: Vec<u64>) -> Self {
         let keys: Vec<_> = rows.iter().map(Row::key).collect();
         // With the same commit on the other side, these are only equal if the files are.
         let add = |sum: u64, n: usize| {
@@ -315,13 +323,19 @@ impl<'a> Diff<'a> {
             }
             last = row.new.map_or(last, |new| new as usize);
         }
+        let mut own = rows.iter().zip(&keys);
+        let fits = own.all(|(row, key)| {
+            row.new
+                .is_none_or(|new| file.get(new as usize - 1) == Some(key))
+        });
         Self {
-            rows,
             sums: Sums::new(signed(rows, &keys)),
-            keys,
             at,
             above,
             below,
+            file_sums: Sums::new(file.iter().copied()),
+            file,
+            fits,
         }
     }
 }
@@ -340,8 +354,8 @@ struct Spot {
 }
 
 impl Block {
-    /// `file` is what is saved, if these lines can change.
-    fn new(rows: &[Row], from: usize, to: usize, file: Option<&[u64]>) -> Self {
+    /// Without an index the lines are never looked for.
+    fn new(rows: &[Row], from: usize, to: usize, index: Option<&Index>) -> Self {
         let chosen = &rows[from..=to];
         let keys: Vec<_> = chosen.iter().map(Row::key).collect();
         let mut block = Self {
@@ -355,20 +369,21 @@ impl Block {
             sides: [0; 2],
             least: None,
         };
-        let Some(file) = file else { return block };
-        let diff = Diff::new(rows);
-        block.sides = [diff.above[from], diff.below[to + 1]];
-        let own = rows.iter().zip(&diff.keys);
-        let mut own = own.filter_map(|(row, key)| Some((row.new? as usize - 1, key)));
-        if own.any(|(n, key)| file.get(n) != Some(key)) {
+        let Some(index) = index else { return block };
+        block.sides = [index.above[from], index.below[to + 1]];
+        if !index.fits {
             return block;
         }
-        let at = diff.at[from];
+        let file = &index.file;
+        let at = index.at[from];
         let end = at + chosen.iter().filter(|r| r.new.is_some()).count();
         block.before = file[..at].iter().rev().take(AROUND).copied().collect();
         block.after = file[end..].iter().take(AROUND).copied().collect();
-        let shown = block.in_diff(&diff).into_iter().filter(|s| s.n != from);
-        let saved = block.in_file(file).into_iter();
+        let shown = block
+            .in_diff(rows, index)
+            .into_iter()
+            .filter(|s| s.n != from);
+        let saved = block.in_file(index).into_iter();
         // The chosen lines are in the file too, unless some of them were removed.
         let saved = saved.filter(|s| block.removed || s.from != at);
         let mut least = [0; 2];
@@ -463,25 +478,25 @@ impl Block {
     }
 
     /// Where a diff has these lines.
-    fn in_diff(&self, diff: &Diff) -> Vec<Spot> {
+    fn in_diff(&self, rows: &[Row], index: &Index) -> Vec<Spot> {
         // Equal rows have equally many lines in the file.
         let mut lines = None;
         let spot = |n: usize| {
             let end = n + self.rows;
-            let rows = &diff.rows[n..end];
+            let here = &rows[n..end];
             let lines =
-                lines.get_or_insert_with(|| rows.iter().filter(|r| r.new.is_some()).count());
+                lines.get_or_insert_with(|| here.iter().filter(|r| r.new.is_some()).count());
             let same = [
-                diff.above[n] == self.sides[0],
-                diff.below[end] == self.sides[1],
+                index.above[n] == self.sides[0],
+                index.below[end] == self.sides[1],
             ];
-            let above = diff.rows[..n].iter().rev().filter(|r| r.numbered());
-            let below = diff.rows[end..].iter().filter(|r| r.numbered());
+            let above = rows[..n].iter().rev().filter(|r| r.numbered());
+            let below = rows[end..].iter().filter(|r| r.numbered());
             let long = [
                 above.take(SURE).count() == SURE,
                 below.take(SURE).count() == SURE,
             ];
-            let from = diff.at[n];
+            let from = index.at[n];
             Spot {
                 n,
                 from,
@@ -490,12 +505,11 @@ impl Block {
                 sure: (same[0] && long[0]) || (same[1] && long[1]),
             }
         };
-        diff.sums.find(self.rows, self.signed).map(spot).collect()
+        index.sums.find(self.rows, self.signed).map(spot).collect()
     }
 
     /// Where the file has these lines.
-    fn in_file(&self, keys: &[u64]) -> Vec<Spot> {
-        let sums = Sums::new(keys.iter().copied());
+    fn in_file(&self, index: &Index) -> Vec<Spot> {
         let spot = |n| Spot {
             n,
             from: n,
@@ -503,7 +517,11 @@ impl Block {
             same: [false; 2],
             sure: false,
         };
-        sums.find(self.rows, self.plain).map(spot).collect()
+        index
+            .file_sums
+            .find(self.rows, self.plain)
+            .map(spot)
+            .collect()
     }
 }
 
@@ -547,19 +565,20 @@ fn quote(rows: &[Row]) -> String {
 }
 
 impl Comment {
-    /// An empty comment on these rows, both included. They all have numbers.
-    pub fn new(subject: Subject, rows: &[Row], from: usize, to: usize) -> Self {
+    /// An empty comment on these rows, both included. They all have numbers. The lines of a
+    /// reply or a commit are never looked for, so those have no index.
+    pub fn new(
+        subject: Subject,
+        rows: &[Row],
+        index: Option<&Index>,
+        from: usize,
+        to: usize,
+    ) -> Self {
         let chosen = &rows[from..=to];
-        // The lines of a reply or a commit are never looked for.
-        let file = if subject.past().is_none() {
-            Some(patch::saved(&subject.root, &subject.file))
-        } else {
-            None
-        };
         Self {
             id: uuid::Uuid::new_v4().as_u64_pair().0,
             subject,
-            block: Block::new(rows, from, to, file.as_deref()),
+            block: Block::new(rows, from, to, index),
             lines: Lines::of(chosen),
             place: Place::Shown,
             quote: quote(chosen),
@@ -583,6 +602,19 @@ impl Comment {
         (self.place, self.lines) = (found.place, lines);
         self.warned &= self.place == Place::Changed;
         news
+    }
+
+    /// Takes over the diff that shows it, once there is another commit to compare with.
+    pub fn rebase(&mut self, subject: &Subject, rows: &[Row], index: Option<&Index>) {
+        if self.place != Place::Shown || self.subject == *subject {
+            return;
+        }
+        let Some(to) = self.lines.end(rows) else {
+            return;
+        };
+        let from = (to + 1).saturating_sub(self.block.rows);
+        self.block = Block::new(rows, from, to, index);
+        self.subject.clone_from(subject);
     }
 
     /// Leaves out what is too much for this comment. `room` is what the others leave.
@@ -615,13 +647,17 @@ pub fn full(comments: &[Comment]) -> bool {
 }
 
 /// Finds the lines of comments on one file with uncommitted changes. `rows` is its diff
-/// with the commit `base`.
-pub fn find(root: &Path, file: &str, base: &str, rows: &[Row], comments: &[Comment]) -> Vec<Found> {
-    if comments.is_empty() {
+/// with the commit in `subject`, and `index` belongs to it.
+pub fn find(subject: &Subject, rows: &[Row], index: &Index, comments: &[Comment]) -> Vec<Found> {
+    let Subject {
+        root,
+        file,
+        source: Source::Working { base },
+    } = subject
+    else {
         return vec![];
-    }
-    let saved = patch::saved(root, file);
-    let diff = Diff::new(rows);
+    };
+    let saved = &index.file;
     let mut older: Vec<(String, Vec<Row>)> = vec![];
     let mut one = |c: &Comment| {
         let block = &c.block;
@@ -629,14 +665,14 @@ pub fn find(root: &Path, file: &str, base: &str, rows: &[Row], comments: &[Comme
         let Source::Working { base: then } = &c.subject.source else {
             return (Place::Shown, None);
         };
-        let mut spots = block.in_diff(&diff);
+        let mut spots = block.in_diff(rows, index);
         if then != base {
             // Compared with another commit, equal rows do not show that nothing has changed.
             for spot in &mut spots {
                 (spot.same, spot.sure) = ([false; 2], false);
             }
         }
-        if let Some(n) = block.pick(&spots, &saved) {
+        if let Some(n) = block.pick(&spots, saved) {
             return (Place::Shown, at(rows, n));
         }
         // The first line in the file, for lines that are not part of a change.
@@ -648,16 +684,16 @@ pub fn find(root: &Path, file: &str, base: &str, rows: &[Row], comments: &[Comme
                 older.push((then.clone(), rows));
             }
             let (_, rows) = older.iter().find(|(id, _)| id == then).unwrap();
-            let diff = Diff::new(rows);
-            if let Some(n) = block.pick(&block.in_diff(&diff), &saved) {
+            let index = Index::new(rows, vec![]);
+            if let Some(n) = block.pick(&block.in_diff(rows, &index), saved) {
                 if block.removed || block.added {
                     return (Place::Committed, at(rows, n));
                 }
-                first = Some(diff.at[n]);
+                first = Some(index.at[n]);
             }
         }
         if !block.removed {
-            let first = first.or_else(|| block.pick(&block.in_file(&saved), &saved));
+            let first = first.or_else(|| block.pick(&block.in_file(index), saved));
             if let Some(n) = first {
                 let first = n as u32 + 1;
                 let last = first + block.rows as u32 - 1;
@@ -704,7 +740,14 @@ pub fn look(comments: &[Comment]) -> (Vec<Found>, Vec<String>) {
             Ok((base, rows))
         });
         match rows {
-            Ok((base, rows)) => found.extend(find(root, file, &base, &rows, &own)),
+            Ok((base, rows)) => {
+                let subject = Subject {
+                    source: Source::Working { base },
+                    ..c.subject.clone()
+                };
+                let index = Index::read(root, file, &rows);
+                found.extend(find(&subject, &rows, &index, &own));
+            }
             Err(e) => {
                 let name = root.file_name().unwrap_or(root.as_os_str());
                 let why = format!("{}: {e:#}", visible(&name.to_string_lossy()));
@@ -785,7 +828,7 @@ fn list(comments: &[&Comment], name: impl Fn(&Subject) -> String) -> String {
             Place::Shown => "",
             Place::Committed => " (committed since I wrote this)",
             Place::Unchanged => " (no longer part of a change)",
-            Place::Changed => " (these lines have changed since I wrote this)",
+            Place::Changed => " (these lines may have changed since I wrote this)",
         };
         let fence = "`".repeat(fence_length(&c.quote));
         text += &format!(
@@ -896,11 +939,18 @@ mod tests {
                 file: "a".into(),
                 source: Source::Working { base },
             };
-            Ok(Comment::new(subject, &rows, row(from), row(to)))
+            let index = Index::read(self.dir.path(), "a", &rows);
+            let (from, to) = (row(from), row(to));
+            Ok(Comment::new(subject, &rows, Some(&index), from, to))
         }
         fn find(&self, c: &Comment) -> Result<(Place, Lines)> {
             let (base, rows) = self.rows()?;
-            let found = find(self.dir.path(), "a", &base, &rows, std::slice::from_ref(c));
+            let subject = Subject {
+                source: Source::Working { base },
+                ..c.subject.clone()
+            };
+            let index = Index::read(self.dir.path(), "a", &rows);
+            let found = find(&subject, &rows, &index, std::slice::from_ref(c));
             let mut c = c.clone();
             c.moved(&found[0]);
             Ok((c.place, c.lines))
@@ -1008,7 +1058,8 @@ mod tests {
             file: "a".into(),
             source: Source::Working { base },
         };
-        let c = Comment::new(subject, &rows, end, end);
+        let index = Index::read(repo.dir.path(), "a", &rows);
+        let c = Comment::new(subject, &rows, Some(&index), end, end);
         assert_eq!(c.lines.new, Some((7, 7)));
         repo.write(&format!("// Start\n{one}{two}"))?;
         assert_eq!(repo.find(&c)?, (Place::Shown, lines(None, Some((8, 8)))));
@@ -1032,7 +1083,8 @@ mod tests {
             file: "a".into(),
             source: Source::Working { base },
         };
-        Ok(Comment::new(subject, &rows, n, n))
+        let index = Index::read(repo.dir.path(), "a", &rows);
+        Ok(Comment::new(subject, &rows, Some(&index), n, n))
     }
 
     #[test]
@@ -1126,6 +1178,125 @@ mod tests {
         assert_eq!((place, lines.new), (Place::Committed, Some((51, 51))));
         repo.write(&list(&["new", "a", "b", "c", "new"]))?;
         assert_eq!(repo.find(&c)?.0, Place::Changed);
+        Ok(())
+    }
+
+    /// Lines such as “a 1” to “a 8”, without those numbers.
+    fn run(name: &str, without: &[usize]) -> String {
+        let numbers = (1..=8).filter(|n| !without.contains(n));
+        numbers.map(|n| format!("{name} {n}\n")).collect()
+    }
+
+    /// A comment on the line “here” of the first text. It is there once. Says where it is in the
+    /// second one.
+    fn after(first: &str, second: &str) -> Result<Place> {
+        let repo = Repo::new("x\n")?;
+        repo.write(first)?;
+        let c = repo.comment("+here", "+here")?;
+        repo.write(second)?;
+        Ok(repo.find(&c)?.0)
+    }
+
+    #[test]
+    fn half_of_the_lines_around_it_are_not_enough_when_the_others_are_elsewhere() -> Result<()> {
+        let (above, below) = (run("a", &[]), run("b", &[]));
+        let first = format!("top\n{above}here\n{below}end\n");
+        let new = text(30, &[]);
+        // Something new with the same line was put between them.
+        let second = format!("new\n{above}{new}a 8\nhere\n{below}new\n");
+        assert_eq!(after(&first, &second)?, Place::Changed);
+        // And the other way around.
+        let second = format!("new\n{above}here\nb 1\n{new}{below}new\n");
+        assert_eq!(after(&first, &second)?, Place::Changed);
+        // The lines above are gone, not somewhere else.
+        let second = format!("new\n{new}a 8\nhere\n{below}new\n");
+        assert_eq!(after(&first, &second)?, Place::Shown);
+        Ok(())
+    }
+
+    #[test]
+    fn a_line_that_was_removed_is_not_found_where_less_is_the_same() -> Result<()> {
+        let (above, below) = (run("a", &[]), run("b", &[]));
+        let first = format!("top\n{above}here\n{below}end\n");
+        let new = text(30, &[]);
+        let (near, far) = (run("a", &[1, 2, 3]), run("b", &[6, 7, 8]));
+        let copy = format!("{near}here\n{far}");
+        // One line on both sides was edited where it was.
+        let (above, below) = (run("a", &[4]), run("b", &[4]));
+        let second = format!("new\n{above}{below}{new}{copy}new\n");
+        assert_eq!(after(&first, &second)?, Place::Changed);
+        // Without the old place, it moved there.
+        let second = format!("new\n{new}{copy}new\n");
+        assert_eq!(after(&first, &second)?, Place::Shown);
+        Ok(())
+    }
+
+    #[test]
+    fn an_unchanged_end_of_the_file_does_not_hide_a_better_place() -> Result<()> {
+        let (above, below) = (run("a", &[]), run("b", &[]));
+        let first = format!("top\n{above}here\n{below}");
+        // The same end was added once more, with other lines above it.
+        let new = text(30, &[]);
+        let second = format!("new\n{above}{below}{new}here\n{below}");
+        assert_eq!(after(&first, &second)?, Place::Changed);
+        // All that was above it is gone.
+        let second = format!("new\n{new}here\n{below}");
+        assert_eq!(after(&first, &second)?, Place::Shown);
+        Ok(())
+    }
+
+    #[test]
+    fn a_copy_is_not_taken_for_the_place_that_was_edited() -> Result<()> {
+        let (above, below) = (run("a", &[]), run("b", &[]));
+        let first = format!("top\n{above}here\n{below}end\n");
+        let new = text(30, &[]);
+        let edited = format!("{}here\n{}", run("a", &[3, 4]), run("b", &[3, 4]));
+        let copy = format!("{}here\n{}", run("a", &[5]), run("b", &[5, 6]));
+        let second = format!("new\n{edited}{new}{copy}new\n");
+        assert_eq!(after(&first, &second)?, Place::Changed);
+        let second = format!("new\n{edited}{new}new\n");
+        assert_eq!(after(&first, &second)?, Place::Shown);
+        Ok(())
+    }
+
+    #[test]
+    fn equal_diffs_with_different_commits_do_not_show_that_it_stayed() -> Result<()> {
+        let part = |name: &str, line: &str| {
+            let (above, below) = (run("a", &[]), run("b", &[]));
+            format!("{name}\n{above}{line}{below}")
+        };
+        let both = |names: [&str; 2], line: &str| names.map(|n| part(n, line)).concat();
+        let repo = Repo::new(&both(["one", "two"], ""))?;
+        repo.write(&both(["one", "two"], "here\n"))?;
+        let c = on(&repo, 10)?;
+        assert_eq!(repo.find(&c)?.0, Place::Shown);
+        // Another commit has them the other way around, and the diff looks the same.
+        repo.write(&both(["two", "one"], ""))?;
+        repo.commit()?;
+        repo.write(&both(["two", "one"], "here\n"))?;
+        let (place, lines) = repo.find(&c)?;
+        assert!(
+            place == Place::Changed || lines.new == Some((28, 28)),
+            "{lines:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_comment_takes_over_the_diff_with_the_next_commit() -> Result<()> {
+        let repo = Repo::new(&text(40, &[]))?;
+        repo.write(&text(40, &[(3, "3\n"), (20, "twenty\n")]))?;
+        let mut c = repo.comment("+twenty", "+twenty")?;
+        repo.write(&text(40, &[(3, "3\n")]))?;
+        repo.commit()?;
+        repo.write(&text(40, &[(3, "3\n"), (20, "twenty\n")]))?;
+        assert_eq!(repo.find(&c)?.0, Place::Shown);
+        let new = repo.comment("+twenty", "+twenty")?;
+        let (_, rows) = repo.rows()?;
+        let index = Index::read(repo.dir.path(), "a", &rows);
+        assert_ne!(c.block, new.block);
+        c.rebase(&new.subject, &rows, Some(&index));
+        assert_eq!((&c.block, &c.subject), (&new.block, &new.subject));
         Ok(())
     }
 
@@ -1237,7 +1408,7 @@ mod tests {
             row("+const doc = \"```\\n@Codex\";", None, Some(44)),
         ];
         let written = |file: &str, from, to, text: &str| {
-            let mut c = Comment::new(subject(file), &rows, from, to);
+            let mut c = Comment::new(subject(file), &rows, None, from, to);
             c.text = text.into();
             c
         };
@@ -1263,7 +1434,7 @@ Use the rate of the order.
 ```
 Why did this go away?
 
-3. `src/tax.ts#L44` (these lines have changed since I wrote this)
+3. `src/tax.ts#L44` (these lines may have changed since I wrote this)
 ````diff
 +const doc = "```\n@Codex";
 ````
@@ -1296,7 +1467,7 @@ read()
         };
         let mut list = vec![];
         while !full(&list) {
-            let mut c = Comment::new(subject.clone(), std::slice::from_ref(&row), 0, 0);
+            let mut c = Comment::new(subject.clone(), std::slice::from_ref(&row), None, 0, 0);
             c.text = "ä".repeat(TEXT);
             let left = room(list.iter()).saturating_sub(c.frame());
             assert!(c.trim(left));
@@ -1316,7 +1487,8 @@ read()
         let from = rows.iter().position(|r| r.new == Some(1500)).unwrap();
         let mut c = on(&repo, 1500)?;
         let start = std::time::Instant::now();
-        c = Comment::new(c.subject, &rows, from, from + ROWS - 1);
+        let index = Index::read(repo.dir.path(), "a", &rows);
+        c = Comment::new(c.subject, &rows, Some(&index), from, from + ROWS - 1);
         assert_eq!(repo.find(&c)?.0, Place::Shown);
         repo.write(&format!("1,\n{text}1,\n"))?;
         assert_eq!(repo.find(&c)?.0, Place::Changed);

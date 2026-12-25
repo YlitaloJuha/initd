@@ -264,7 +264,9 @@ impl App {
                 if self.dialog != Dialog::Review || !open {
                     self.review_file(&root.join(&c.subject.file));
                 }
-                match &mut self.review {
+                let shown = self.dialog == Dialog::Review;
+                let review = self.review.as_mut().filter(|r| shown && r.root == *root);
+                match review {
                     Some(review) => review.files.jump(&c.subject.file, id),
                     None => self.notice = format!("{} is no longer open.", file_name(root)),
                 }

@@ -263,6 +263,10 @@ pub struct Draft {
     /// The next prompt in the queue is such a check of this one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub checked: bool,
+    /// Where the turn that this one checks began in the chat, and once it is over, whether there
+    /// was an answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) turn: Option<(usize, Option<bool>)>,
     pub text: String,
     pub images: Vec<PathBuf>,
     #[serde(default)]
@@ -1023,11 +1027,12 @@ impl Session {
         }
     }
 
-    /// Whether this provider said something since the last prompt.
-    fn answered(&self, p: Provider) -> bool {
-        let since = self.history.iter().rev().take_while(|e| !e.input);
-        let mut own = since.filter(|e| e.author == p.name());
-        own.any(|e| !e.failed && !e.body.trim().is_empty())
+    /// Whether this provider said something since the last prompt, or since this place.
+    fn answered(&self, p: Provider, since: Option<usize>) -> bool {
+        let last = || self.history.iter().rposition(|e| e.input);
+        let since = since.or_else(last).unwrap_or_default();
+        let mut own = self.history.iter().skip(since);
+        own.any(|e| e.author == p.name() && !e.failed && !e.body.trim().is_empty())
     }
 
     /// Let the waiting prompts run, in order.
@@ -1060,13 +1065,26 @@ impl Session {
         if !self.continues() {
             return None;
         }
+        // Others can come between a turn and its check, so note right after it what came of it.
+        let over = |p: &Pending| p.draft.turn.is_some_and(|(_, answered)| answered.is_none());
+        if let Some(n) = self.queue.iter().position(over) {
+            let of = other(self.queue[n].order.primary());
+            let since = self.queue[n].draft.turn.map(|(since, _)| since);
+            let answered = self.answered(of, since);
+            self.queue[n].draft.turn = since.map(|since| (since, Some(answered)));
+        }
+        let has_check = self.has_check(0);
         let mut next = self.queue.pop_front()?;
+        if let Some(check) = self.queue.front_mut().filter(|_| has_check) {
+            check.draft.turn = Some((self.history.len(), None));
+        }
         if next.draft.check {
             let to = next.order.primary();
             let recent = crate::coordination::excerpt(self, to, next.order.freehand());
             next.draft.group = Some((to, recent));
             let of = other(to);
-            if !self.answered(of) {
+            let known = next.draft.turn.and_then(|(_, answered)| answered);
+            if !known.unwrap_or_else(|| self.answered(of, None)) {
                 let text = &next.draft.text;
                 next.draft.text = crate::review::unanswered(text, of);
             }
