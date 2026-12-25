@@ -79,6 +79,8 @@ pub(crate) struct Shot {
     /// A repository of initd's own. Its index remembers what was read, so that only files
     /// that changed since are read again.
     cache: PathBuf,
+    /// Keeps the contents that were read from being deleted during the turn.
+    _used: fs::File,
     format: String,
     began: SystemTime,
     head: String,
@@ -211,6 +213,10 @@ fn take(root: &Path, store: &Path, before: Option<&Shot>) -> Result<Option<Shot>
     };
     let id = <sha2::Sha256 as sha2::Digest>::digest(root.as_os_str().as_encoded_bytes());
     let cache = store.join(format!("{id:x}"));
+    fs::create_dir_all(&cache)?;
+    let used = fs::File::create(cache.join("used"))?;
+    fs2::FileExt::lock_shared(&used)?;
+    used.set_modified(began)?;
     let own_objects = cache.join("objects");
     fs::create_dir_all(&own_objects)?;
     let quoted = objects.replace('\\', r"\\").replace('"', "\\\"");
@@ -318,10 +324,9 @@ fn take(root: &Path, store: &Path, before: Option<&Shot>) -> Result<Option<Shot>
         }
     }
 
-    // Other turns in this folder wait, and so does the pruning.
+    // Other turns in this folder wait.
     let lock = fs::File::create(cache.join("lock"))?;
     fs2::FileExt::lock_exclusive(&lock)?;
-    lock.set_modified(SystemTime::now())?;
     let shot = (|| {
         for stale in ["index.lock", "copied.lock", "copied"] {
             let _ = fs::remove_file(cache.join(stale));
@@ -398,6 +403,7 @@ fn take(root: &Path, store: &Path, before: Option<&Shot>) -> Result<Option<Shot>
     Ok(Some(Shot {
         root: root.to_owned(),
         cache,
+        _used: used,
         format: format.into(),
         began,
         head: head.ok().context("Git reader stopped")??,
@@ -721,10 +727,10 @@ pub(crate) fn prune(store: &Path) {
     for (used, size, path) in kept {
         total += size;
         let old = used.elapsed().is_ok_and(|age| age > KEEP);
-        // Another turn can be reading into it.
-        let lock = fs::File::open(path.join("lock"));
-        let large = size > COPY_LIMIT && lock.is_ok();
-        let free = lock.map_or(true, |lock| fs2::FileExt::try_lock_exclusive(&lock).is_ok());
+        let lock = fs::File::open(path.join("used")).ok();
+        let large = size > COPY_LIMIT && lock.is_some();
+        let free = |lock| fs2::FileExt::try_lock_exclusive(lock).is_ok();
+        let free = lock.as_ref().is_none_or(free);
         if free && (total > STORE_LIMIT || old || large) {
             let _ = fs::remove_dir_all(path);
         }

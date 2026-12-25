@@ -276,19 +276,32 @@ fn old_copies_are_not_deleted_while_something_needs_them() -> Result<()> {
         }
         Ok(())
     };
+    let running = begin(std::slice::from_ref(&p.root), &p.store).context("No reading")?;
     age()?;
-    let lock = walkdir::WalkDir::new(&p.store).into_iter().flatten();
-    let lock = lock
-        .map(|e| e.into_path())
-        .find(|p| p.ends_with("lock"))
-        .unwrap();
-    let held = fs::File::open(&lock)?;
-    fs2::FileExt::lock_exclusive(&held)?;
     prune(&p.store);
-    assert!(lock.exists() && open(&p.store, &id).is_err());
-    drop(held);
+    let read = running[0].cache.clone();
+    assert!(read.exists() && open(&p.store, &id).is_err());
+    drop(running);
     prune(&p.store);
-    assert!(!lock.exists());
+    assert!(!read.exists());
+    Ok(())
+}
+
+/// Another turn in the same folder can end first, when much was read into it over time.
+#[test]
+fn a_turn_keeps_its_copies_until_it_ends() -> Result<()> {
+    let p = Project::new("echo Base > a.txt")?;
+    p.sh("echo Mine > a.txt")?;
+    let before = begin(std::slice::from_ref(&p.root), &p.store).context("No reading")?;
+    let copies = before[0].cache.clone();
+    fs::File::create(copies.join("large"))?.set_len(COPY_LIMIT + 1)?;
+    prune(&p.store);
+    p.sh("echo Agent > a.txt")?;
+    let id = finish(before, &p.store).context("No changes")?.0.id;
+    prune(&p.store);
+    assert!(!copies.exists());
+    assert!(p.undo(&id, false)?.is_empty());
+    assert_eq!(p.files()["a.txt"], "Mine\n");
     Ok(())
 }
 
