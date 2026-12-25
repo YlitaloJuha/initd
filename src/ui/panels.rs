@@ -367,6 +367,7 @@ impl App {
         let mut open = None;
         let mut impact = None;
         let mut review = None;
+        let mut push = None;
         let mut new_in = None;
         let mut switch = None;
         let mut list = vec![];
@@ -546,7 +547,17 @@ impl App {
                     } else if let Some(repo) = ws.repos.iter().find(|r| r.root == *dir) {
                         if let Some(msg) = &repo.error {
                             ui.colored_label(colors().warn, msg);
-                        } else if repo.changes.count == 0 {
+                            return;
+                        }
+                        let mut push_row = |ui: &mut Ui| {
+                            let row = workspace::push::offered()
+                                && chrome::menu_row(ui, Icon::Send, "Push…", None, false).clicked();
+                            if row {
+                                push = Some(dir.clone());
+                            }
+                        };
+                        if repo.changes.count == 0 {
+                            push_row(ui);
                             ui.label(label("Working tree clean"));
                         } else {
                             let text = "Review and commit…";
@@ -555,6 +566,7 @@ impl App {
                             {
                                 *tree.review = Some(dir.join(first));
                             }
+                            push_row(ui);
                             ui.push_id(("git", dir), |ui| {
                                 tree.changed(ui, &repo.changes, dir, dir, 0)
                             });
@@ -582,6 +594,9 @@ impl App {
         }
         if let Some(path) = review {
             self.review_file(&path);
+        }
+        if let Some(root) = push {
+            self.open_push(ctx, root);
         }
         if let Some(p) = open {
             self.open_file(ctx, p);

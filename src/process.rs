@@ -530,16 +530,28 @@ pub(crate) fn run(
     Ok((status, String::from_utf8_lossy(&text).into_owned()))
 }
 
-/// The PATH of the person's own shell. An app opened from the desktop gets a
-/// short one, where Git finds no hook tools or gpg from Homebrew and the like.
+/// Settings from the person's own shell, those that it has. An app opened from the desktop gets a
+/// short PATH, where Git finds no hook tools or gpg from Homebrew and the like.
 #[cfg(unix)]
-pub(crate) fn shell_path(shell: &Path) -> Option<std::ffi::OsString> {
+pub(crate) fn shell_env(
+    shell: &Path,
+    names: &[&'static str],
+) -> Vec<(&'static str, std::ffi::OsString)> {
     use std::os::unix::ffi::OsStringExt;
-    let print = "printf '\\ninitd-path:%s\\n' \"$PATH\"";
-    let text = output(detached(shell).args(["-ilc", print]), 10, 1024 * 1024).ok()?;
-    let mut lines = text.split(|b| *b == b'\n').rev();
-    let path = lines.find_map(|line| line.strip_prefix(b"initd-path:"))?;
-    Some(std::ffi::OsString::from_vec(path.into()))
+    // No $NAME here. With `set -u` in a startup file one that is not set ends the shell, and PATH
+    // would be lost with it. After `exec` nothing else in those files can fail either.
+    let print = "printf '\\0initd-env\\0'; exec /usr/bin/env -0";
+    let text = output(detached(shell).args(["-ilc", print]), 10, 4 * 1024 * 1024);
+    let text = text.unwrap_or_default();
+    let all = text.split(|b| *b == 0).skip_while(|e| *e != b"initd-env");
+    let all: Vec<_> = all.skip(1).collect();
+    let value = |name: &str| {
+        let mut values = all.iter().filter_map(|e| e.strip_prefix(name.as_bytes()));
+        let value = values.find_map(|e| e.strip_prefix(b"="))?;
+        (!value.is_empty()).then(|| std::ffi::OsString::from_vec(value.into()))
+    };
+    let found = names.iter().filter_map(|name| Some((*name, value(name)?)));
+    found.collect()
 }
 
 pub(crate) const HIDDEN: &str = "Provider details hidden. Check sign-in and settings in Providers.";
@@ -839,16 +851,22 @@ mod tests {
 
         let temp = tempfile::tempdir()?;
         let shell = temp.path().join("shell");
-        let script = "#!/bin/sh\necho Welcome back\nPATH=/tools:$PATH\neval \"$2\"\necho Bye\n";
+        // A strict startup file, and one that fails at the end.
+        let script = "#!/bin/sh\nset -eu\ntrap 'exit 3' EXIT\necho Welcome back\n\
+            PATH=/tools:$PATH\nexport INITD_AGENT='/tmp/two words'\neval \"$2\"\n";
         fs::write(&shell, script)?;
         fs::set_permissions(&shell, fs::Permissions::from_mode(0o755))?;
-        let path = shell_path(&shell).unwrap();
-        assert_eq!(env::split_paths(&path).next(), Some("/tools".into()));
+        let found = shell_env(&shell, &["PATH", "INITD_NOT_SET", "INITD_AGENT"]);
+        let [("PATH", path), ("INITD_AGENT", agent)] = &found[..] else {
+            panic!("{found:?}");
+        };
+        assert_eq!(agent, "/tmp/two words");
+        assert_eq!(env::split_paths(path).next(), Some("/tools".into()));
         assert_eq!(
-            env::split_paths(&path).count(),
+            env::split_paths(path).count(),
             1 + env::split_paths(&env::var_os("PATH").unwrap()).count()
         );
-        assert!(shell_path(Path::new("/usr/bin/false")).is_none());
+        assert!(shell_env(Path::new("/usr/bin/false"), &["PATH"]).is_empty());
         Ok(())
     }
 

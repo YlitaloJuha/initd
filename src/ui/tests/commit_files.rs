@@ -5,7 +5,7 @@ use crate::workspace::fixture_git;
 use std::fs;
 
 /// The project of `changes`, set up for the person's own commits.
-fn shop() -> Result<(tempfile::TempDir, PathBuf, App, Context)> {
+pub(super) fn shop() -> Result<(tempfile::TempDir, PathBuf, App, Context)> {
     let (dir, shop, app, ctx) = changes()?;
     for (key, value) in [
         ("user.name", "Mira Chen"),
@@ -41,7 +41,7 @@ pub(super) fn press(app: &mut App, ctx: &Context, size: [u32; 2], name: &str) ->
     now(app, ctx, size)
 }
 
-fn write(app: &mut App, ctx: &Context, size: [u32; 2], text: &str) {
+pub(super) fn write(app: &mut App, ctx: &Context, size: [u32; 2], text: &str) {
     press(app, ctx, size, "Commit message");
     frame(app, ctx, size, ctx.input(|i| i.time) + 0.1, typed(text));
 }
@@ -68,7 +68,7 @@ fn only_the_chosen_files_are_committed_and_only_by_the_button() -> Result<()> {
     let command = key_with(Key::Enter, true, command());
     let t = ctx.input(|i| i.time);
     frame(&mut app, &ctx, SIZE, t + 0.1, vec![command]);
-    assert!(!app.committing(std::slice::from_ref(&shop)));
+    assert!(app.git_work(std::slice::from_ref(&shop)).is_none());
     // It is still there when the dialog opens again.
     press(&mut app, &ctx, SIZE, "Close");
     press(&mut app, &ctx, SIZE, "Review and commit…");
@@ -141,13 +141,13 @@ fn what_a_commit_would_do_is_clear_before_it_is_made() -> Result<()> {
     running(&mut app, &ctx, Provider::Claude, working(), 5);
     let out = press(&mut app, &ctx, SIZE, "Commit 3 files");
     label_pos(&out, "Off while “Cart totals” works in this folder.");
-    assert!(!app.committing(std::slice::from_ref(&shop)));
+    assert!(app.git_work(std::slice::from_ref(&shop)).is_none());
     app.jobs.clear();
     // So can an undo.
     app.undoing = Some(vec![shop.clone()]);
     let out = press(&mut app, &ctx, SIZE, "Commit 3 files");
     label_pos(&out, "Off while files are put back in this folder.");
-    assert!(!app.committing(std::slice::from_ref(&shop)));
+    assert!(app.git_work(std::slice::from_ref(&shop)).is_none());
     app.undoing = None;
 
     // What was read is no longer what would be committed.
@@ -212,7 +212,7 @@ fn only_changes_that_were_on_the_screen_count_as_seen() -> Result<()> {
 }
 
 #[cfg(unix)]
-fn hook(shop: &Path, script: &str) -> Result<()> {
+pub(super) fn hook(shop: &Path, script: &str) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let file = shop.join(".git/hooks/pre-commit");
     fs::create_dir_all(file.parent().unwrap())?;

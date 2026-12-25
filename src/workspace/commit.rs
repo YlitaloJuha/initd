@@ -1,6 +1,10 @@
 //! Commit chosen files as they are on disk, with the person's own hooks and signing.
 //! `git commit --only` keeps what is staged for other files out of it.
-use super::{Change, changes, history, process, trees};
+use super::{
+    Change, changes, history,
+    own_git::{self, Env, OwnGit},
+    process, trees,
+};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::{
     collections::HashSet,
@@ -10,8 +14,6 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant, SystemTime},
 };
-
-const MINUTES: u64 = 30;
 
 /// Tells whether a file was written again. A deleted file has none.
 pub(crate) type Stamp = Option<(u64, SystemTime)>;
@@ -30,14 +32,12 @@ pub(crate) struct Order {
 
 /// Returns the first file that changed after it was shown. Then nothing is committed.
 pub(crate) fn commit(order: &Order, stop: &AtomicBool) -> Result<Option<String>> {
+    ensure!(order.root.is_dir(), "This folder is no longer there.");
+    commit_with(order, own_git::shell(), stop)
+}
+
+fn commit_with(order: &Order, env: Env, stop: &AtomicBool) -> Result<Option<String>> {
     let root = &order.root;
-    ensure!(root.is_dir(), "This folder is no longer there.");
-    // In a terminal the PATH is the person's own already. The shell can take seconds to
-    // start, so what the person has seen is compared with the disk only after it.
-    #[cfg(unix)]
-    let path = std::env::var_os("SHELL")
-        .filter(|_| std::env::var_os("TERM").is_none())
-        .and_then(|shell| process::shell_path(Path::new(&shell)));
     trees::root(root)
         .ok()
         .context("This folder is no longer a Git repository.")?;
@@ -64,34 +64,8 @@ pub(crate) fn commit(order: &Order, stop: &AtomicBool) -> Result<Option<String>>
         }
     }
 
-    let exe = process::locate("git").context("Git is missing")?;
-    let run = |args: &[&str]| -> Result<String> {
-        let mut cmd = process::detached(&exe);
-        cmd.current_dir(root).args(args);
-        for name in [
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_INDEX_FILE",
-            "GIT_LITERAL_PATHSPECS",
-            "GIT_ICASE_PATHSPECS",
-            "GPG_TTY",
-        ] {
-            cmd.env_remove(name);
-        }
-        #[cfg(unix)]
-        if let Some(path) = &path {
-            cmd.env("PATH", path);
-        }
-        let (status, text) = process::run(cmd, MINUTES * 60, stop)?;
-        let text = plain(&text);
-        match status {
-            Some(status) if status.success() => Ok(text),
-            Some(status) if text.is_empty() => bail!("Git gave no reason ({status})."),
-            Some(_) => bail!(text),
-            None if stop.load(Ordering::Acquire) => bail!("Stopped."),
-            None => bail!("Stopped after {MINUTES} minutes.\n{text}"),
-        }
-    };
+    let git = OwnGit::new(root, env, stop)?;
+    let run = |args: &[&str]| git.run(args);
     for who in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {
         if run(&["var", who]).is_err() {
             ensure!(!stop.load(Ordering::Acquire), "Stopped.");
@@ -268,28 +242,6 @@ fn restore(
     result
 }
 
-/// The words that a terminal would show, without colours and other control codes.
-fn plain(text: &str) -> String {
-    let mut out = String::new();
-    let text = text.replace("\r\n", "\n");
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\x1b' => match chars.next() {
-                Some('[') => drop(chars.find(|c| ('@'..='~').contains(c))),
-                // A link or a title, up to its end mark.
-                Some(']') => drop(chars.find(|c| matches!(c, '\x07' | '\\'))),
-                _ => {}
-            },
-            // Progress goes back to the start of its line.
-            '\r' => out.push('\n'),
-            c if !c.is_control() || matches!(c, '\n' | '\t') => out.push(c),
-            _ => {}
-        }
-    }
-    out.trim().into()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -408,6 +360,39 @@ mod tests {
             stop.store(true, Ordering::Release);
             job.join().unwrap().unwrap_err().to_string()
         })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn personal_settings_count_and_odd_ones_do_no_harm() -> Result<()> {
+        let (temp, root) = repo()?;
+        for key in ["core.hooksPath", "user.name", "user.email"] {
+            fixture_git(&root, &["config", "--unset", key])?;
+        }
+        hook(&root, "echo > \"$HOOK\"")?;
+        let settings = temp.path().join("settings");
+        let hooks = root.join(".git/hooks");
+        let text = format!(
+            "[user]\nname = Juno\nemail = juno@example.invalid\n[core]\nhooksPath = {}\n\
+             quotePath = true\npager = false\neditor = false\n[color]\nui = always\n\
+             [commit]\nverbose = true\nstatus = true\n[alias]\ncommit = log\nadd = log\n\
+             [diff]\nnoprefix = true\nmnemonicPrefix = true\n[status]\nshort = true\n",
+            hooks.display()
+        );
+        fs::write(&settings, text)?;
+        fs::write(root.join("ä"), "1\n")?;
+        let ran = temp.path().join("ran");
+        let env = vec![
+            ("GIT_CONFIG_NOSYSTEM", "1".into()),
+            ("GIT_CONFIG_GLOBAL", settings.into()),
+            ("HOOK", ran.clone().into()),
+        ];
+        commit_with(&order(&root, &["ä"]), env, &AtomicBool::new(false))?;
+        assert!(ran.exists(), "their hook runs");
+        let show = ["log", "-z", "--format=%an %s", "--name-only"];
+        assert_eq!(fixture_git(&root, &show)?, "Juno #1 is fixed\0\nä\0");
+        assert_eq!(fixture_git(&root, &["status", "--porcelain"])?, "");
+        Ok(())
     }
 
     #[cfg(unix)]

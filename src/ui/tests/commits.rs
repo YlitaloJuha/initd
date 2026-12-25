@@ -503,6 +503,14 @@ fn reviewed_commits_reach_the_source_only_while_both_folders_are_idle() -> Resul
     app.explorer.get_mut(&0).unwrap().docs.push(doc);
     held(&mut app, &ctx, "Save editor changes first");
     app.explorer.get_mut(&0).unwrap().docs.clear();
+    let begun = history::Draft::begun();
+    app.drafts.insert(source.clone(), begun);
+    held(&mut app, &ctx, "Wait until the commit in this folder ends.");
+    app.drafts.clear();
+    let begun = history::Push::begun();
+    app.pushes.insert(tree.path.clone(), begun);
+    held(&mut app, &ctx, "Wait until the push in this folder ends.");
+    app.pushes.clear();
 
     let tip = &workspace::history::log(&tree.path, false, 1)?.commits[0].id;
     let update = format!("Fast-forward source to {}", &tip[..12]);

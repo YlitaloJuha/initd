@@ -119,6 +119,6 @@ impl Review {
             });
             order
         });
-        order.inner.map(Ask::Commit).or(refresh)
+        order.inner.or(refresh)
     }
 }

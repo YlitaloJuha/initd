@@ -136,6 +136,9 @@ impl App {
                 && s.queue.is_empty(),
             "Finish active work and resolve queued messages before switching."
         );
+        if let Some(work) = self.git_work(&s.folders) {
+            bail!("Wait until the {work} in this folder ends.");
+        }
         ensure!(
             !self.desk.schedules.iter().any(|a| a.session == s.id),
             "This session is used by an automation. Use a new session instead."
@@ -427,6 +430,9 @@ impl App {
                     .any(|other| overlap(&other.source, &t.path)),
             "Another worktree depends on this checkout"
         );
+        if let Some(work) = self.git_work(&[t.path.clone(), t.source.clone()]) {
+            bail!("Wait until the {work} in this folder ends.");
+        }
         Ok(())
     }
     pub(super) fn tree_dialog(&mut self, ui: &mut Ui, ctx: &Context) {

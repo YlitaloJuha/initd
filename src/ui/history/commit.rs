@@ -12,6 +12,7 @@ use std::{
 pub(super) enum Ask {
     Refresh,
     Commit(Order),
+    Push,
 }
 
 /// A commit being prepared for one repository. It outlives the dialog.
@@ -29,6 +30,13 @@ pub(in crate::ui) struct Draft {
 }
 
 impl Draft {
+    #[cfg(test)]
+    pub(in crate::ui) fn begun() -> Self {
+        Self {
+            stop: Some(Default::default()),
+            ..Default::default()
+        }
+    }
     pub(in crate::ui) fn running(&self) -> bool {
         self.stop.is_some()
     }
@@ -51,8 +59,8 @@ impl Draft {
         partly: &[&str],
         unsaved: &[&str],
         off: Option<&str>,
-    ) -> Option<Order> {
-        let mut order = None;
+    ) -> Option<Ask> {
+        let mut ask = None;
         let row = vec2(ui.available_width(), 28.);
         let side = egui::Layout::right_to_left(egui::Align::Center);
         ui.allocate_ui_with_layout(row, side, |ui| {
@@ -77,14 +85,14 @@ impl Draft {
                 .on_disabled_hover_text(missing.unwrap_or_default());
             if button.clicked() {
                 let files = self.ticks.iter();
-                order = Some(Order {
+                ask = Some(Ask::Commit(Order {
                     root: repo.root.clone(),
                     branch: repo.branch.clone(),
                     files: files
                         .map(|f| (f.clone(), self.seen.get(f).copied()))
                         .collect(),
                     message: self.message.trim().into(),
-                });
+                }));
             }
             let text = if let Some(stopping) = stopping {
                 // Beside the other button, so that a second click never lands on that.
@@ -133,7 +141,18 @@ impl Draft {
         if let Some(Ok(text)) = &self.said
             && self.ticks.is_empty()
         {
-            note(text.clone(), colors().good);
+            ui.horizontal(|ui| {
+                ui.with_layout(side, |ui| {
+                    let next = workspace::push::offered() && !self.running();
+                    if next && ui.button("Push…").clicked() {
+                        ask = Some(Ask::Push);
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(label(text).color(colors().good)).truncate())
+                            .on_hover_text(text);
+                    });
+                });
+            });
         }
         let lines = self.message.split('\n').count().clamp(2, 5);
         let height = lines as f32 * 17. + 10.;
@@ -182,7 +201,7 @@ impl Draft {
         if dismiss {
             self.said = None;
         }
-        order
+        ask
     }
 }
 
@@ -202,10 +221,7 @@ impl App {
             return;
         };
         let unsaved = self.unsaved();
-        let root = std::slice::from_ref(&review.root);
-        let undoing = "Off while files are put back in this folder.";
-        let off = self.worker(root);
-        let off = off.or_else(|| self.undoing(root).then(|| undoing.into()));
+        let off = self.held_up(&review.root);
         let draft = self.drafts.entry(review.root.clone()).or_default();
         let ex = &self.explorer[&i];
         match review.show(ui, ex, draft, &unsaved, off.as_deref()) {
@@ -219,6 +235,7 @@ impl App {
                     Message::Committed(order, result)
                 });
             }
+            Some(Ask::Push) => return self.open_push(ctx, review.root),
             None => {}
         }
         self.review = Some(review);
@@ -281,11 +298,5 @@ impl App {
         draft.stop = None;
         draft.said = Some(said);
         self.refresh(ctx, self.desk.active);
-    }
-
-    /// Whether a commit runs in one of these folders. Agents wait for it.
-    pub(in crate::ui) fn committing(&self, folders: &[PathBuf]) -> bool {
-        let mut roots = self.drafts.iter().filter(|(_, d)| d.running());
-        roots.any(|(root, _)| folders.iter().any(|f| trees::overlap(f, root)))
     }
 }
