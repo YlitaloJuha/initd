@@ -63,12 +63,14 @@ pub(crate) fn restore(
     let mut outcome = Outcome::default();
     let mut first = 0;
     for (repo, copies) in repos.iter_mut().zip(copies) {
+        let made = repo.made.iter().map(|name| lower(name));
+        let gone = chosen.is_none().then(|| made.collect());
         let mut place = Place {
             root: &repo.root,
             made: &mut repo.made,
             copies,
             unsaved,
-            gone: chosen.is_none().then(HashSet::new),
+            gone,
         };
         let count = repo.files.len();
         let files = (first..).zip(&mut repo.files);
@@ -134,7 +136,7 @@ struct Place<'a> {
     made: &'a mut BTreeSet<PathBuf>,
     copies: Copies,
     unsaved: &'a [PathBuf],
-    /// Files that would be gone by now, in lower case. Nothing is written when this is set.
+    /// Files and folders that would be gone by now, in lower case. With this nothing is written.
     gone: Option<HashSet<String>>,
 }
 
@@ -180,7 +182,7 @@ impl Place<'_> {
         }
         if let Some(gone) = &mut self.gone {
             if to.is_none() {
-                gone.insert(file.path.to_lowercase());
+                gone.insert(lower(name));
             }
             return Ok(());
         }
@@ -246,12 +248,8 @@ impl Place<'_> {
 
     /// Whether the file is there exactly as `from`. It can also be as wanted already.
     fn expected(&self, name: &Path, from: &Content, to: &Content) -> Result<bool> {
-        let freed = |name: &Path| {
-            let gone = |g: &HashSet<_>| g.contains(&*name.to_string_lossy().to_lowercase());
-            self.gone
-                .as_ref()
-                .is_some_and(|g| gone(g) || self.made.contains(name))
-        };
+        let gone = self.gone.as_ref();
+        let freed = |name: &Path| gone.is_some_and(|gone| gone.contains(&lower(name)));
         let path = self.root.join(name);
         let mut found = there(&path);
         for name in above(name) {
@@ -282,6 +280,10 @@ impl Place<'_> {
             _ => bail!("It was changed since."),
         }
     }
+}
+
+fn lower(name: &Path) -> String {
+    name.to_string_lossy().to_lowercase()
 }
 
 fn there(path: &Path) -> Result<Option<Metadata>> {

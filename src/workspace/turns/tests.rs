@@ -283,6 +283,16 @@ fn old_copies_are_not_deleted_while_something_needs_them() -> Result<()> {
 }
 
 #[test]
+fn a_file_can_come_back_where_the_reply_made_a_folder() -> Result<()> {
+    let p = Project::new("echo Base > notes")?;
+    let before = p.files();
+    let id = p.reply("rm notes; mkdir -p Notes/old; echo Agent > Notes/old/x")?;
+    assert!(p.undo(&id, false)?.is_empty());
+    assert_eq!(p.files(), before);
+    Ok(())
+}
+
+#[test]
 fn a_folder_comes_back_where_the_reply_put_a_link() -> Result<()> {
     let p = Project::new("mkdir data; echo Base > data/x")?;
     let before = p.files();
