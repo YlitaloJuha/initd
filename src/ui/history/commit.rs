@@ -50,7 +50,7 @@ impl Draft {
         repo: &workspace::Repo,
         partly: &[&str],
         unsaved: &[&str],
-        working: Option<&str>,
+        off: Option<&str>,
     ) -> Option<Order> {
         let mut order = None;
         let row = vec2(ui.available_width(), 28.);
@@ -70,7 +70,7 @@ impl Draft {
             } else if self.message.trim().is_empty() {
                 Some("Write a message first.")
             } else {
-                working.map(|_| "An agent works in this folder.")
+                off
             };
             let button = ui
                 .add_enabled(missing.is_none(), primary(&text))
@@ -98,9 +98,9 @@ impl Draft {
                     "Committing…"
                 }
                 .into()
-            } else if let Some(who) = working {
+            } else if let Some(off) = off {
                 ink = colors().warn;
-                format!("Off while “{who}” works in this folder.")
+                off.into()
             } else if repo.branch == "HEAD (no branch)" {
                 ink = colors().warn;
                 format!("To {name}, where no branch is checked out")
@@ -202,10 +202,13 @@ impl App {
             return;
         };
         let unsaved = self.unsaved();
-        let working = self.worker(std::slice::from_ref(&review.root));
+        let root = std::slice::from_ref(&review.root);
+        let undoing = "Off while files are put back in this folder.";
+        let off = self.worker(root);
+        let off = off.or_else(|| self.undoing(root).then(|| undoing.into()));
         let draft = self.drafts.entry(review.root.clone()).or_default();
         let ex = &self.explorer[&i];
-        match review.show(ui, ex, draft, &unsaved, working.as_deref()) {
+        match review.show(ui, ex, draft, &unsaved, off.as_deref()) {
             Some(Ask::Refresh) => self.refresh(ctx, i),
             Some(Ask::Commit(order)) => {
                 let stop = Arc::new(AtomicBool::new(false));
@@ -227,12 +230,13 @@ impl App {
         unsaved.collect()
     }
 
-    /// The chat whose agent works in one of these folders.
+    /// Says so when the agent of a chat works in one of these folders.
     pub(super) fn worker(&self, roots: &[PathBuf]) -> Option<String> {
         let here = |f: &PathBuf| roots.iter().any(|root| trees::overlap(f, root));
         let mut sessions = self.running_sessions().map(|i| &self.desk.sessions[i]);
         let session = sessions.find(|s| s.folders.iter().any(here))?;
-        Some(session.name().to_owned())
+        let who = session.name();
+        Some(format!("Off while “{who}” works in this folder."))
     }
 
     pub(in crate::ui) fn committed(

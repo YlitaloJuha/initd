@@ -36,7 +36,7 @@ impl Review {
         ex: &Explorer,
         draft: &mut Draft,
         unsaved: &[PathBuf],
-        working: Option<&str>,
+        off: Option<&str>,
     ) -> Option<Ask> {
         let repo = ex.workspace.repos.iter().find(|r| r.root == self.root);
         let Some(repo) = repo else {
@@ -88,7 +88,7 @@ impl Review {
             let partly: Vec<_> = partly.map(|(_, f)| f.as_str()).collect();
             let edited = ticked().filter(|(_, f)| unsaved.contains(&root.join(f)));
             let edited: Vec<_> = edited.map(|(_, f)| f.as_str()).collect();
-            let order = draft.show(ui, repo, &partly, &edited, working);
+            let order = draft.show(ui, repo, &partly, &edited, off);
             ui.separator();
             let rest = egui::UiBuilder::new()
                 .max_rect(ui.available_rect_before_wrap())

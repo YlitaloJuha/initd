@@ -143,6 +143,12 @@ fn what_a_commit_would_do_is_clear_before_it_is_made() -> Result<()> {
     label_pos(&out, "Off while “Cart totals” works in this folder.");
     assert!(!app.committing(std::slice::from_ref(&shop)));
     app.jobs.clear();
+    // So can an undo.
+    app.undoing = Some(vec![shop.clone()]);
+    let out = press(&mut app, &ctx, SIZE, "Commit 3 files");
+    label_pos(&out, "Off while files are put back in this folder.");
+    assert!(!app.committing(std::slice::from_ref(&shop)));
+    app.undoing = None;
 
     // What was read is no longer what would be committed.
     fs::write(&list, "Rooibos\n")?;
