@@ -4,6 +4,7 @@ mod files;
 mod graph;
 mod inspection;
 mod reply;
+mod request;
 mod review;
 mod ship;
 use super::*;

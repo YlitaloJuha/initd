@@ -11,7 +11,10 @@ use std::{
     collections::HashMap,
     io::{Seek, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 /// Reads the commits that are about to leave this computer and names each key or password in
@@ -90,6 +93,9 @@ pub(crate) struct Plan {
     pub left: usize,
     /// The last commit of that branch on the server.
     tip: Option<String>,
+    /// The default branch there, if the server names one.
+    pub default: Option<String>,
+    server: Arc<Server>,
     want: Want,
     /// A remote can be a path from here, so another folder is another place.
     root: PathBuf,
@@ -107,6 +113,75 @@ impl Plan {
     }
     fn ids(&self) -> Vec<String> {
         self.commits.iter().map(|c| c.0.clone()).collect()
+    }
+    /// Where it goes, with a sign-in. It is never shown.
+    pub(super) fn address(&self) -> &str {
+        &self.way.address
+    }
+    /// Whether it is the branch that others go into.
+    pub fn trunk(&self) -> bool {
+        self.server.main(&self.name)
+    }
+    pub fn has(&self, branch: &str) -> bool {
+        self.server.tips.contains_key(branch)
+    }
+    /// What a pull request into `base` would bring, oldest first, as subject and text. When this
+    /// computer does not have `base`, only what no other branch there has.
+    pub(super) fn brings(&self, base: &str, stop: &AtomicBool) -> Result<Vec<(String, String)>> {
+        let tips = &self.server.tips;
+        let known = tips.get(base).filter(|tip| {
+            history::git(&self.root).is_ok_and(|mut git| {
+                git.args(["cat-file", "-e", &format!("{tip}^{{commit}}")]);
+                process::output(&mut git, 20, 1024).is_ok()
+            })
+        });
+        // The branch of a fork can be old. The one of the original is here if it was fetched.
+        let mut git = history::git(&self.root)?;
+        let format = "--format=%(objectname) %(refname:lstrip=3)";
+        git.args(["for-each-ref", format, "refs/remotes"]);
+        let fetched = process::output(&mut git, 20, 16 * 1024 * 1024)?;
+        let fetched = String::from_utf8_lossy(&fetched);
+        let fetched = fetched.lines().filter_map(|line| line.split_once(' '));
+        let mut without: Vec<_> = fetched
+            .filter(|(_, name)| *name == base)
+            .map(|(tip, _)| tip)
+            .collect();
+        match known {
+            Some(tip) => without.push(tip),
+            None => {
+                let others = tips.iter().filter(|(name, _)| **name != self.name);
+                without.extend(others.map(|(_, tip)| tip.as_str()));
+            }
+        }
+        let args = ["--reverse", "--no-merges", "--format=%s%x00%b"];
+        log(&self.root, &args, &self.head, without.into_iter(), stop)
+    }
+    /// The files that this commit has in these folders. Those end with a slash.
+    pub(super) fn files(&self, folders: &[&str]) -> Vec<String> {
+        let read = || {
+            let mut git = history::git(&self.root)?;
+            git.args(["ls-tree", "-z", "--name-only", &self.head, "--"]);
+            process::output(git.args(folders), 20, 4 * 1024 * 1024)
+        };
+        let text = String::from_utf8_lossy(&read().unwrap_or_default()).into_owned();
+        text.split_terminator('\0').map(str::to_owned).collect()
+    }
+    pub(super) fn file(&self, path: &str) -> Option<String> {
+        let mut git = history::git(&self.root).ok()?;
+        git.args(["show", "--no-textconv", &format!("{}:{path}", self.head)]);
+        String::from_utf8(process::output(&mut git, 20, 64 * 1024).ok()?).ok()
+    }
+    /// The other remotes with their addresses, which can have a sign-in.
+    pub(super) fn others(&self, env: Env, stop: &AtomicBool) -> Result<Vec<(String, String)>> {
+        let git = OwnGit::new(&self.root, env, stop)?;
+        let names = git.read(&["remote"], 10)?;
+        let names = names.lines().filter(|name| *name != self.way.remote);
+        Ok(names
+            .filter_map(|name| {
+                let address = git.read(&["remote", "get-url", "--", name], 10).ok()?;
+                Some((name.to_owned(), address.lines().next()?.to_owned()))
+            })
+            .collect())
     }
     /// The branch on the server, for the person.
     pub fn place(&self) -> String {
@@ -260,6 +335,7 @@ pub(crate) enum There {
 }
 
 /// What the server has now.
+#[derive(Debug)]
 struct Server {
     default: Option<String>,
     tips: HashMap<String, String>,
@@ -401,6 +477,8 @@ fn look_with(root: &Path, want: &Want, env: Env, stop: &AtomicBool) -> Result<Lo
         head,
         state,
         commits,
+        default: server.default.clone(),
+        server: Arc::new(server),
         want,
         root: root.to_owned(),
         way,
@@ -425,6 +503,23 @@ fn missing<'a>(
     tips: impl Iterator<Item = &'a str>,
     stop: &AtomicBool,
 ) -> Result<Vec<(String, String)>> {
+    let mut commits = log(root, &["--format=%H%x00%s"], head, tips, stop)?;
+    for (id, subject) in &mut commits {
+        ensure!(history::object_id(id), "Invalid Git log");
+        // A character that turns the text around could make it read as another one.
+        *subject = visible(subject, &[]);
+    }
+    Ok(commits)
+}
+
+/// Two fields of every commit that `head` has and these tips do not.
+fn log<'a>(
+    root: &Path,
+    options: &[&str],
+    head: &str,
+    tips: impl Iterator<Item = &'a str>,
+    stop: &AtomicBool,
+) -> Result<Vec<(String, String)>> {
     let mut list = tempfile::tempfile()?;
     for tip in tips {
         writeln!(list, "^{tip}")?;
@@ -439,19 +534,16 @@ fn missing<'a>(
         "--no-notes",
         "--no-show-signature",
         "--no-patch",
-        "--format=%H%x00%s",
         "--ignore-missing",
         "--stdin",
-        head,
     ]);
+    git.args(options).arg(head);
     let bytes = process::read_output(&mut git, 60, 64 * 1024 * 1024, list.into(), stop)?;
     let text = String::from_utf8_lossy(&bytes);
     let mut fields = text.split_terminator('\0');
     let mut commits = vec![];
-    while let (Some(id), Some(subject)) = (fields.next(), fields.next()) {
-        ensure!(history::object_id(id), "Invalid Git log");
-        // A character that turns the text around could make it read as another one.
-        commits.push((id.to_owned(), visible(subject, &[])));
+    while let (Some(one), Some(two)) = (fields.next(), fields.next()) {
+        commits.push((one.to_owned(), two.to_owned()));
     }
     Ok(commits)
 }
@@ -545,6 +637,16 @@ fn push_with(order: &Order, env: Env, check: Option<Check>, stop: &AtomicBool) -
 fn refused(report: &str) -> bool {
     let mut lines = report.lines().filter(|line| line.starts_with("!\t"));
     lines.any(|line| line.contains("\t[rejected]") || line.contains("\t[remote rejected]"))
+}
+
+/// Whether the branch on the server still ends with this commit.
+pub(super) fn stands(plan: &Plan, stop: &AtomicBool) -> Result<bool> {
+    let mut git = OwnGit::new(&plan.root, own_git::shell(), stop)?;
+    if Way::of(&mut git, &plan.way.remote)? != plan.way {
+        return Ok(false);
+    }
+    let server = Server::ask(&git, &plan.way.ask, 60)?;
+    Ok(server.tips.get(&plan.name) == Some(&plan.head))
 }
 
 /// Whether the server has the commit now.
@@ -1223,9 +1325,8 @@ mod tests {
         )?;
         let env = || -> Env {
             let mut env = own_git::shell();
-            env.retain(|(name, _)| *name != "GIT_ALLOW_PROTOCOL");
+            env.retain(|(name, _)| *name != "GIT_SSH_COMMAND");
             env.extend([
-                ("GIT_ALLOW_PROTOCOL", "ssh".into()),
                 ("GIT_SSH", ssh.clone().into()),
                 ("GIT_SSH_VARIANT", "ssh".into()),
             ]);
