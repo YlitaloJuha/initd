@@ -137,11 +137,11 @@ Your Git hooks and signing run as they do in a terminal, except that nothing can
 
 ### Keys and passwords
 
-Before a commit and before a push, initd looks for keys and passwords in what you are about to commit or push. If it finds something, nothing is committed or pushed yet. You see the file, the line and the kind, such as **GitHub token**. For a push you also see the commit.
+Before a commit, a push or a pull request, initd looks for keys and passwords in what is about to go out. If it finds something, nothing is committed, pushed or created yet. You see the file, the line and the kind, such as **GitHub token**. For a push you also see the commit, and for a pull request whether it is in the title or the description.
 
 - Take the value out of the file and commit again. For a push, change the commit that added it, because a later commit that removes it does not take it out of the history.
 - **Not a secret** is for a value that is only an example. initd does not ask about that value again, in any project.
-- **Commit anyway** or **Push anyway** goes on with what is on the list. If something new turns up, it asks again.
+- **Commit anyway**, **Push anyway** or **Create anyway** goes on with what is on the list. If something new turns up, it asks again.
 
 A Git hook can add something while the commit is made. Then the commit exists, and a warning stays in the view so that you can take it out before you push.
 
@@ -170,8 +170,6 @@ Choose **Push…** under **Git changes**, or after a commit in **Review changes*
 
 ### Pull and merge requests
 
-This comes with **Push…** and is only in builds you make yourself so far.
-
 When a branch is on the server, the view **Push** asks the Git host whether there is a pull request for it. An open one is shown with **Open #42**. Otherwise there is a form with the target, title and description. They start with your commits, or with the template of the project. Nothing is sent before you press the button.
 
 | Host | What the button does |
@@ -184,7 +182,7 @@ When a branch is on the server, the view **Push** asks the Git host whether ther
 - initd uses the sign-in of `gh` or `glab` and never sees it. It installs neither, and shows the commands to do it yourself. A token that is only set in your shell's startup files does not count as signed in.
 - For your own server initd asks **What runs on git.example.com?** once, unless a signed-in tool knows it. With an SSH address it may also ask where the web pages are. **Change** corrects both.
 - From a fork you choose the original or the fork as the target. On GitHub a tick lets the maintainers of the original push to your branch, as on its page. Without `gh`, add the original as a remote named `upstream`. On GitLab, Azure DevOps and Bitbucket you choose the original in the browser.
-- The title and description are not checked for keys and passwords yet.
+- The title and description are [checked for keys and passwords](#keys-and-passwords) before they go to the host or into the address for your browser. A find stops that, with **Create anyway** or **Open anyway**. What you paste with **Copy description** is not checked.
 - Checks, comments, merging and closing are on the page of the host.
 
 initd gives agents no tool to push or to create a pull request. An agent can still run `git push` or `gh` in its own shell when its permissions allow that.

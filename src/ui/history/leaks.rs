@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     secrets::{Fine, Id},
-    workspace::leaks::Report,
+    workspace::leaks::{Report, Text},
 };
 
 /// What the person says about one of them.
@@ -64,7 +64,7 @@ pub(super) fn show(
                         let text = format!("{id}{place}   {}", leak.kind);
                         let (mut shown, mut rest) = (text.clone(), &*place);
                         // The end of a long path says more than its start.
-                        while leak.file.is_some()
+                        while matches!(leak.text, Text::File(_))
                             && let Some((_, end)) = rest.split_once('/')
                             && width(ui, &shown) > ui.available_width()
                         {
@@ -72,8 +72,8 @@ pub(super) fn show(
                             shown = format!("{id}…/{end}   {}", leak.kind);
                         }
                         let shown = egui::Label::new(shown).truncate();
-                        match &leak.file {
-                            Some(file) if !commits => {
+                        match &leak.text {
+                            Text::File(file) if !commits => {
                                 if ui
                                     .add(shown.sense(Sense::click()))
                                     .on_hover_cursor(egui::CursorIcon::PointingHand)

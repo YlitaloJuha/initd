@@ -14,7 +14,7 @@ The Rust app allows one instance per data directory. Its default locations are `
 
 When you use code intelligence, `code-usage.json` keeps daily counts by caller and operation, timing totals, last-use and update times, and match and availability counts for the local profile. No code, prompts, project paths, session identifiers or symbol names are included in this file. To reset these totals, quit initd and remove only `code-usage.json` from this profile.
 
-`secrets.json` remembers what you marked as **Not a secret** in a [commit or push](workspace.md#keys-and-passwords). It holds hashes with a random salt and not the values, names or projects. Delete it while initd is closed to be asked about everything again.
+`secrets.json` remembers what you marked as **Not a secret** in a [commit, push or pull request](workspace.md#keys-and-passwords). It holds hashes with a random salt and not the values, names or projects. Delete it while initd is closed to be asked about everything again.
 
 ### Windows profile permissions
 

@@ -93,7 +93,10 @@ fn a_pull_request_is_created_only_by_the_button_and_with_what_the_fields_say() -
     app.open_push(&ctx, shop.clone());
     let out = wait_for(&mut app, &ctx, "Create pull request");
     label_pos(&out, "GitHub on github.com");
-    label_pos(&out, "Title and description are not checked for keys");
+    assert!(!shows(
+        &out,
+        "Title and description are not checked for keys"
+    ));
     fill(&mut app, &ctx, "Title", ", tested");
     press(&mut app, &ctx, SIZE, "Draft");
     press(
@@ -165,6 +168,8 @@ fn an_answer_is_told_after_the_view_is_closed_and_the_window_waits_for_it() -> R
         app.notice
     );
 
+    // The notice can lie over the button.
+    press(&mut app, &ctx, SIZE, "Dismiss");
     // The person wrote a text, and it is still there for the next try.
     app.open_push(&ctx, shop.clone());
     let out = wait_for(&mut app, &ctx, "Create pull request");
@@ -304,6 +309,71 @@ fn a_missing_or_signed_out_tool_is_explained_and_the_browser_stays() -> Result<(
     Ok(())
 }
 
+#[test]
+fn a_key_in_the_text_stays_here_until_the_person_agrees() -> Result<()> {
+    // Made up, and in parts so that no check reports this file.
+    let token = |end: &str| ["ghp_", "Zq7Rk2Wm9Xc4Vb8Nj3Lp6Tf1Hd5Gs0YaAb", end].concat();
+    let (dir, shop, mut app, ctx) = pushed(GITHUB)?;
+    let answers = vec![(THERE, 0, json!([])), (MAKE, 0, pull("open", "1"))];
+    let gh = gh(&mut app, dir.path(), answers)?;
+    let held = "This looks like a key or password";
+    app.open_push(&ctx, shop.clone());
+    wait_for(&mut app, &ctx, "Create pull request");
+    fill(&mut app, &ctx, "Title", &format!(" {}", token("01")));
+    fill(&mut app, &ctx, "Description", &format!("\n{}", token("02")));
+    press(&mut app, &ctx, SIZE, "Create pull request");
+    let out = wait_for(&mut app, &ctx, held);
+    label_pos(&out, "title   GitHub token");
+    label_pos(&out, "description, line 2   GitHub token");
+    label_pos(&out, "Create anyway");
+    assert!(sent(&gh).is_empty());
+    let out = press(&mut app, &ctx, SIZE, "Not a secret");
+    assert_eq!(count(&out, "Not a secret"), 1);
+    // Agreeing counts for exactly this text.
+    press(&mut app, &ctx, SIZE, "Title");
+    let t = ctx.input(|i| i.time);
+    frame(&mut app, &ctx, SIZE, t + 0.1, vec![key(Key::End)]);
+    frame(&mut app, &ctx, SIZE, t + 0.2, typed("."));
+    assert!(!shows(&now(&mut app, &ctx, SIZE), "Create anyway"));
+    press(&mut app, &ctx, SIZE, "Create pull request");
+    wait_for(&mut app, &ctx, held);
+    assert!(sent(&gh).is_empty());
+    ctx.input_mut(|i| i.time += 1.);
+    press(&mut app, &ctx, SIZE, "Create anyway");
+    wait_for(&mut app, &ctx, "Open #42");
+    assert_eq!(sent(&gh).len(), 1);
+    Ok(())
+}
+
+#[test]
+fn no_key_gets_into_an_address_for_the_browser_unasked() -> Result<()> {
+    let key = ["ghp_", "Zq7Rk2Wm9Xc4Vb8Nj3Lp6Tf1Hd5Gs0YaAb03"].concat();
+    let (_dir, shop, mut app, ctx) = pushed(GITHUB)?;
+    app.tools = Some(Tools::default());
+    app.open_push(&ctx, shop.clone());
+    wait_for(&mut app, &ctx, "Open on GitHub");
+    fill(&mut app, &ctx, "Title", &format!(" {key}"));
+    // Neither click of a double-click opens it.
+    let at = place(&mut app, &ctx, SIZE, "Open on GitHub");
+    for _ in 0..2 {
+        let t = ctx.input(|i| i.time);
+        for (after, down) in [(0.03, true), (0.06, false)] {
+            let out = frame(&mut app, &ctx, SIZE, t + after, vec![primary(at, down)]);
+            let mut all = out.platform_output.commands.iter();
+            assert!(!all.any(|c| matches!(c, egui::OutputCommand::OpenUrl(_))));
+        }
+    }
+    label_pos(&now(&mut app, &ctx, SIZE), "title   GitHub token");
+    ctx.input_mut(|i| i.time += 1.);
+    let link = opens(&mut app, &ctx, "Open anyway").unwrap();
+    assert!(link.contains(&key), "{link}");
+    // It is no secret after all.
+    press(&mut app, &ctx, SIZE, "Not a secret");
+    let link = opens(&mut app, &ctx, "Open on GitHub").unwrap();
+    assert!(link.contains(&key), "{link}");
+    Ok(())
+}
+
 // Rendered by `previews` with INITD_SHOTS=request-dark and so on.
 pub(super) fn shots(draw: provider_messages::Draw) -> Result<()> {
     use crate::store::Scheme::{Dark, Light};
@@ -337,6 +407,11 @@ pub(super) fn shots(draw: provider_messages::Draw) -> Result<()> {
             app.open_push(&ctx, shop.clone());
             wait_for(&mut app, &ctx, "Open on GitHub");
             draw(&mut app, "browser-")?;
+            let key = ["ghp_", "Zq7Rk2Wm9Xc4Vb8Nj3Lp6Tf1Hd5Gs0YaAb04"].concat();
+            fill(&mut app, &ctx, "Title", &format!(" {key}"));
+            fill(&mut app, &ctx, "Description", &format!("\n{key}"));
+            press(&mut app, &ctx, SIZE, "Open on GitHub");
+            draw(&mut app, "held-")?;
 
             let long = "feature/checkout-shows-every-price-in-the-currency-of-the-customer-and-rounds-it-once";
             fixture_git(&shop, &["switch", "-qc", long])?;

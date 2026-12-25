@@ -20,12 +20,24 @@ use std::{
 /// Longer than this nobody waits for a push.
 const LONGEST: Duration = Duration::from_secs(10 * 60);
 
+/// The text that something was found in.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Text {
+    /// The path as Git has it.
+    File(String),
+    /// Of a commit.
+    Message,
+    /// Of a pull request.
+    Title,
+    Description,
+}
+
 /// Where something looks like a key or password.
 #[derive(Clone, Debug)]
 pub(crate) struct Leak {
+    /// Empty for a text that is not in a commit.
     pub commit: String,
-    /// As Git has it. Without one it is in the message.
-    pub file: Option<String>,
+    pub text: Text,
     pub line: usize,
     pub kind: &'static str,
     pub id: Id,
@@ -33,9 +45,11 @@ pub(crate) struct Leak {
 impl Leak {
     /// The place for the person. Any character can be in a name.
     pub fn place(&self) -> String {
-        match &self.file {
-            Some(file) => format!("{}:{}", visible(file, &[]), self.line),
-            None => format!("message, line {}", self.line),
+        match &self.text {
+            Text::File(file) => format!("{}:{}", visible(file, &[]), self.line),
+            Text::Message => format!("message, line {}", self.line),
+            Text::Title => "title".into(),
+            Text::Description => format!("description, line {}", self.line),
         }
     }
 }
@@ -55,7 +69,7 @@ impl Report {
     }
     /// Leave out what the person has seen in another report.
     pub fn except(mut self, seen: &Self) -> Self {
-        let place = |leak: &Leak| (leak.id, leak.file.clone());
+        let place = |leak: &Leak| (leak.id, leak.text.clone());
         let known: HashSet<_> = seen.leaks.iter().map(place).collect();
         self.leaks.retain(|leak| !known.contains(&place(leak)));
         self.more &= !seen.more;
@@ -78,6 +92,31 @@ pub(crate) fn commits(
     // Where something was added first is the commit to change.
     let ids: Vec<_> = ids.iter().rev().cloned().collect();
     check(root, &[], &ids, fine, stop)
+}
+
+/// Reads the title and description of a pull request.
+pub(crate) fn request(title: &str, description: &str, fine: &Fine) -> Report {
+    let mut finds = secrets::text(&format!("{title}\n{description}"), fine);
+    let more = finds.len() > scan::MOST;
+    finds.truncate(scan::MOST);
+    let leaks = finds.into_iter().map(|find| {
+        let (text, line) = match find.line {
+            1 => (Text::Title, 1),
+            line => (Text::Description, line - 1),
+        };
+        Leak {
+            commit: String::new(),
+            text,
+            line,
+            kind: find.kind,
+            id: find.id,
+        }
+    });
+    Report {
+        leaks: leaks.collect(),
+        more,
+        ..Report::default()
+    }
 }
 
 type Env = [(&'static str, OsString)];
@@ -181,7 +220,7 @@ fn read(
     let code = process::stream(&mut git, input, until, stop, next, |part| {
         match part {
             // The same value again in a file is one thing to look at.
-            Part::Found(leak) if !seen.insert((leak.id, leak.file.clone())) => {}
+            Part::Found(leak) if !seen.insert((leak.id, leak.text.clone())) => {}
             Part::Found(_) if report.leaks.len() == scan::MOST => report.more = true,
             Part::Found(leak) => report.leaks.push(leak),
             Part::Failed(e) => failed = Some(e),
@@ -285,18 +324,18 @@ impl Reader {
         }
         // Another file with this name was new before.
         finds.extend(scan::name(&self.file).filter(|_| self.new));
-        let file = Some(self.file.clone());
+        let file = Text::File(self.file.clone());
         self.found(finds, file);
         self.new = false;
         self.text.clear();
         self.lines.clear();
     }
 
-    fn found(&mut self, finds: Vec<scan::Find>, file: Option<String>) {
+    fn found(&mut self, finds: Vec<scan::Find>, text: Text) {
         let finds = finds.into_iter().filter(|find| !self.fine.has(find.id));
         let leaks = finds.map(|find| Leak {
             commit: self.commit.clone(),
-            file: file.clone(),
+            text: text.clone(),
             line: find.line,
             kind: find.kind,
             id: find.id,
@@ -318,7 +357,7 @@ impl Reader {
         field()?;
         self.commit = field()?;
         ensure!(history::object_id(&self.commit), "Invalid Git log");
-        self.found(secrets::text(&field()?, &self.fine), None);
+        self.found(secrets::text(&field()?, &self.fine), Text::Message);
         Ok(())
     }
 
@@ -499,7 +538,7 @@ pub(crate) fn made_up() -> Report {
     let find = finds.next().unwrap();
     let leak = Leak {
         commit: "1a2b3c4".repeat(6)[..40].into(),
-        file: Some(".env".into()),
+        text: Text::File(".env".into()),
         line: 1,
         kind: "a key",
         id: find.id,

@@ -1,9 +1,12 @@
 //! The pull request of a pushed branch, below the push. What a host can do comes from its page, so
 //! nothing here is for one host only.
-use super::*;
-use crate::workspace::{
-    host::{self, Done, Found, KINDS, Kind, Look, Order, Page, Ready, State},
-    push::{self, Plan},
+use super::{leaks::Mark, *};
+use crate::{
+    secrets::{Fine, Id},
+    workspace::{
+        host::{self, Done, Found, KINDS, Kind, Look, Order, Page, Ready, State},
+        push::{self, Plan},
+    },
 };
 use std::sync::{
     Arc,
@@ -16,6 +19,9 @@ pub(super) enum Ask {
     /// What the person said about a host name.
     Save(String, Option<Kind>, Option<String>),
     Create(Box<Order>),
+    /// Open the form of the host in the browser.
+    Form(Box<Order>),
+    Fine(Id),
     Browse(String),
 }
 
@@ -91,6 +97,9 @@ impl Section {
     /// Whether the host is told to create one now.
     pub fn making(&self) -> bool {
         self.making
+    }
+    pub fn no_secret(&mut self, id: Id) {
+        self.held.take_if(|found| !found.forget(id));
     }
     pub fn forget(&mut self) {
         self.said = None;
@@ -344,12 +353,10 @@ impl Section {
             .filter(|f| f.is_for(&form.title, &form.text));
         if let Some(found) = held {
             ui.colored_label(colors().warn, "This looks like a key or password");
-            ship::report(
-                ui,
-                ("host held", Path::new("")),
-                &found.lines.join("\n"),
-                90.,
-            );
+            let id = ("host held", Path::new(""));
+            if let Some(Mark::Fine(id)) = leaks::show(ui, id, &found.report, false, 90.) {
+                ask = Some(Ask::Fine(id));
+            }
         }
         if !host::CHECKED && (tool || kind.takes_text()) {
             ui.colored_label(
@@ -368,9 +375,9 @@ impl Section {
                 draft: form.draft,
                 edits: form.edits,
                 anyway: held.cloned(),
+                fine: Fine::default(),
             })
         };
-        let mut formed = None;
         ui.horizontal(|ui| {
             ui.with_layout(side, |ui| {
                 let missing = if self.making {
@@ -398,12 +405,10 @@ impl Section {
                 let button = ui
                     .add_enabled(idle && missing.is_none(), button)
                     .on_disabled_hover_text(missing.unwrap_or_default());
-                if button.clicked() {
-                    if tool {
-                        ask = Some(Ask::Create(order()));
-                    } else {
-                        formed = Some(host::form(&order()));
-                    }
+                // The check answers before the second click of a double-click.
+                if button.clicked() && !(held.is_some() && repeated(ui)) {
+                    let make = if tool { Ask::Create } else { Ask::Form };
+                    ask = Some(make(order()));
                 }
                 if !tool && kind.takes_text() && ui.button("Copy description").clicked() {
                     ui.ctx().copy_text(form.text.clone());
@@ -421,17 +426,6 @@ impl Section {
                 });
             });
         });
-        match formed {
-            Some(Ok(Done::Form(address, cut))) => {
-                let long =
-                    "The description is too long for an address. Copy it and paste it there.";
-                self.said = cut.then(|| (long.into(), String::new()));
-                ask = Some(Ask::Browse(address));
-            }
-            Some(Ok(Done::Held(found))) => self.held = Some(found),
-            Some(Err(e)) => self.said = Some((format!("{e:#}"), String::new())),
-            _ => {}
-        }
         let Some(tool) = kind.tool() else {
             return ask;
         };
@@ -493,7 +487,23 @@ impl App {
                 self.changed(ctx);
             }
             Ask::Browse(address) => ctx.open_url(egui::OpenUrl::new_tab(address)),
-            Ask::Create(order) => {
+            Ask::Fine(id) => self.not_secret(id),
+            Ask::Form(mut order) => {
+                order.fine = Fine::load(&self.store.dir);
+                let section = &mut push.request;
+                match host::form(&order) {
+                    Ok(Done::Form(address, cut)) => {
+                        let long = "The description is too long for an address. Copy it and paste it there.";
+                        section.said = cut.then(|| (long.into(), String::new()));
+                        ctx.open_url(egui::OpenUrl::new_tab(address));
+                    }
+                    Ok(Done::Held(found)) => section.held = Some(found),
+                    Ok(_) => {}
+                    Err(e) => section.said = Some((format!("{e:#}"), String::new())),
+                }
+            }
+            Ask::Create(mut order) => {
+                order.fine = Fine::load(&self.store.dir);
                 push.request.making = true;
                 push.request.held = None;
                 push.request.said = None;

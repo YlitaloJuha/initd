@@ -85,6 +85,7 @@ impl Push {
     }
     pub(super) fn forget(&mut self, id: Id) {
         self.held.take_if(|found| !found.forget(id));
+        self.request.no_secret(id);
     }
     pub(super) fn plan(&self) -> Option<&Plan> {
         match &self.look {
@@ -154,10 +155,6 @@ impl Push {
                 .on_hover_text(address);
         }
         ui.separator();
-        if ask.is_some() {
-            // Files that were missing can be here now, so the next press checks again.
-            self.held = None;
-        }
         // It counts only for the commits and the place that were checked.
         let held = match &self.look {
             Some(Ok(Look::Ready(plan))) => self.held.as_ref().filter(|f| f.is_for(plan)),

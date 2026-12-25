@@ -3,10 +3,15 @@
 mod github;
 mod gitlab;
 use super::{
+    leaks::{self, Report},
     own_git,
     push::{self, Plan},
 };
-use crate::{process, provider::interaction::visible};
+use crate::{
+    process,
+    provider::interaction::visible,
+    secrets::{Fine, Id},
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -17,11 +22,11 @@ use std::{
 };
 use url::Url;
 
-/// Names each key or password in a text that is about to leave this computer.
-type Check = fn(&str) -> Vec<String>;
+/// Looks for keys and passwords in a title and description that are about to leave this computer.
+type Check = fn(&str, &str, &Fine) -> Report;
 
-/// The secrets plan puts its reader here. Until then no release offers pull requests.
-const CHECK: Option<Check> = None;
+/// Without it no release offers pull requests.
+const CHECK: Option<Check> = Some(leaks::request);
 pub(crate) const CHECKED: bool = CHECK.is_some();
 
 pub(crate) fn offered() -> bool {
@@ -865,9 +870,14 @@ fn day(value: &Value) -> String {
 pub(crate) struct Found {
     title: String,
     text: String,
-    pub lines: Vec<String>,
+    pub report: Report,
 }
 impl Found {
+    /// Returns whether there is still something to look at.
+    pub fn forget(&mut self, id: Id) -> bool {
+        self.report.forget(id);
+        !self.report.clear()
+    }
     pub fn is_for(&self, title: &str, text: &str) -> bool {
         self.title == title && self.text == text
     }
@@ -887,6 +897,7 @@ pub(crate) struct Order {
     pub edits: bool,
     /// Although the check found this.
     pub anyway: Option<Found>,
+    pub fine: Fine,
 }
 
 #[derive(Clone, Debug)]
@@ -903,11 +914,11 @@ pub(crate) enum Done {
 fn held(order: &Order, check: Option<Check>) -> Option<Found> {
     let (title, text) = (&order.title, &order.text);
     let agreed = order.anyway.as_ref().is_some_and(|f| f.is_for(title, text));
-    let lines = check.filter(|_| !agreed)?(&format!("{title}\n{text}"));
-    (!lines.is_empty()).then(|| Found {
+    let report = check.filter(|_| !agreed)?(title, text, &order.fine);
+    (!report.clear()).then(|| Found {
         title: title.clone(),
         text: text.clone(),
-        lines,
+        report,
     })
 }
 

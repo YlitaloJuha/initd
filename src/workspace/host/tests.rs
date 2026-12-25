@@ -384,6 +384,7 @@ fn order(plan: Plan, page: Page) -> Order {
         draft: false,
         edits: true,
         anyway: None,
+        fine: Fine::default(),
         plan,
         page,
     }
@@ -552,21 +553,43 @@ fn the_form_starts_with_the_commits_or_the_template_of_the_project() -> Result<(
 fn a_find_holds_a_title_and_text_until_the_person_agrees_to_exactly_those() -> Result<()> {
     let shop = Shop::new("git@github.com:mira/shop.git", "fix")?;
     let mut order = order(shop.plan()?, shop.look(Tools::default())?);
-    order.text = "key=1".into();
-    let check: Check = |text| {
-        text.lines()
-            .filter(|l| l.contains("key="))
-            .map(Into::into)
-            .collect()
+    // Made up, and in parts so that no check reports this file.
+    let key = |end: &str| ["ghp_", "Zq7Rk2Wm9Xc4Vb8Nj3Lp6Tf1Hd5Gs0YaAb", end].concat();
+    order.title = format!("Use {}", key("01"));
+    order.text = format!("one\n{}", key("02"));
+    let places = |done: Done| -> Vec<_> {
+        let Done::Held(found) = done else {
+            return vec![];
+        };
+        found.report.leaks.iter().map(|l| l.place()).collect()
     };
-    let Done::Held(found) = form_with(&order, Some(check))? else {
+    let done = form(&order)?;
+    assert_eq!(places(done.clone()), ["title", "description, line 2"]);
+    let Done::Held(found) = done else {
         panic!("the address would have the key");
     };
-    assert_eq!(found.lines, ["key=1"]);
     order.anyway = Some(found);
-    assert!(matches!(form_with(&order, Some(check))?, Done::Form(..)));
-    order.text += "\nkey=2";
-    assert!(matches!(form_with(&order, Some(check))?, Done::Held(found) if found.lines.len() == 2));
+    assert!(matches!(form(&order)?, Done::Form(..)));
+    order.text += &format!("\n{}", key("03"));
+    assert_eq!(places(form(&order)?).len(), 3);
+    // A host whose address takes no text gets none.
+    order.anyway = None;
+    order.page.kind = Some(Kind::Forgejo);
+    let Done::Form(address, _) = form(&order)? else {
+        panic!("nothing of the text leaves");
+    };
+    assert!(!address.contains("ghp_"));
+    // What the person marked as no secret goes along.
+    order.page.kind = Some(Kind::GitHub);
+    let profile = tempfile::tempdir()?;
+    let Done::Held(found) = form(&order)? else {
+        panic!("nothing was marked yet");
+    };
+    for leak in &found.report.leaks[1..] {
+        Fine::add(profile.path(), leak.id)?;
+    }
+    order.fine = Fine::load(profile.path());
+    assert_eq!(places(form(&order)?), ["title"]);
     Ok(())
 }
 
