@@ -727,9 +727,10 @@ fn reply(
                     html::file(ui, path, action);
                 }
             }
-            // The changes name every other file.
+            // The changes name every other file for as long as their copies are kept.
+            let kept = |c: &&model::Changes| dir.join("changes").join(&c.id).exists();
+            let changes = entry.changes.as_ref().filter(kept);
             let apart = |file: &&PathBuf| {
-                let changes = entry.changes.as_ref();
                 changes.is_none_or(|c| c.others.contains(file)) || paint::is_image(file)
             };
             let files: Vec<_> = entry.files.iter().filter(apart).collect();

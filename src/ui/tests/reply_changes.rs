@@ -130,6 +130,9 @@ fn a_file_is_listed_once_under_a_reply() -> Result<()> {
         let out = now(&mut app, &ctx, SIZE);
         label_pos(&out, "1 file changed");
         assert_eq!(mentions(&out, "Files and media   1"), others == 1);
+        // Later the changes cannot name it any more.
+        fs::remove_dir_all(app.changes_dir())?;
+        assert!(mentions(&now(&mut app, &ctx, SIZE), "Files and media   1"));
     }
     Ok(())
 }
