@@ -34,6 +34,7 @@ const KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 const LARGE: &str = "It is larger than 10 MB, so initd kept no copy.";
 const FILTERED: &str = "A Git filter such as LFS handles it, so initd kept no copy.";
+const MANY: &str = "There was more than 200 MB to copy, so initd kept no copy.";
 const UNREADABLE: &str = "initd cannot read it.";
 
 /// A file as it was on disk.
@@ -327,7 +328,7 @@ fn take(root: &Path, store: &Path, before: Option<&Shot>) -> Result<Option<Shot>
     // Other turns in this folder wait.
     let lock = fs::File::create(cache.join("lock"))?;
     fs2::FileExt::lock_exclusive(&lock)?;
-    let shot = (|| {
+    let shot = (|| -> Result<()> {
         for stale in ["index.lock", "copied.lock", "copied"] {
             let _ = fs::remove_file(cache.join(stale));
         }
@@ -345,12 +346,22 @@ fn take(root: &Path, store: &Path, before: Option<&Shot>) -> Result<Option<Shot>
             saved.oid = id.cloned().unwrap_or_default();
             id.is_some()
         });
+        let mark = |saved: &Saved| format!("{} {}", saved.kind(), saved.oid);
+        // What had no copy before the turn needs none now, unless it changed.
+        for (name, was) in before.iter().flat_map(|b| &b.left) {
+            if files.get(name).is_some_and(|s| mark(s) == was.1) {
+                files.remove(name);
+                left.insert(name.clone(), was.clone());
+            }
+        }
         let known = |name: &String| before.and_then(|b| Some(&b.files.get(name)?.oid));
         let fresh = files.iter().filter(|(name, s)| known(name) != Some(&s.oid));
         let ids: BTreeSet<_> = fresh.map(|(_, s)| s.oid.as_str()).collect();
         let ids = ids.into_iter().collect::<Vec<_>>().join("\n");
-        let check = ["cat-file", "--batch-check", "--buffer"];
-        let found = String::from_utf8(own(&cache, root, "index", &check, ids.as_bytes())?)?;
+        // What the person's repository has needs no copy.
+        let mut check = trees::command(root)?;
+        check.args(["cat-file", "--batch-check", "--buffer"]);
+        let found = String::from_utf8(run(check, ids.as_bytes())?)?;
         let missing = found.lines().filter_map(|row| row.strip_suffix(" missing"));
         let missing: HashSet<_> = missing.collect();
         let mut copy: Vec<_> = files
@@ -374,20 +385,30 @@ fn take(root: &Path, store: &Path, before: Option<&Shot>) -> Result<Option<Shot>
             });
         let filtered: HashSet<_> = filtered.collect();
         copy.retain(|(name, _)| !filtered.contains(name.as_str()));
-        let copy: Vec<_> = copy.into_iter().map(|(name, _)| name.clone()).collect();
-        for name in filtered {
-            let saved = files.remove(name).unwrap_or_default();
-            left.insert(name.into(), (FILTERED, saved.oid));
-        }
+        // The smallest first, for as many copies as possible and the same ones each time.
         let size = |name: &String| root.join(name).symlink_metadata().map_or(0, |m| m.len());
-        ensure!(
-            copy.iter().map(size).sum::<u64>() <= COPY_LIMIT,
-            "Too much to copy"
-        );
-        let names: Vec<_> = copy.iter().map(String::as_str).collect();
+        let copy = copy.into_iter().map(|(name, _)| (size(name), name.clone()));
+        let (mut copy, mut total) = (copy.collect::<Vec<_>>(), 0);
+        copy.sort();
+        let fit = copy.iter().take_while(|(size, _)| {
+            total += size;
+            total <= COPY_LIMIT
+        });
+        let many = copy.split_off(fit.count());
+        let many = many.iter().map(|(_, name)| (name.as_str(), MANY));
+        let filtered = filtered.into_iter().map(|name| (name, FILTERED));
+        for (name, why) in filtered.chain(many) {
+            let saved = files.remove(name).unwrap_or_default();
+            left.insert(name.into(), (why, mark(&saved)));
+        }
+        copy.retain(|(_, name)| {
+            let (folder, file) = files[name].oid.split_at(2);
+            !own_objects.join(folder).join(file).exists()
+        });
+        let copy: Vec<_> = copy.iter().map(|(_, name)| name.as_str()).collect();
         // What is stored counts, in case a file was written again meanwhile.
-        let mut ids = read(&cache, root, "copied", &[], &names)?;
-        for name in &copy {
+        let mut ids = read(&cache, root, "copied", &[], &copy)?;
+        for name in copy {
             match ids.remove(name) {
                 Some(id) => files.get_mut(name).unwrap().oid = id,
                 None => drop(files.remove(name)),
@@ -731,7 +752,7 @@ pub(crate) fn prune(store: &Path) {
         total += size;
         let old = used.elapsed().is_ok_and(|age| age > KEEP);
         let lock = fs::File::open(path.join("used")).ok();
-        let large = size > COPY_LIMIT && lock.is_some();
+        let large = size > 2 * COPY_LIMIT && lock.is_some();
         let free = |lock| fs2::FileExt::try_lock_exclusive(lock).is_ok();
         let free = lock.as_ref().is_none_or(free);
         if free && (total > STORE_LIMIT || old || large) {

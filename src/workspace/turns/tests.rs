@@ -294,7 +294,7 @@ fn a_turn_keeps_its_copies_until_it_ends() -> Result<()> {
     p.sh("echo Mine > a.txt")?;
     let before = begin(std::slice::from_ref(&p.root), &p.store).context("No reading")?;
     let copies = before[0].cache.clone();
-    fs::File::create(copies.join("large"))?.set_len(COPY_LIMIT + 1)?;
+    fs::File::create(copies.join("large"))?.set_len(2 * COPY_LIMIT + 1)?;
     prune(&p.store);
     p.sh("echo Agent > a.txt")?;
     let id = finish(before, &p.store).context("No changes")?.0.id;
@@ -377,5 +377,31 @@ fn a_repository_that_is_gone_does_not_hide_or_hold_the_others() -> Result<()> {
     let left = p.undo(&id, false)?;
     assert_eq!(left, ["two/a.txt Its folder was moved or removed."]);
     assert_eq!(p.files()["a.txt"], "One\n");
+    Ok(())
+}
+
+/// A folder full of data must not take away the row, or what a reply can say about the rest.
+#[test]
+fn what_is_too_much_to_copy_is_only_named_when_it_changed() -> Result<()> {
+    let p = Project::new("echo Base > a.txt")?;
+    let data = |name: &str| -> Result<()> {
+        for n in 0..COPY_LIMIT / FILE_LIMIT + 2 {
+            let file = fs::File::create(p.root.join(format!("{name}{n}")))?;
+            file.set_len(FILE_LIMIT - 10)?;
+        }
+        Ok(())
+    };
+    data("mine")?;
+    let before = begin(std::slice::from_ref(&p.root), &p.store).context("No reading")?;
+    p.sh("echo Agent > a.txt; echo x >> mine1; chmod +x mine2")?;
+    data("theirs")?;
+    let id = finish(before, &p.store).context("No changes")?.0.id;
+    let rows = p.listed(&id)?;
+    assert_eq!(rows[..3], ["M a.txt", "M mine1", "M mine2"]);
+    assert!(rows.len() > 20 && rows[3..].iter().all(|row| row.starts_with("A theirs")));
+    // The small files still have their copies.
+    let left = p.undo(&id, false)?;
+    assert!(left.contains(&format!("mine1 {MANY}")));
+    assert_eq!(fs::read_to_string(p.root.join("a.txt"))?, "Base\n");
     Ok(())
 }
