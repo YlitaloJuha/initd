@@ -48,7 +48,7 @@ raw-window-handle = "0.6"
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSView", "NSWindow", "NSImage", "NSBitmapImageRep", "NSImageRep", "NSEvent", "NSResponder", "objc2-core-foundation", "block2"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSUserDefaults", "NSString", "NSURL", "NSURLRequest", "NSDictionary", "NSData", "NSError", "NSGeometry", "NSKeyValueObserving", "NSObject", "NSUUID", "NSDate", "block2"] }
-objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "WKWebView", "WKWebViewConfiguration", "WKNavigationDelegate", "WKNavigationAction", "WKNavigation", "WKFrameInfo", "WKSnapshotConfiguration", "WKWebsiteDataStore", "WKContentWorld", "WKScriptMessage", "WKScriptMessageHandler", "WKSecurityOrigin", "WKUserContentController", "WKUserScript", "objc2-core-foundation", "block2", "objc2-app-kit"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "WKWebView", "WKBackForwardList", "WKBackForwardListItem", "WKWebViewConfiguration", "WKNavigationDelegate", "WKNavigationAction", "WKNavigation", "WKFrameInfo", "WKSnapshotConfiguration", "WKWebsiteDataStore", "WKContentWorld", "WKScriptMessage", "WKScriptMessageHandler", "WKSecurityOrigin", "WKUserContentController", "WKUserScript", "objc2-core-foundation", "block2", "objc2-app-kit"] }
 block2 = "0.6.2"
 
 [target.'cfg(windows)'.dependencies]
