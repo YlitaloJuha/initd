@@ -54,7 +54,7 @@ impl Pose {
         if !ui.is_rect_visible(slot) {
             return;
         }
-        let frame = if ui.style().animation_time > 0. && ui.input(|i| i.focused) {
+        let frame = if motion::on(ui.ctx()) && ui.input(|i| i.focused) {
             let ticks = seconds / 0.08;
             // egui wakes one frame early, which would draw the old pose again.
             let early = ui.input(|i| i.predicted_dt) as f64;
@@ -88,7 +88,7 @@ pub(super) fn welcome_sized(ui: &mut Ui, session: &str, side: f32) {
     let id = Id::new(("Flick greeting", session));
     let start = ui.data_mut(|d| *d.get_temp_mut_or_insert_with(id, || now));
     let elapsed = now - start;
-    let pose = if elapsed < 4. && ui.style().animation_time > 0. {
+    let pose = if elapsed < 4. && motion::on(ui.ctx()) {
         Pose::Wave
     } else {
         Pose::Idle

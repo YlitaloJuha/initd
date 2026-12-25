@@ -778,7 +778,7 @@ fn reply(
                     });
             }
             if !entry.body.is_empty() {
-                reply_actions(ui, s, entry, background.body(entry), action, reduce_motion);
+                reply_actions(ui, s, entry, background.body(entry), action);
             }
         });
 }
@@ -832,7 +832,7 @@ fn copy_code(ui: &mut Ui, source: &str) {
     copy_control(ui, r, resp, source, "Copy code", true);
 }
 
-fn copy_control(
+pub(super) fn copy_control(
     ui: &Ui,
     r: egui::Rect,
     resp: egui::Response,
@@ -897,14 +897,7 @@ fn quote(text: &str) -> String {
 
 // Keep the same height when the pointer leaves, focus moves, or a draft starts.
 // The row remains keyboard reachable. Touch devices show it all the time.
-fn reply_actions(
-    ui: &mut Ui,
-    s: &Session,
-    entry: &Entry,
-    body: &str,
-    action: &mut Option<Action>,
-    reduce_motion: bool,
-) {
+fn reply_actions(ui: &mut Ui, s: &Session, entry: &Entry, body: &str, action: &mut Option<Action>) {
     let other = match entry.author.as_str() {
         "Claude" => Some(Provider::Codex),
         "Codex" => Some(Provider::Claude),
@@ -916,11 +909,7 @@ fn reply_actions(
     let show = ui.rect_contains_pointer(bounds)
         || ui.input(|i| i.has_touch_screen())
         || ui.data(|d| d.get_temp::<bool>(id).unwrap_or_default());
-    let opacity = if reduce_motion {
-        if show { 1. } else { 0. }
-    } else {
-        ui.ctx().animate_bool_with_time(id, show, 0.12)
-    };
+    let opacity = motion::shown(ui.ctx(), id, show, motion::SHOW);
     let mut focused = false;
     ui.horizontal(|ui| {
         ui.multiply_opacity(opacity);
@@ -1234,7 +1223,7 @@ fn activity(ui: &mut Ui, live: &crate::engine::Live, reduce_motion: bool) -> Opt
     let progress = if reduce_motion {
         1.
     } else {
-        1. - (1. - ((now - start) / 0.16).clamp(0., 1.) as f32).powi(3)
+        motion::ease_out(((now - start) / 0.16) as f32)
     };
     if count > first && progress < 1. {
         ui.ctx().request_repaint();

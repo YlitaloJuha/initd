@@ -793,7 +793,7 @@ pub(super) fn pictures(
             ("notifications", Dialog::Notifications),
         ] {
             app.dialog = page;
-            #[cfg(any(windows, target_os = "macos"))]
+            #[cfg(target_os = "macos")]
             notifications::attach(&mut app, false);
             shot(&mut app, name)?;
         }
@@ -855,7 +855,7 @@ pub(super) fn pictures(
         app.page = Some(settings::Page::Rules);
         shot(&mut app, "learning-rules")?;
         app.page = None;
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(target_os = "macos")]
         {
             app.dialog = Dialog::Notifications;
             notifications::attach(&mut app, true);

@@ -29,7 +29,7 @@ pub(super) fn details(ui: &mut Ui, output: &str) {
 }
 
 pub(super) fn indicator(ui: &mut Ui, busy: bool, color: Color32) {
-    if busy && ui.style().animation_time > 0. {
+    if busy && motion::on(ui.ctx()) {
         ui.add(egui::Spinner::new().size(15.).color(colors().control));
     } else {
         let (_, r) = ui.allocate_space(egui::vec2(15., 15.));

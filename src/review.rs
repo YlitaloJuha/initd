@@ -525,19 +525,11 @@ impl Block {
     }
 }
 
-/// Characters that do not show, or that change how the text around them looks.
-fn hidden(c: char) -> bool {
-    matches!(c,
-        '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-        | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e0fff}')
-        || c.is_control() && c != '\t'
-}
-
 /// Writes hidden characters out, such as `<U+202E>`.
 fn visible(line: &str) -> String {
     let mut text = String::new();
     for c in line.chars() {
-        if hidden(c) {
+        if crate::text::hidden(c) {
             text += &format!("<U+{:04X}>", c as u32);
         } else {
             text.push(c);

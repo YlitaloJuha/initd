@@ -109,7 +109,9 @@ impl View {
             );
             art::field_name(&field, "Search plugins");
             if self.sides.iter().any(|side| side.loading) {
-                ui.add_sized([28., 28.], egui::Spinner::new().size(14.));
+                let (r, _) = ui.allocate_exact_size(vec2(28., 28.), Sense::hover());
+                let at = Rect::from_center_size(r.center(), vec2(15., 15.));
+                provider_status::indicator(&mut within(ui, at), true, colors().muted);
             } else {
                 let button = Icon::Refresh.button(ui, 28., false, "Check for updates");
                 if button.on_hover_text(self.checked()).clicked() {
@@ -993,8 +995,8 @@ fn controls(
             text,
             c.muted,
         );
-        let at = slot(14.);
-        within(ui, at).add(egui::Spinner::new().size(14.));
+        let at = slot(15.);
+        provider_status::indicator(&mut within(ui, at), true, c.muted);
         return (edge, None);
     }
     let mut hit = None;

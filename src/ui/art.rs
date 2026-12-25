@@ -84,7 +84,7 @@ impl Flick {
             Self::Tail => colors().detail,
             Self::Working => Color32::from_gray(162),
         };
-        let blink = self == Self::Working && p.ctx().style().animation_time > 0.;
+        let blink = self == Self::Working && motion::on(p.ctx());
         let dim = if blink {
             p.ctx().request_repaint_after(Duration::from_millis(600));
             p.ctx().input(|i| (i.time / 0.6) as u64 % 2 == 1)
@@ -181,6 +181,7 @@ pub(super) enum Icon {
     Add,
     More,
     Down,
+    Up,
     Right,
     Close,
     Refresh,
@@ -196,6 +197,7 @@ pub(super) enum Icon {
     Bell,
     Check,
     Info,
+    Details,
     Lock,
     Package,
     Plug,
@@ -360,6 +362,24 @@ impl Icon {
                     color,
                     Stroke::NONE,
                 ));
+                return;
+            }
+            Self::Up => {
+                // Lucide's chevron-down the other way up.
+                let at = |x, y| center + vec2(x, y) * (size / 24.);
+                let line = vec![at(-6., 3.), at(0., -3.), at(6., 3.)];
+                p.add(egui::Shape::line(line, Stroke::new(size / 12., color)));
+                return;
+            }
+            Self::Details => {
+                // A small square with a few lines in it.
+                let at = |x, y| center + vec2(x, y) * (size / 24.);
+                let stroke = Stroke::new(size / 12., color);
+                let square = Rect::from_min_max(at(-9., -9.), at(9., 9.));
+                p.rect_stroke(square, size / 8., stroke, egui::StrokeKind::Middle);
+                for (y, end) in [(-3.5, 4.), (0.5, 4.), (4.5, 0.)] {
+                    p.line_segment([at(-4., y), at(end, y)], stroke);
+                }
                 return;
             }
             Self::Plug => {

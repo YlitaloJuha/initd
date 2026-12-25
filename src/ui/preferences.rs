@@ -228,11 +228,7 @@ pub(super) fn switch(ui: &mut Ui, on: bool, enabled: bool, name: &str) -> egui::
 pub(super) fn draw_switch(ui: &Ui, rail: Rect, response: &egui::Response, on: bool, enabled: bool) {
     let c = colors();
     let paint = ui.painter();
-    let t = if ui.style().animation_time == 0. {
-        f32::from(on)
-    } else {
-        ui.ctx().animate_bool_with_time(response.id, on, 0.15)
-    };
+    let t = motion::shown(ui.ctx(), response.id, on, motion::SHOW);
     let faded = |ink| if enabled { ink } else { mix(ink, c.bar, 0.55) };
     let color = faded(mix(mix(c.border, c.muted, 0.2), c.control, t));
     paint.rect_filled(

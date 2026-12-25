@@ -52,9 +52,8 @@ impl App {
     pub(super) fn settings_shown(&self, ctx: &Context) -> bool {
         let area = egui::AreaState::load(ctx, egui::Id::new(("dialog", "Settings")));
         let since = area.and_then(|area| area.last_became_visible_at);
-        let shown = since.is_some_and(|since| {
-            ctx.input(|i| i.time) - since > f64::from(ctx.style().animation_time)
-        });
+        let wait = if motion::on(ctx) { motion::SHOW } else { 0. };
+        let shown = since.is_some_and(|since| ctx.input(|i| i.time) - since > f64::from(wait));
         if !shown {
             ctx.request_repaint();
         }
