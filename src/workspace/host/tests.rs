@@ -665,7 +665,7 @@ mod with_tools {
                 make.to_owned(),
                 json!({
                     "title": order.title, "body": order.text, "draft": true, "base": "main",
-                    "head": "mira:fix/#1", "head_repo": "shop-fork", "maintainer_can_modify": true,
+                    "head": "mira:fix/#1", "maintainer_can_modify": true,
                 })
             )]
         );
@@ -693,6 +693,71 @@ mod with_tools {
         let error = create(&order, &NO).unwrap_err().to_string();
         assert!(error.contains("has changed"), "{error}");
         assert_eq!(sent(&tool).len(), 1);
+        Ok(())
+    }
+
+    /// GitHub finds neither the fork nor its requests by owner and branch then.
+    #[test]
+    fn a_fork_inside_one_organization_is_named_in_full() -> Result<()> {
+        let shop = Shop::new("git@github.com:acme/shop-fork.git", "fix")?;
+        let from = |name: &str| json!({ "ref": "fix", "sha": "1", "repo": { "full_name": name } });
+        let page = |repo: &str, n| {
+            format!("GET github.com repos/acme/{repo}/pulls?state=all&per_page=100&page={n}")
+        };
+        let (one, two) = (page("shop", 1), page("shop", 2));
+        let fork = page("shop-fork", 1);
+        let own = github("acme/shop-fork", Some(github("acme/shop", None)));
+        let full = vec![pull(9, "open", None, from("acme/shop")); 100];
+        let make = "POST github.com repos/acme/shop/pulls";
+        let tool = shop.tool(
+            "gh",
+            &["github.com"],
+            vec![
+                ("GET github.com repos/acme/shop-fork", 0, own),
+                (&one, 0, json!(full)),
+                (&two, 0, json!([])),
+                (
+                    &two,
+                    0,
+                    json!([pull(7, "open", None, from("acme/shop-fork"))]),
+                ),
+                (&fork, 0, json!([])),
+                (make, 0, pull(7, "open", None, from("acme/shop-fork"))),
+            ],
+        )?;
+        let page = shop.look(gh(tool.clone()))?;
+        assert_eq!((&page.found, &page.trouble), (&None, &None));
+        let mut order = order(shop.plan()?, page);
+        order.edits = false;
+        create(&order, &NO)?;
+        let (_, body) = &sent(&tool)[0];
+        assert_eq!(
+            (&body["head"], &body["head_repo"]),
+            (&json!("fix"), &json!("acme/shop-fork"))
+        );
+        let found = shop.look(gh(tool))?.found.unwrap();
+        assert_eq!(found.number, 7);
+        Ok(())
+    }
+
+    #[test]
+    fn an_answer_that_is_no_list_is_not_taken_for_none() -> Result<()> {
+        let shop = Shop::new("git@github.com:mira/shop.git", "fix")?;
+        let there = "GET github.com repos/mira/shop/pulls?state=all&per_page=50&head=mira%3Afix";
+        let tool = shop.tool(
+            "gh",
+            &["github.com"],
+            vec![
+                (
+                    "GET github.com repos/mira/shop",
+                    0,
+                    github("mira/shop", None),
+                ),
+                (there, 0, json!({ "message": "Moved" })),
+            ],
+        )?;
+        let page = shop.look(gh(tool))?;
+        assert_eq!(page.trouble.as_deref(), Some("The host gave no list"));
         Ok(())
     }
 

@@ -1,5 +1,5 @@
 //! What GitLab says through `glab`, and what it needs to create a merge request.
-use super::{Api, Order, Repo, Request, State, day, encoded, link, text};
+use super::{Api, Order, Repo, Request, State, day, encoded, link, list, text};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::sync::atomic::AtomicBool;
@@ -10,6 +10,7 @@ fn read(value: &Value) -> Result<Repo> {
         id: value["id"].as_u64().context("The host gave no project")?,
         web: link(&value["web_url"])?,
         default: text(&value["default_branch"]),
+        twin: false,
     })
 }
 
@@ -58,8 +59,9 @@ pub(super) fn requests(
         into.id
     );
     let found = api.call("GET", &path, None, stop)?;
-    let found = found.as_array().map(Vec::as_slice).unwrap_or_default();
-    let ours = found.iter().filter(|v| v["source_project_id"] == from.id);
+    let ours = list(&found)?
+        .iter()
+        .filter(|v| v["source_project_id"] == from.id);
     ours.map(|value| request(value, into)).collect()
 }
 

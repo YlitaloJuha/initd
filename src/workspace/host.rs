@@ -552,6 +552,8 @@ pub(crate) struct Repo {
     /// Its page. Empty when the host is not known well enough.
     pub web: String,
     pub default: String,
+    /// It is a fork inside one organization, so owner and branch do not name its branches.
+    twin: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -743,6 +745,7 @@ pub(crate) fn look(look: &Look, stop: &AtomicBool) -> Result<Page> {
         page.repo = Repo {
             name: at.path.clone(),
             id: 0,
+            twin: false,
             web: start
                 .and_then(|start| at.page(kind, &start))
                 .unwrap_or_default(),
@@ -883,6 +886,9 @@ fn find(
     Ok(old)
 }
 
+fn list(value: &Value) -> Result<&Vec<Value>> {
+    value.as_array().context("The host gave no list")
+}
 /// Only an address for a browser is opened.
 fn link(value: &Value) -> Result<String> {
     let text = value.as_str().unwrap_or_default();
