@@ -236,7 +236,7 @@ A question from Claude or Codex appears above the message box and names the agen
 
 - **Allow once** covers this one action.
 - **Allow for this session** lets this agent open and read this site without more questions. That includes screenshots and scrolling. It counts for the exact address before the first `/`, so `docs.example.org` and `example.org` are two sites. Claude and Codex are asked for separately. One answer covers all pages on `localhost` and other addresses of this computer.
-- **Clicking and typing** ask every time, in every mode. The question shows the control in the page's own words, such as “Show password”, and where a link or form leads. A page can choose misleading words, and its code can do something else with a click, so check the page too. If the control, its words or that address changes while the question is open, nothing is clicked or typed.
+- **Clicking and typing** ask every time, except in Bypass and Full access on macOS. The question shows the control in the page's own words, such as “Show password”, and where a link or form leads. A page can choose misleading words, and its code can do something else with a click, so check the page too. If the control, its words or that address changes while the question is open, nothing is clicked or typed.
 - An address with a `?` or `#` part can carry data to a site, so it asks even on an allowed site, unless the open page links to it. The path of an address can carry data too, and that does not ask. Allow a site for the session only if you trust it with what the agent reads elsewhere.
 - A **screenshot** of a page that shows a frame from a site the agent may not read asks each time and names that site, except in Bypass and Full access. Before macOS 27, initd can miss a frame that the page keeps in a closed shadow root, and then it does not ask. If a site in a frame is closed after a password, there is no screenshot.
 - On a page where a card number or one-time code is filled in, every action asks.
@@ -245,14 +245,14 @@ What happens without a question depends on the permission mode:
 
 | Mode | Open, read and scroll | Click and type |
 | --- | --- | --- |
-| Claude **Bypass**, Codex **Full access** | Never ask | Ask each time |
+| Claude **Bypass**, Codex **Full access** | Never ask | Never ask on macOS, ask each time on Windows |
 | Plan, Read only | Ask | Refused |
 | Modes that deny prompts | Only what you allowed earlier in the session | Refused |
 | All others | Ask | Ask each time |
 
 If you choose a stricter mode during a reply, it counts from the next action, also for a question that is already open. A looser one counts from the next prompt.
 
-**In Bypass and Full access a web page or file could trick an agent** into opening one of your signed-in sites and passing on what it reads there. Share a tab in these modes only if you accept that.
+**In Bypass and Full access a web page or file could trick an agent** into opening one of your signed-in sites, passing on what it reads there and, on macOS, clicking and typing there as you. It could send a message or buy something without a question. Share a tab in these modes only if you accept that. A site where you entered a password still [closes to agents](#passwords-and-agents) in these modes, and agents cannot click or type on a page that shows a password field.
 
 - **Moves to another site.** For a minute after an agent's action, and as long as you do not use the page yourself, the page cannot move to a site that the agent may not read. The panel names the site, and the agent has to ask for the address. Bypass and Full access stop only moves to a site that is closed after a password.
 - **You have to see the page.** An action on a page that is hidden is refused. It works again when you return to the tab. Switching tabs or sessions does not end access.
