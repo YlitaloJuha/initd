@@ -364,11 +364,7 @@ pub(super) fn setting_switch(ui: &mut Ui, value: &mut bool, name: &str) -> egui:
             text,
             c.fg,
         );
-        let t = if ui.style().animation_time == 0. {
-            f32::from(*value)
-        } else {
-            ui.ctx().animate_bool_with_time(response.id, *value, 0.15)
-        };
+        let t = motion::shown(ui.ctx(), response.id, *value, motion::SHOW);
         let rail = Rect::from_center_size(row.right_center() - vec2(15., 0.), vec2(30., 18.));
         let color = mix(mix(c.border, c.muted, 0.2), c.control, t);
         paint.rect_filled(

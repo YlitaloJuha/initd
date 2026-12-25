@@ -119,7 +119,7 @@ fn tool(
 /// A line that runs along the lower edge of the toolbar while a page loads.
 fn progress(ui: &Ui, y: f32, across: egui::Rangef) {
     let ink = Stroke::new(2_f32, colors().accent);
-    if ui.style().animation_time == 0. {
+    if !motion::on(ui.ctx()) {
         ui.painter().hline(across, y, ink);
         return;
     }

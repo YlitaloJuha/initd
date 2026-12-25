@@ -1315,7 +1315,7 @@ impl App {
             }
         }
         changed |= self.documents.poll(s);
-        let focus = ctx.animate_bool_responsive(session_id.with("focus"), selected);
+        let focus = motion::shown(ctx, session_id.with("focus"), selected, motion::TOUCH);
         let outline = mix(colors().border, colors().accent, 0.30 * focus);
         let composer = Frame::new()
             // Keep both antialiased edges inside the controls' scroll clip.
@@ -1605,7 +1605,7 @@ impl App {
                     let resp = ui.interact(r, session_id.with(action), sense);
                     let hot = interactive && (resp.hovered() || resp.has_focus());
                     let fill = if interactive {
-                        let tint = ctx.animate_bool_responsive(resp.id.with("hover"), hot);
+                        let tint = motion::shown(ctx, resp.id.with("hover"), hot, motion::TOUCH);
                         mix(colors().accent, colors().on_accent, tint * 0.12)
                     } else if colors().light {
                         colors().bubble

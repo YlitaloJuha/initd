@@ -1,0 +1,122 @@
+//! Keeps one version of each movement. A screen that draws its own fails here
+//! and is told what to use.
+
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
+
+struct Rule {
+    /// What a screen may not call by itself.
+    find: &'static [&'static str],
+    /// What to use in its place.
+    instead: &'static str,
+    /// Uses that are something else, with the reason beside them.
+    fine: &'static [(&'static str, usize)],
+    /// Uses that still have to move. The counts are exact, so this only shrinks.
+    left: &'static [(&'static str, usize)],
+}
+
+const RULES: &[Rule] = &[
+    Rule {
+        find: &["animate_bool", "animate_value", ".animation_time"],
+        instead: "motion::on or motion::shown",
+        // Where Reduce motion sets the time.
+        fine: &[("theme.rs", 1)],
+        left: &[],
+    },
+    Rule {
+        find: &["Sense::drag()"],
+        instead: "the reordering that opens a gap",
+        // A divider, and the window itself.
+        fine: &[("dock/mod.rs", 1), ("session_tabs.rs", 1)],
+        left: &[("chat/queue.rs", 1)],
+    },
+    Rule {
+        find: &["egui::Spinner", "Vec2::angled(angle"],
+        instead: "the dot matrix",
+        fine: &[],
+        left: &[("agents.rs", 1), ("provider_status.rs", 1)],
+    },
+    Rule {
+        find: &["egui::Slider"],
+        instead: "the slider that snaps",
+        fine: &[],
+        left: &[("paint.rs", 1), ("preferences.rs", 1)],
+    },
+    Rule {
+        find: &["egui::Modal::new"],
+        instead: "the dialog that leaves fast",
+        fine: &[],
+        left: &[("dialogs.rs", 1), ("paint.rs", 2), ("stacks/preview.rs", 1)],
+    },
+];
+
+fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_stem().unwrap();
+        if name == "tests" || name == "motion" {
+            continue;
+        }
+        if path.is_dir() {
+            sources(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// The code of a file without comments and without the tests at its end.
+fn code(text: &str) -> String {
+    let text = text.split("\n#[cfg(test)]\nmod tests {").next().unwrap();
+    text.lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn every_movement_comes_from_one_place() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
+    let mut files = vec![];
+    sources(&root, &mut files);
+    assert!(files.len() > 50, "the sources were not found");
+    let files: Vec<_> = files
+        .iter()
+        .map(|path| {
+            let name = path.strip_prefix(&root).unwrap().to_str().unwrap();
+            (
+                name.replace('\\', "/"),
+                code(&fs::read_to_string(path).unwrap()),
+            )
+        })
+        .collect();
+    let mut wrong = vec![];
+    for rule in RULES {
+        let mut expected = BTreeMap::<&str, usize>::new();
+        for (file, count) in rule.fine.iter().chain(rule.left) {
+            *expected.entry(file).or_default() += count;
+        }
+        for (file, text) in &files {
+            let found: usize = rule.find.iter().map(|f| text.matches(f).count()).sum();
+            let listed = expected.remove(file.as_str()).unwrap_or_default();
+            if found > listed {
+                wrong.push(format!(
+                    "{file} has {found} of {:?}, {listed} listed. Use {}.",
+                    rule.find, rule.instead
+                ));
+            } else if found < listed {
+                wrong.push(format!(
+                    "{file} has {found} of {:?}, {listed} listed. Lower the number.",
+                    rule.find
+                ));
+            }
+        }
+        for file in expected.keys() {
+            wrong.push(format!("{file} is listed for {:?} but is gone.", rule.find));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}

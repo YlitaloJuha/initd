@@ -19,6 +19,7 @@ mod find;
 mod hints;
 mod history;
 mod mascot;
+mod motion;
 mod notices;
 mod onboarding;
 use hints::KeyHint;

@@ -84,7 +84,7 @@ impl Flick {
             Self::Tail => colors().detail,
             Self::Working => Color32::from_gray(162),
         };
-        let blink = self == Self::Working && p.ctx().style().animation_time > 0.;
+        let blink = self == Self::Working && motion::on(p.ctx());
         let dim = if blink {
             p.ctx().request_repaint_after(Duration::from_millis(600));
             p.ctx().input(|i| (i.time / 0.6) as u64 % 2 == 1)

@@ -324,7 +324,7 @@ fn provider_group(ui: &mut Ui, job: &Job, p: Provider) -> Result<()> {
                 branch,
             );
             painter.hline(x..=center.x - 9., center.y, branch);
-            if active && ui.style().animation_time > 0. {
+            if active && motion::on(ui.ctx()) {
                 if ui.is_rect_visible(r) {
                     ui.ctx().request_repaint_after(Duration::from_millis(32));
                 }
