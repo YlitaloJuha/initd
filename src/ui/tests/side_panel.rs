@@ -505,6 +505,37 @@ fn browser_actions_wait_for_an_answer_about_the_page_they_were_asked_on() -> Res
     Ok(())
 }
 
+/// A page that goes out of sight gives up the keyboard, and the user may be
+/// typing a password in it.
+#[test]
+fn nothing_an_agent_does_takes_the_page_out_of_sight() -> Result<()> {
+    use webview::Event;
+    let mut low = 0;
+    for height in (60..400).step_by(4) {
+        let (_dir, mut app, ctx) = app()?;
+        ctx.enable_accesskit();
+        app.dock.loaded_browser("https://out-of-sight.test/");
+        let size = [790, 570];
+        let out = settled(&mut app, &ctx, size, 0.);
+        let settings = button_pos(&out, "Browser settings");
+        let out = click(&mut app, &ctx, size, settings);
+        click(&mut app, &ctx, size, label_pos(&out, "Agent"));
+        let size = [790, height];
+        let t = ctx.input(|i| i.time);
+        settled(&mut app, &ctx, size, t + 0.1);
+        if !app.dock.page_on_screen() {
+            low += 1;
+            continue;
+        }
+        let elsewhere = "https://out-of-sight-elsewhere.test/".into();
+        app.dock.browser_event(&ctx, Event::Stopped(elsewhere));
+        settled(&mut app, &ctx, size, t + 0.2);
+        assert!(app.dock.page_on_screen(), "{height}");
+    }
+    assert!((1..80).contains(&low), "{low} heights without a page");
+    Ok(())
+}
+
 #[test]
 fn a_password_ends_agent_access_until_the_user_lets_agents_in_again() -> Result<()> {
     use crate::browser_tools::Grant;

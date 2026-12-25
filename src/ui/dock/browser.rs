@@ -422,6 +422,8 @@ pub(super) struct Browser {
     /// How often an agent's action took the keyboard from the page.
     #[cfg(test)]
     taken: usize,
+    #[cfg(test)]
+    on_screen: bool,
     capture: Option<u64>,
     annotation: Option<Annotation>,
     picking: Option<u64>,
@@ -456,6 +458,8 @@ impl Browser {
             fill: Fill::default(),
             #[cfg(test)]
             taken: 0,
+            #[cfg(test)]
+            on_screen: false,
             capture: None,
             annotation: None,
             picking: None,
@@ -585,6 +589,10 @@ impl Browser {
             self.interrupt("The page was hidden during the action. Inspect before retrying.");
         }
         let area = self.area.take();
+        #[cfg(test)]
+        {
+            self.on_screen = webview::pixels(ctx, area.filter(|_| visible)).is_some();
+        }
         if !visible {
             let _ = self.events(ctx, false);
         }
@@ -1783,8 +1791,9 @@ impl Browser {
         if !self.error.is_empty() || granted {
             ScrollArea::vertical()
                 .id_salt("browser notices")
-                .min_scrolled_height(24.)
-                .max_height(ui.available_height())
+                .min_scrolled_height(0.)
+                // The page has to stay on show. The user may be typing in it.
+                .max_height(ui.available_height() / 2.)
                 .show(ui, |ui| {
                     if !self.error.is_empty() {
                         ui.horizontal(|ui| {
@@ -1896,6 +1905,12 @@ impl Dock {
         let pane = &mut self.panes[self.selected];
         let browser = pane.tabs[pane.active].browser().expect("no browser");
         browser.fill.offered = true;
+    }
+    /// Whether the native view of the tab on show has any room.
+    pub(in crate::ui) fn page_on_screen(&mut self) -> bool {
+        let pane = &mut self.panes[self.selected];
+        let browser = pane.tabs[pane.active].browser().expect("no browser");
+        browser.on_screen
     }
     /// What the web view of the tab on show would have sent.
     pub(in crate::ui) fn browser_event(&mut self, ctx: &Context, event: Event) {
