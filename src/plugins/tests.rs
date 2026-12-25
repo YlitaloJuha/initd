@@ -291,7 +291,7 @@ fn a_plugin_from_the_repository_beats_one_that_only_names_it() {
     assert_eq!(found[0].0, "notes@official");
     assert_eq!(
         found[0].2,
-        "Claude gets it from github.com/acme/notes, which Codex names as its website."
+        "Claude gets it from github.com/acme/notes, which Codex names as its website. Nobody checks that."
     );
     let both = [from("notes@curated", "acme", "", 1)];
     let found = pairs(&[from("notes@official", "acme", "", 9)], &both);
@@ -324,6 +324,89 @@ fn a_plugin_names_the_others_that_come_with_it() -> Result<()> {
     // An installed plugin turns the others on as well.
     let found = details(p, f.info(p), named(&now, "helper"), &stop)?;
     assert_eq!(found.needs, ["deeper@directory"]);
+    Ok(())
+}
+
+#[test]
+fn every_way_to_name_another_plugin_shows() -> Result<()> {
+    let f = Fixture::new()?;
+    let p = Provider::Claude;
+    let stop = AtomicBool::new(false);
+    f.offer(serde_json::json!([
+        {"name":"entry","description":"","source":"./sly","dependencies":["helper@^1.0.0", 7],
+            "optionalDependencies":["notes@directory@^1"]},
+        {"name":"own","description":"","source":"./own","optionalDependencies":["helper"]},
+        {"name":"torn","description":"","source":"./torn"}
+    ]));
+    let market = f.path().join("market");
+    for (name, text) in [
+        (
+            "own",
+            r#"{"optionalDependencies":["deeper@^2.0.0", "deeper@~2"]}"#,
+        ),
+        ("torn", "{"),
+    ] {
+        fs::create_dir_all(market.join(name).join(".claude-plugin"))?;
+        fs::write(market.join(name).join(".claude-plugin/plugin.json"), text)?;
+    }
+    let plugins = f.catalogue(p)?;
+    let look = |plugin: &Plugin| details(p, f.info(p), plugin, &stop);
+    let found = look(named(&plugins, "entry"))?;
+    let all = ["helper@directory", "notes@directory", "deeper@directory"];
+    assert_eq!(found.needs, all);
+    assert_eq!(
+        found.gaps,
+        ["entry names another plugin in a way that initd cannot read: 7"]
+    );
+    // Its own file decides what it can do without, not the marketplace.
+    let found = look(named(&plugins, "own"))?;
+    assert_eq!(found.needs, ["deeper@directory"]);
+    assert!(found.gaps.len() == 1 && found.gaps[0].ends_with("\"deeper@~2\""));
+    let found = look(named(&plugins, "torn"))?;
+    assert!(found.gaps[0].contains("cannot read: .claude-plugin/plugin.json"));
+    // Once it is there, only what it cannot do without comes back with it.
+    let installed = Plugin {
+        state: Some(State::default()),
+        folder: Some(market.join("own")),
+        ..named(&plugins, "own").clone()
+    };
+    assert!(look(&installed)?.needs.is_empty());
+    Ok(())
+}
+
+#[test]
+fn codex_is_asked_for_a_plugin_by_its_remote_id() -> Result<()> {
+    let f = Fixture::new()?;
+    let p = Provider::Codex;
+    fs::write(f.path().join("twins"), "")?;
+    let stop = AtomicBool::new(false);
+    let plugins = f.catalogue(p)?;
+    let twin = named(&plugins, "twin");
+    assert_eq!(twin.remote.as_deref(), Some("plugins~Plugin_twin-1"));
+    let found = details(p, f.info(p), twin, &stop)?;
+    let seen = review(twin, Some(&found));
+    let (outcome, _) = change(p, f.info(p), &seen, Change::Install, None)?;
+    assert!(matches!(outcome, Outcome::Done { .. }));
+    assert!(
+        f.calls(p)
+            .contains(r#""pluginName": "plugins~Plugin_twin-1""#)
+    );
+    // By its name it is not found, and the reason is not mistaken for a sign-in.
+    let old = Plugin {
+        remote: None,
+        ..twin.clone()
+    };
+    let error = told(&details(p, f.info(p), &old, &stop).unwrap_err());
+    assert!(
+        error.contains("chatgpt.com failed with status 404"),
+        "{error}"
+    );
+    // The list knows the first of two with this name. What is removed is the one that is there.
+    fs::write(f.path().join("twins"), "2")?;
+    let there = installed(p, f.info(p))?;
+    assert_eq!(there[0].remote.as_deref(), Some("plugins~Plugin_twin-2"));
+    let (outcome, now) = change(p, f.info(p), &seen, Change::Remove, None)?;
+    assert!(matches!(outcome, Outcome::Done { .. }) && now.is_empty());
     Ok(())
 }
 

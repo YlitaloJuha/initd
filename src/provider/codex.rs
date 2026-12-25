@@ -73,14 +73,35 @@ pub(crate) fn init() -> Value {
 }
 // Ask a private app-server without starting a conversation or submitting a turn.
 pub(crate) fn query(exe: &Path, seconds: u64, method: &str, params: Value) -> Result<Value> {
+    let go_on = std::sync::atomic::AtomicBool::new(false);
+    ask(
+        exe,
+        seconds,
+        method,
+        params,
+        &go_on,
+        process::failure_detail,
+    )
+}
+
+/// As `query`, but it can be cancelled, and `detail` chooses what an error may show.
+pub(crate) fn ask(
+    exe: &Path,
+    seconds: u64,
+    method: &str,
+    params: Value,
+    cancel: &std::sync::atomic::AtomicBool,
+    detail: fn(&str) -> String,
+) -> Result<Value> {
     let dir = tempfile::tempdir()?;
     let mut pipe = Pipe::spawn(cli(exe).current_dir(dir.path()).args(SERVER))?;
     let deadline = Some(Instant::now() + Duration::from_secs(seconds));
     pipe.send_owned(init())?;
     loop {
-        let mut v = pipe.next(deadline, || false)?;
+        let stop = || cancel.load(std::sync::atomic::Ordering::Acquire);
+        let mut v = pipe.next(deadline, stop)?;
         if let Some(msg) = v["error"]["message"].as_str() {
-            bail!("{}", process::failure_detail(msg))
+            bail!("{}", detail(msg))
         }
         match v["id"].as_u64() {
             Some(1) => {

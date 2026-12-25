@@ -85,6 +85,14 @@ impl Side {
         }
         for (plugin, place) in self.installed.iter().zip(places) {
             if let Some(i) = place {
+                // Two plugins of Codex can have the same name, and this is the installed one.
+                if plugin.remote.is_some() && plugin.remote != self.plugins[i].remote {
+                    self.plugins[i] = Plugin {
+                        place: self.plugins[i].place,
+                        market: self.plugins[i].market.clone(),
+                        ..plugin.clone()
+                    };
+                }
                 self.plugins[i].state = plugin.state.clone();
                 self.plugins[i].folder = plugin.folder.clone();
                 if !plugin.version.is_empty() {
@@ -687,7 +695,8 @@ impl View {
                 .frame(Frame::new().inner_margin(egui::Margin::symmetric(0, 10)))
                 .show_separator_line(false)
                 .show_inside(ui, |ui| {
-                    ask(ui, question, plugins, &self.beside(open), room, ready, act)
+                    let (beside, why) = (self.beside(open), self.why(pair));
+                    ask(ui, question, plugins, &beside, why, room, ready, act)
                 });
         }
         ScrollArea::vertical()
@@ -718,7 +727,7 @@ impl View {
                 let both = plugins.iter().all(|plugin| plugin.is_some_and(new));
                 if let Some(why) = self.why(pair) {
                     ui.label(label(if both {
-                        format!("{why} Compare the two sources below before you install both.")
+                        format!("{why} {COMPARE}")
                     } else {
                         why.to_owned()
                     }));
@@ -787,21 +796,28 @@ impl View {
                 let mut installed = installed.iter().filter(|plugin| plugin.id == *id);
                 installed.any(|plugin| plugin.state.as_ref().is_some_and(|s| s.enabled))
             };
-            let (needs, unknown) = match (open.details(p), &open.seen[p as usize]) {
-                (Some(details), _) => {
-                    let note = Some(details.note.clone()).filter(|note| !note.is_empty());
-                    let unknown = note.into_iter().chain(details.gaps.iter().cloned());
-                    (details.needs.as_slice(), unknown.collect())
-                }
-                // The marketplace may still have named some.
-                (None, Some(plugin)) => (
-                    plugin.needs.as_slice(),
-                    vec!["What it adds is not known.".into()],
-                ),
-                (None, None) => Default::default(),
-            };
+            let (needs, unknown): (Vec<&String>, _) =
+                match (open.details(p), &open.seen[p as usize]) {
+                    (Some(details), _) => {
+                        let note = Some(details.note.clone()).filter(|note| !note.is_empty());
+                        let unknown = note.into_iter().chain(details.gaps.iter().cloned());
+                        (details.needs.iter().collect(), unknown.collect())
+                    }
+                    // The marketplace may still have named some.
+                    (None, Some(plugin)) => {
+                        let gaps = plugin.along.gaps(plugin.name());
+                        let unknown =
+                            std::iter::once("What it adds is not known.".into()).chain(gaps);
+                        let needs = match plugin.state {
+                            None => plugin.along.all().collect(),
+                            Some(_) => plugin.along.needs.iter().collect(),
+                        };
+                        (needs, unknown.collect())
+                    }
+                    (None, None) => Default::default(),
+                };
             Beside {
-                needs: needs.iter().filter(|id| !on(id)).cloned().collect(),
+                needs: needs.into_iter().filter(|id| !on(id)).cloned().collect(),
                 unknown,
             }
         })
@@ -970,6 +986,7 @@ impl View {
     }
 }
 
+const COMPARE: &str = "Compare the two publishers before you install both.";
 const MOVED: &str =
     "The marketplace changed this plugin just now. Look at it again before you install it.";
 const CONNECTORS: &str = "https://claude.ai/settings/connectors";
@@ -1025,9 +1042,7 @@ fn adds(ui: &mut Ui, p: Provider, details: &Details) {
     }
     if !details.needs.is_empty() {
         fact(ui, "Other plugins", &details.needs.join(", "));
-        ui.label(label(
-            "It needs these. They are installed and turned on along with it.",
-        ));
+        ui.label(label("These are installed and turned on along with it."));
     }
     for gap in &details.gaps {
         ui.colored_label(colors().warn, gap);
@@ -1067,11 +1082,13 @@ struct Beside {
     unknown: Vec<String>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn ask(
     ui: &mut Ui,
     question: &Question,
     plugins: [Option<&Plugin>; 2],
     beside: &[Beside; 2],
+    why: Option<&str>,
     room: f32,
     ready: [bool; 2],
     act: &mut Option<Act>,
@@ -1133,6 +1150,9 @@ fn ask(
             ui.set_width(ui.available_width());
             ui.strong(heading);
             ui.label(text);
+            if let Some(why) = why.filter(|_| chosen.len() == 2) {
+                ui.label(format!("{why} {COMPARE}"));
+            }
             let facts = ScrollArea::vertical()
                 .id_salt(("plugin question", runs))
                 .max_height((room * 0.35).clamp(70., 240.))
@@ -1147,7 +1167,12 @@ fn ask(
                     }
                     for (p, plugin) in &chosen {
                         if question.change == Change::Install && !runs {
-                            let from = format!("{} · {}", plugin.id, plugin.source.describe());
+                            let by = match plugin.publisher.as_str() {
+                                "" => "Publisher not stated",
+                                by => by,
+                            };
+                            let from =
+                                format!("{} · {by} · {}", plugin.id, plugin.source.describe());
                             fact(ui, p.name(), &from);
                         }
                         if !matches!(question.change, Change::Install | Change::TurnOn) {
@@ -1163,7 +1188,7 @@ fn ask(
                                 ),
                             );
                         }
-                        if question.change == Change::Install && !runs {
+                        if !runs {
                             for text in unknown {
                                 ui.colored_label(colors().warn, text);
                             }
@@ -1345,8 +1370,15 @@ impl App {
         open.asked[i] = asked;
         open.looks[i] = Some(Look::Loading);
         open.seen[i] = Some(plugin.clone());
-        // An answer to what was there before is not an answer to this.
-        open.question = None;
+        // An answer to what was there before is not an answer to this. A question about the other
+        // side stays.
+        if open
+            .question
+            .as_ref()
+            .is_some_and(|question| question.sides[i])
+        {
+            open.question = None;
+        }
         let (stop, working) = (open.stop.clone(), self.plugins.working.clone());
         self.plugin_work(ctx, p, move |info| {
             let result = crate::plugins::details(p, info, &plugin, &stop);
@@ -1369,7 +1401,8 @@ impl App {
         let now = &side.plugins[now];
         let offered = |plugin: &Plugin| {
             let version = plugin.version.clone();
-            (plugin.source.clone(), plugin.needs.clone(), version)
+            let (source, remote) = (plugin.source.clone(), plugin.remote.clone());
+            (source, remote, plugin.along.clone(), version)
         };
         let moved = now.state.is_none() && seen.state.is_none() && offered(now) != offered(seen);
         if moved {
@@ -1407,7 +1440,13 @@ impl App {
             };
             let change = question.change;
             side.changing = Some((review.plugin.id.clone(), change));
-            side.named = [&review.needs[..], &review.plugin.needs].concat();
+            // As the question named them, also when the details were not known.
+            let along = &review.plugin.along;
+            side.named = match change {
+                Change::Install => along.all().cloned().collect(),
+                _ => along.needs.clone(),
+            };
+            side.named.extend(review.needs.iter().cloned());
             side.turn += 1;
             side.result = None;
             side.accounts.clear();

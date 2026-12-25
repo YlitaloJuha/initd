@@ -20,6 +20,9 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
+/// For work that is not cancelled.
+static NEVER: AtomicBool = AtomicBool::new(false);
+
 /// Where the files of a plugin come from.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) enum Source {
@@ -79,6 +82,34 @@ pub(crate) struct State {
     pub fixed: Option<&'static str>,
 }
 
+/// The plugins that come along with another one, by id.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Along {
+    /// Installed and turned on whenever it is.
+    pub needs: Vec<String>,
+    /// Installed with it once, and it works without them.
+    pub options: Vec<String>,
+    /// What stands there and is no name that initd knows how to read.
+    pub unread: Vec<String>,
+}
+impl Along {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Those that a new installation brings.
+    pub fn all(&self) -> impl Iterator<Item = &String> {
+        self.needs.iter().chain(&self.options)
+    }
+
+    pub fn gaps(&self, id: &str) -> impl Iterator<Item = String> {
+        self.unread.iter().map(move |text| {
+            format!("{id} names another plugin in a way that initd cannot read: {text}")
+        })
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Plugin {
@@ -98,9 +129,12 @@ pub(crate) struct Plugin {
     /// The file of a marketplace on this computer, which Codex asks for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub market: Option<PathBuf>,
-    /// Other plugins that the marketplace says it needs, by id.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub needs: Vec<String>,
+    /// What Codex calls a plugin that it keeps itself. Two of them can have the same `id`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
+    /// The other plugins that the marketplace names for it.
+    #[serde(skip_serializing_if = "Along::is_empty")]
+    pub along: Along,
     /// Why the provider does not let you install it.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub refused: String,
@@ -277,7 +311,7 @@ impl Cli {
 
 pub(crate) fn installed(p: Provider, info: &Installation) -> Result<Vec<Plugin>> {
     let mut plugins = match p {
-        Provider::Claude => claude::installed(info),
+        Provider::Claude => claude::installed(info, &NEVER),
         Provider::Codex => codex::installed(info),
     }?;
     plugins.iter_mut().for_each(Plugin::index);
@@ -318,7 +352,7 @@ pub(crate) fn details(
 ) -> Result<Details> {
     match p {
         Provider::Claude => claude::details(info, plugin, cancel),
-        Provider::Codex => codex::details(info, plugin),
+        Provider::Codex => codex::details(info, plugin, cancel),
     }
 }
 
@@ -330,7 +364,7 @@ fn moved(p: Provider, info: &Installation, review: &Review) -> Result<Option<Plu
     }?;
     now.index();
     let seen = &review.plugin;
-    let same = now.source == seen.source && now.needs == seen.needs && marks == review.marks;
+    let same = now.source == seen.source && now.along == seen.along && marks == review.marks;
     Ok((!same).then_some(now))
 }
 
@@ -357,6 +391,10 @@ pub(crate) fn change(
     }
     let mut outcome = match p {
         Provider::Claude => claude::change(info, plugin, change, accept),
+        // What is installed can be another one of the same name than the list shows.
+        Provider::Codex if change == Change::Remove => {
+            codex::change(info, state.unwrap_or(plugin), change)
+        }
         Provider::Codex => codex::change(info, plugin, change),
     }?;
     let now = installed(p, info).with_context(|| {
@@ -431,8 +469,8 @@ pub(crate) fn pairs(claude: &[Plugin], codex: &[Plugin]) -> Vec<(String, String,
         };
         for codex in theirs {
             let mut same = of(codex);
-            // Where the files come from is a fact. An address in a description is only a claim,
-            // which counts when nobody else makes it.
+            // Where Claude gets the files is a fact, so such a plugin beats one that only names the
+            // address. A claim on both sides counts when nobody else makes it.
             if same.iter().any(|(_, evidence)| evidence.proven) {
                 same.retain(|(_, evidence)| evidence.proven);
             } else if same.len() > 1 {
@@ -472,7 +510,9 @@ fn evidence(claude: &Plugin, codex: &Plugin) -> Option<Evidence> {
         if theirs[1].as_ref() == Some(&ours) {
             return Some(Evidence {
                 proven: true,
-                text: format!("Claude gets it from {ours}, which Codex names as its website."),
+                text: format!(
+                    "Claude gets it from {ours}, which Codex names as its website. Nobody checks that."
+                ),
             });
         }
     }

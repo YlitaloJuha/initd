@@ -2,7 +2,10 @@
 use super::*;
 use crate::{process::Pipe, provider::claude::STREAM};
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
+use std::{
+    sync::atomic::Ordering::Acquire,
+    time::{Duration, Instant},
+};
 
 const LIST: usize = 64 * 1024 * 1024;
 
@@ -10,8 +13,9 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or_default()
 }
 
-fn list(cli: &Cli, args: &[&str], seconds: u64) -> Result<Value> {
-    let bytes = process::output(cli.command().args(args), seconds, LIST)
+fn list(cli: &Cli, args: &[&str], seconds: u64, cancel: &AtomicBool) -> Result<Value> {
+    let none = std::process::Stdio::null();
+    let bytes = process::read_output(cli.command().args(args), seconds, LIST, none, cancel)
         .context("Claude Code could not list its plugins. An older version may need an update")?;
     read(&bytes).context("Claude Code sent a list that initd cannot read")
 }
@@ -21,9 +25,9 @@ fn read(bytes: &[u8]) -> serde_json::Result<Value> {
     serde_json::from_slice(&process::whole_escapes(bytes))
 }
 
-pub(super) fn installed(info: &Installation) -> Result<Vec<Plugin>> {
+pub(super) fn installed(info: &Installation, cancel: &AtomicBool) -> Result<Vec<Plugin>> {
     let cli = Cli::new(Provider::Claude, info)?;
-    let found = list(&cli, &["plugin", "list", "--json"], 60)?;
+    let found = list(&cli, &["plugin", "list", "--json"], 60, cancel)?;
     Ok(rows(found.as_array().map_or(&[], Vec::as_slice)))
 }
 
@@ -67,16 +71,22 @@ fn rows(found: &[Value]) -> Vec<Plugin> {
 }
 
 pub(super) fn catalogue(info: &Installation) -> Result<Vec<Plugin>> {
-    offered(&Cli::new(Provider::Claude, info)?)
+    offered(&Cli::new(Provider::Claude, info)?, &NEVER)
 }
 
-fn offered(cli: &Cli) -> Result<Vec<Plugin>> {
-    let found = list(cli, &["plugin", "list", "--json", "--available"], 240)?;
+fn offered(cli: &Cli, cancel: &AtomicBool) -> Result<Vec<Plugin>> {
+    let all = ["plugin", "list", "--json", "--available"];
+    let found = list(cli, &all, 240, cancel)?;
     // The marketplaces on this computer know more about their plugins than the list.
-    let markets = list(cli, &["plugin", "marketplace", "list", "--json"], 60)
-        .ok()
-        .map(|markets| manifests(&markets))
-        .unwrap_or_default();
+    let markets = list(
+        cli,
+        &["plugin", "marketplace", "list", "--json"],
+        60,
+        cancel,
+    )
+    .ok()
+    .map(|markets| manifests(&markets))
+    .unwrap_or_default();
     Ok(available(&found["available"], &markets))
 }
 
@@ -146,7 +156,7 @@ fn available(found: &Value, markets: &[Market]) -> Vec<Plugin> {
                 plugins.len() - 1
             });
             let plugin = &mut plugins[i];
-            plugin.needs = needs(&row["dependencies"], &market.name);
+            plugin.along = along(row, &market.name);
             plugin.title = clean(text(row, "displayName"), 80);
             plugin.website = page(text(row, "homepage")).unwrap_or_default();
             let author = &row["author"];
@@ -164,17 +174,44 @@ fn available(found: &Value, markets: &[Market]) -> Vec<Plugin> {
     plugins
 }
 
-/// The ids in a list such as `["a", "b@market", {"name": "c"}]`.
-fn needs(value: &Value, market: &str) -> Vec<String> {
+/// The plugins that a marketplace entry or a `plugin.json` names. Claude Code installs both kinds.
+fn along(row: &Value, market: &str) -> Along {
+    let mut unread = vec![];
+    let mut read = |key: &str| ids(&row[key], market, &mut unread);
+    let (needs, options) = (read("dependencies"), read("optionalDependencies"));
+    Along {
+        needs,
+        options,
+        unread,
+    }
+}
+
+/// The ids in a list such as `["a", "b@market", "c@^1.0", "d@market@^2", {"name": "e"}]`.
+fn ids(value: &Value, market: &str, unread: &mut Vec<String>) -> Vec<String> {
     let mut ids: Vec<String> = vec![];
-    for row in value.as_array().into_iter().flatten() {
-        let name = row.as_str().or(row["name"].as_str()).unwrap_or_default();
+    let rows = match value {
+        Value::Null => &[],
+        Value::Array(rows) => rows.as_slice(),
+        other => std::slice::from_ref(other),
+    };
+    for row in rows {
+        let name = match value {
+            Value::Array(_) => row.as_str().or(row["name"].as_str()).unwrap_or_default(),
+            _ => "",
+        };
+        // The version starts with this mark, and any other end is a marketplace.
+        let name = name.split_once("@^").map_or(name, |(name, _)| name);
         let id = if name.contains('@') {
             name.to_owned()
         } else {
             format!("{name}@{}", row["marketplace"].as_str().unwrap_or(market))
         };
-        if valid_id(&id) && !ids.contains(&id) {
+        if !valid_id(&id) {
+            // One is enough to be careful, and there can be thousands.
+            if unread.len() < 3 {
+                unread.push(clean(&row.to_string(), 80));
+            }
+        } else if !ids.contains(&id) {
             ids.push(id);
         }
     }
@@ -241,12 +278,13 @@ pub(super) fn details(
         if !note.is_empty() {
             return Ok(Details {
                 note: note.into(),
-                needs: plugin.needs.clone(),
+                needs: plugin.along.all().cloned().collect(),
+                gaps: plugin.along.gaps(plugin.name()).collect(),
                 marks,
                 ..Default::default()
             });
         }
-        let dir = files_of(plugin, &files.path().join("0"), cancel)?;
+        let dir = files_of(plugin, files.path(), 0, cancel)?;
         let name = manifest(&dir)
             .and_then(|manifest| manifest["name"].as_str().map(str::to_owned))
             .filter(|name| valid_name(name))
@@ -265,10 +303,7 @@ pub(super) fn details(
     .context("Claude Code could not list what the plugin adds")?;
     let mut details = parts(&String::from_utf8_lossy(&bytes));
     details.marks = marks;
-    let mut wanted = plugin.needs.clone();
-    if let Some(folder) = &folder {
-        wanted.extend(declared(folder, plugin.marketplace()));
-    }
+    let wanted = named(plugin, folder.as_deref(), &mut details.gaps);
     if !wanted.is_empty() {
         needed(
             &cli,
@@ -283,7 +318,32 @@ pub(super) fn details(
     Ok(details)
 }
 
-/// Follow what a plugin needs, as Claude Code installs and turns on all of it along with it.
+/// What a plugin names itself and what its marketplace names for it.
+fn named(plugin: &Plugin, folder: Option<&Path>, gaps: &mut Vec<String>) -> Vec<String> {
+    let mut along = plugin.along.clone();
+    let file = folder.map(|folder| folder.join(MANIFEST));
+    if let Some(file) = file.filter(|file| file.symlink_metadata().is_ok()) {
+        // With a file of its own, only that one counts for what it can do without.
+        along.options.clear();
+        match source::small(&file, 1024 * 1024).and_then(|bytes| read(&bytes).ok()) {
+            Some(manifest) => {
+                let own = self::along(&manifest, plugin.marketplace());
+                along.needs.extend(own.needs);
+                along.options.extend(own.options);
+                along.unread.extend(own.unread);
+            }
+            None => along.unread.push(MANIFEST.into()),
+        }
+    }
+    gaps.extend(along.gaps(plugin.name()));
+    if plugin.state.is_some() {
+        // Turning it on again does not bring back what the user removed.
+        along.options.clear();
+    }
+    along.all().cloned().collect()
+}
+
+/// Follow what a plugin brings along, as Claude Code installs and turns on all of it.
 /// Its own report does not say so.
 fn needed(
     cli: &Cli,
@@ -294,8 +354,8 @@ fn needed(
     cancel: &AtomicBool,
     details: &mut Details,
 ) -> Result<()> {
-    let here = installed(info)?;
-    let offered = offered(cli)?;
+    let here = installed(info, cancel)?;
+    let offered = offered(cli, cancel)?;
     let mut wanted: std::collections::VecDeque<_> = wanted.into();
     while let Some(id) = wanted.pop_front() {
         if id == plugin.id || details.needs.contains(&id) {
@@ -304,44 +364,52 @@ fn needed(
         if details.needs.len() == MOST_NEEDED {
             details
                 .gaps
-                .push("It needs more plugins than initd follows.".into());
+                .push("It brings more plugins than initd follows.".into());
             break;
         }
         details.needs.push(id.clone());
         let entry = offered.iter().find(|other| other.id == id);
-        let folder = if let Some(there) = here.iter().find(|other| other.id == id) {
-            there.folder.clone().context("not known")
-        } else if let Some(entry) = entry {
-            details.marks.push((id.clone(), mark(entry)?));
-            let place = files.join(details.needs.len().to_string());
-            files_of(entry, &place, cancel)
-        } else {
-            details.gaps.push(format!(
-                "It needs {id}, which is in none of your marketplaces."
-            ));
-            continue;
-        };
-        wanted.extend(entry.into_iter().flat_map(|entry| entry.needs.clone()));
-        match folder {
-            Ok(folder) => {
-                let market = id.split_once('@').map_or("", |(_, market)| market);
-                wanted.extend(declared(&folder, market));
+        let there = here.iter().find(|other| other.id == id);
+        let (folder, entry) = match (there, entry) {
+            (Some(there), entry) => {
+                let along = entry.map(|entry| entry.along.clone()).unwrap_or_default();
+                let known = Plugin {
+                    along,
+                    ..there.clone()
+                };
+                (there.folder.clone().context("not known"), known)
             }
-            Err(_) => details
+            (None, Some(entry)) => {
+                details.marks.push((id.clone(), mark(entry)?));
+                let place = details.needs.len();
+                (files_of(entry, files, place, cancel), entry.clone())
+            }
+            (None, None) => {
+                details.gaps.push(format!(
+                    "It names {id}, which is in none of your marketplaces."
+                ));
+                continue;
+            }
+        };
+        ensure!(!cancel.load(Acquire), "Cancelled");
+        if folder.is_err() {
+            details
                 .gaps
-                .push(format!("initd could not read what {id} needs in turn.")),
+                .push(format!("initd could not read what {id} brings in turn."));
         }
+        wanted.extend(named(&entry, folder.ok().as_deref(), &mut details.gaps));
     }
     Ok(())
 }
 
-/// The files of a plugin that is not installed.
-fn files_of(plugin: &Plugin, dir: &Path, cancel: &AtomicBool) -> Result<PathBuf> {
+/// The files of a plugin that is not installed. They stay in `all` until the look is over.
+fn files_of(plugin: &Plugin, all: &Path, place: usize, cancel: &AtomicBool) -> Result<PathBuf> {
     match &plugin.source {
         Source::Folder(path) => Ok(path.clone()),
         Source::Git { url, path, commit } => {
-            std::fs::create_dir(dir)?;
-            source::fetch(plugin.name(), (url, path, commit), dir, cancel)
+            let dir = all.join(place.to_string());
+            std::fs::create_dir(&dir)?;
+            source::fetch(plugin.name(), (url, path, commit), (all, &dir), cancel)
         }
         _ => bail!("Its files cannot be read before you install it"),
     }
@@ -354,7 +422,7 @@ fn mark(plugin: &Plugin) -> Result<String> {
         Source::Folder(path) if path.is_dir() => source::digest(path)?,
         _ => None,
     };
-    Ok(format!("{:?} {:?} {files:?}", plugin.source, plugin.needs))
+    Ok(format!("{:?} {:?} {files:?}", plugin.source, plugin.along))
 }
 
 pub(super) fn again(
@@ -374,16 +442,10 @@ pub(super) fn again(
     ))
 }
 
-fn manifest(dir: &Path) -> Option<Value> {
-    read(&source::small(
-        &dir.join(".claude-plugin/plugin.json"),
-        1024 * 1024,
-    )?)
-    .ok()
-}
+const MANIFEST: &str = ".claude-plugin/plugin.json";
 
-fn declared(dir: &Path, market: &str) -> Vec<String> {
-    manifest(dir).map_or(vec![], |manifest| needs(&manifest["dependencies"], market))
+fn manifest(dir: &Path) -> Option<Value> {
+    read(&source::small(&dir.join(MANIFEST), 1024 * 1024)?).ok()
 }
 
 /// Read the report that `claude plugin details` prints for people.
@@ -703,11 +765,38 @@ mod reading {
 
     #[test]
     fn needed_plugins_are_found_in_every_form() {
-        let found = needs(
-            &json!(["a", "b@other", {"name":"c","version":"^1"}, {"name":"d","marketplace":"o"}, "--x", "a", 3]),
+        let found = along(
+            &json!({
+                "dependencies": ["a", "b@other", {"name":"c","version":"^1"},
+                    {"name":"d","marketplace":"o"}, "e@^1.0.0", "f@other@^1.0.0 || ^2", "a"],
+                "optionalDependencies": ["g@^3"]
+            }),
             "m",
         );
-        assert_eq!(found, ["a@m", "b@other", "c@m", "d@o"]);
+        let needs = ["a@m", "b@other", "c@m", "d@o", "e@m", "f@other"];
+        assert_eq!(found.needs, needs);
+        assert_eq!(found.options, ["g@m"]);
+        assert!(found.unread.is_empty());
+        // Silence about the rest would look like there is nothing.
+        for odd in [
+            json!(["a", "x@~1"]),
+            json!(["a", "--x"]),
+            json!(["a", 3]),
+            json!(["a", {"plugin":"x"}]),
+            json!(["a", ["x"]]),
+            json!(["a", ""]),
+        ] {
+            for key in ["dependencies", "optionalDependencies"] {
+                let found = along(&json!({ key: odd }), "m");
+                assert!(found.all().eq(["a@m"]) && found.unread.len() == 1, "{odd}");
+            }
+        }
+        for odd in [json!("a"), json!({"a":"^1"}), json!(3)] {
+            let found = along(&json!({"dependencies": odd}), "m");
+            assert!(found.all().next().is_none() && found.unread.len() == 1);
+        }
+        let many = along(&json!({"dependencies": vec![3; 1000]}), "m");
+        assert_eq!(many.unread.len(), 3);
     }
 
     #[test]

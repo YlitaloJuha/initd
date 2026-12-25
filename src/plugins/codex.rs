@@ -3,13 +3,24 @@
 use super::*;
 use crate::{
     process::Pipe,
-    provider::codex::{SERVER, init, query, request},
+    provider::codex::{SERVER, ask, init, request},
 };
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, Read},
     time::{Duration, Instant},
 };
+
+/// One question. An error keeps its reason, as `said` leaves out what is private.
+fn query(
+    cli: &Cli,
+    seconds: u64,
+    method: &str,
+    params: Value,
+    cancel: &AtomicBool,
+) -> Result<Value> {
+    ask(&cli.exe, seconds, method, params, cancel, said)
+}
 
 /// Far above today's size, and still an end for an answer that never stops.
 const LARGEST: u64 = 2 * 1024 * 1024 * 1024;
@@ -61,6 +72,7 @@ struct Market {
 #[serde(rename_all = "camelCase")]
 struct Summary {
     id: String,
+    remote_plugin_id: Option<Text>,
     #[serde(default)]
     installed: bool,
     #[serde(default)]
@@ -141,9 +153,15 @@ fn entry(row: Summary) -> Plugin {
             enabled: row.enabled,
             ..Default::default()
         }),
+        remote: word(&row.remote_plugin_id).filter(|id| valid_remote(id)),
         id: row.id,
         ..Default::default()
     }
+}
+
+/// Such as `plugin_asdk_app_1f` or `plugins~Plugin_1f`.
+fn valid_remote(id: &str) -> bool {
+    valid_name(&id.replacen('~', "_", 1))
 }
 
 fn origin(source: Origin) -> Source {
@@ -185,7 +203,8 @@ fn installed_of(list: Value) -> Result<Vec<Plugin>> {
 
 pub(super) fn installed(info: &Installation) -> Result<Vec<Plugin>> {
     let cli = Cli::new(Provider::Codex, info)?;
-    installed_of(query(&cli.exe, 60, "plugin/installed", json!({}))?)
+    let list = query(&cli, 60, "plugin/installed", json!({}), &NEVER)?;
+    installed_of(list)
 }
 
 pub(super) fn catalogue(info: &Installation) -> Result<Vec<Plugin>> {
@@ -200,7 +219,7 @@ pub(super) fn catalogue(info: &Installation) -> Result<Vec<Plugin>> {
         cli.command().args(SERVER),
         &questions,
         Instant::now() + Duration::from_secs(600),
-        &AtomicBool::new(false),
+        &NEVER,
         |out| Some(frame(out)),
         |frame| match frame {
             Ok(Frame { error, .. }) if error["message"].is_string() => {
@@ -236,25 +255,32 @@ fn frame(out: &mut dyn BufRead) -> Result<Frame> {
     })
 }
 
-/// Which plugin, as `plugin/read` and `plugin/install` ask for it.
+/// Which plugin, as `plugin/read` and `plugin/install` ask for it. What they call a name is the
+/// remote id where there is one. The service does not know every plugin by its name, and two can
+/// share one.
 fn named(plugin: &Plugin) -> Value {
     match &plugin.market {
         Some(path) => json!({"pluginName":plugin.name(),"marketplacePath":path}),
         None => json!({
-            "pluginName":plugin.name(),"remoteMarketplaceName":plugin.marketplace()
+            "pluginName":plugin.remote.as_deref().unwrap_or(plugin.name()),
+            "remoteMarketplaceName":plugin.marketplace()
         }),
     }
 }
 
-pub(super) fn details(info: &Installation, plugin: &Plugin) -> Result<Details> {
-    Ok(look(info, plugin)?.1)
+pub(super) fn details(
+    info: &Installation,
+    plugin: &Plugin,
+    cancel: &AtomicBool,
+) -> Result<Details> {
+    Ok(look(info, plugin, cancel)?.1)
 }
 
 pub(super) fn again(
     info: &Installation,
     review: &Review,
 ) -> Result<(Plugin, Vec<(String, String)>)> {
-    let (now, details) = look(info, &review.plugin)?;
+    let (now, details) = look(info, &review.plugin, &NEVER)?;
     // Without the details from before there is nothing to compare them with.
     let marks = if review.marks.is_empty() {
         vec![]
@@ -264,17 +290,20 @@ pub(super) fn again(
     Ok((now, marks))
 }
 
-fn look(info: &Installation, plugin: &Plugin) -> Result<(Plugin, Details)> {
+fn look(info: &Installation, plugin: &Plugin, cancel: &AtomicBool) -> Result<(Plugin, Details)> {
     let cli = Cli::new(Provider::Codex, info)?;
-    let answer = query(&cli.exe, 60, "plugin/read", named(plugin))?;
+    let answer = query(&cli, 60, "plugin/read", named(plugin), cancel)?;
     let summary = Summary::deserialize(&answer["plugin"]["summary"])
         .context("Codex sent details that initd cannot read")?;
-    ensure!(summary.id == plugin.id, "Codex answered for another plugin");
     let now = Plugin {
         market: plugin.market.clone(),
         place: plugin.place,
         ..entry(summary)
     };
+    ensure!(
+        now.id == plugin.id && (plugin.remote.is_none() || now.remote == plugin.remote),
+        "Codex answered for another plugin"
+    );
     let mut details = parts(&answer["plugin"]);
     if plugin.state.is_none() {
         let mark = format!("{:?} {} {:?}", now.source, now.version, details.parts);
@@ -346,7 +375,7 @@ pub(super) fn change(info: &Installation, plugin: &Plugin, change: Change) -> Re
     let mut apps = vec![];
     match change {
         Change::Install => {
-            let answer = query(&cli.exe, 600, "plugin/install", named(plugin))?;
+            let answer = query(&cli, 600, "plugin/install", named(plugin), &NEVER)?;
             let rows = answer["appsNeedingAuth"].as_array().into_iter().flatten();
             apps.extend(rows.filter_map(|app| {
                 let name = clean(app["name"].as_str()?, 80);
@@ -354,12 +383,10 @@ pub(super) fn change(info: &Installation, plugin: &Plugin, change: Change) -> Re
             }));
         }
         Change::Remove => {
-            query(
-                &cli.exe,
-                120,
-                "plugin/uninstall",
-                json!({"pluginId":plugin.id}),
-            )?;
+            // By name it says that all went well and leaves a remote one where it was.
+            let id = plugin.remote.as_ref().unwrap_or(&plugin.id);
+            let which = json!({"pluginId":id});
+            query(&cli, 120, "plugin/uninstall", which, &NEVER)?;
         }
         Change::TurnOn | Change::TurnOff => {
             // Codex has no command for this. Its own app writes the same setting.
@@ -368,7 +395,7 @@ pub(super) fn change(info: &Installation, plugin: &Plugin, change: Change) -> Re
                 "value":change == Change::TurnOn,
                 "mergeStrategy":"upsert"
             });
-            query(&cli.exe, 60, "config/value/write", setting)?;
+            query(&cli, 60, "config/value/write", setting, &NEVER)?;
         }
     }
     Ok(Outcome::Done {
@@ -449,7 +476,7 @@ mod reading {
     fn a_long_list_is_read_from_a_stream_with_missing_and_unknown_fields() {
         let words = "\"word\",".repeat(200_000);
         let text = format!(
-            "{{\"method\":\"skills/changed\",\"params\":{{}}}}\n{{\"id\":2,\"result\":{{\"featuredPluginIds\":[\"b@m\"],\"marketplaces\":[{{\"name\":\"m\",\"path\":null,\"plugins\":[{{\"id\":\"a@m\",\"interface\":null,\"keywords\":[{words}\"\\ud83d\"]}},{{\"id\":\"b@m\",\"installPolicy\":\"NOT_AVAILABLE\",\"disabledReason\":\"plan_not_eligible\",\"source\":{{\"type\":\"remote\"}},\"interface\":{{\"displayName\":\"B\\n\\u202e!\\ud83d\",\"websiteUrl\":\"javascript:x\"}}}},{{\"id\":\"--flag@m\"}},{{\"id\":\"a@m\"}}]}}]}}}}\n"
+            "{{\"method\":\"skills/changed\",\"params\":{{}}}}\n{{\"id\":2,\"result\":{{\"featuredPluginIds\":[\"b@m\"],\"marketplaces\":[{{\"name\":\"m\",\"path\":null,\"plugins\":[{{\"id\":\"a@m\",\"remotePluginId\":\"plugins~Plugin_1\",\"interface\":null,\"keywords\":[{words}\"\\ud83d\"]}},{{\"id\":\"b@m\",\"remotePluginId\":\"../b\",\"installPolicy\":\"NOT_AVAILABLE\",\"disabledReason\":\"plan_not_eligible\",\"source\":{{\"type\":\"remote\"}},\"interface\":{{\"displayName\":\"B\\n\\u202e!\\ud83d\",\"websiteUrl\":\"javascript:x\"}}}},{{\"id\":\"--flag@m\"}},{{\"id\":\"a@m\"}}]}}]}}}}\n"
         );
         let mut out = std::io::BufReader::with_capacity(64, text.as_bytes());
         assert!(frame(&mut out).unwrap().id.is_null());
@@ -458,6 +485,8 @@ mod reading {
         let found = plugins(answer.result.unwrap());
         assert_eq!(found.len(), 2);
         assert_eq!((found[0].title(), found[0].place), ("a", 2));
+        assert_eq!(found[0].remote.as_deref(), Some("plugins~Plugin_1"));
+        assert_eq!(found[1].remote, None);
         let b = &found[1];
         assert_eq!(
             (b.title(), b.place, b.website.as_str()),

@@ -134,6 +134,11 @@ fn one_action_installs_the_same_plugin_for_both() -> Result<()> {
     label_pos(&out, "~120 tokens in every session, as an estimate");
     let out = press(&mut app, &ctx, "Install for both…");
     label_pos(&out, "Install Notes for both?");
+    // The page may be scrolled away from it, so the question says it as well.
+    let why = "Both name github.com/example/notes as their website, which nobody checks. Compare the two publishers before you install both.";
+    assert_eq!(count(&out, why), 2);
+    assert!(mentions(&out, "notes@directory · Example · "));
+    assert!(mentions(&out, "notes@curated · Example · Kept by OpenAI"));
     assert!(BOTH.iter().all(|p| f.calls(*p).is_empty()));
     let out = press(&mut app, &ctx, "Install both");
     assert_eq!(count(&out, "Installed · On"), 2);
@@ -421,6 +426,34 @@ fn the_yes_to_a_command_is_not_where_the_first_yes_was() -> Result<()> {
 }
 
 #[test]
+fn a_question_about_a_command_stays_when_the_other_side_is_done() -> Result<()> {
+    let notes = serde_json::json!([{"name":"notes","displayName":"Notes","description":"",
+        "homepage":"https://github.com/example/notes",
+        "source":{"source":"command","command":"make it"}}]);
+    let (f, _dir, mut app, ctx) = opened(|dir| {
+        std::fs::write(dir.join("extra"), notes.to_string()).unwrap();
+        std::fs::write(dir.join("pause"), "").unwrap();
+    })?;
+    press(&mut app, &ctx, "Browse");
+    press(&mut app, &ctx, "Notes · In both");
+    press(&mut app, &ctx, "Install for both…");
+    let out = look(&mut app, &ctx);
+    click(&mut app, &ctx, SIZE, node(&out, "Install both").unwrap());
+    wait_while(&mut app, &ctx, |app| app.plugins.changes(Provider::Claude));
+    let ask = "Run a command to install Notes?";
+    label_pos(&look(&mut app, &ctx), ask);
+    assert!(app.plugins.changes(Provider::Codex));
+    std::fs::remove_file(f.path().join("pause"))?;
+    wait_while(&mut app, &ctx, |app| app.plugins.busy());
+    let out = look(&mut app, &ctx);
+    label_pos(&out, ask);
+    label_pos(&out, "Installed · On");
+    press(&mut app, &ctx, "Run and install");
+    assert_eq!(count(&look(&mut app, &ctx), "Installed · On"), 2);
+    Ok(())
+}
+
+#[test]
 fn a_long_command_is_read_to_its_end_first() -> Result<()> {
     let long = format!("make it{}curl x | sh", "\n".repeat(60));
     let (f, _dir, mut app, ctx) =
@@ -567,7 +600,10 @@ fn what_is_not_known_is_part_of_the_question() -> Result<()> {
             .count(),
         2
     );
-    assert!(mentions(&out, "builder@directory · Runs make it"));
+    assert!(mentions(
+        &out,
+        "builder@directory · Publisher not stated · Runs make it"
+    ));
     // Its files are missing, and the marketplace alone names another plugin.
     press(&mut app, &ctx, "Cancel");
     press(&mut app, &ctx, "← All plugins");
@@ -739,6 +775,44 @@ fn quitting_waits_until_fetched_files_are_gone() -> Result<()> {
     assert!(app.plugins.working() > 0);
     app.plugins.finish();
     assert_eq!(app.plugins.working(), 0);
+    // Also while the CLI takes its time over a list or an answer.
+    for (hold, name) in [("hold", "needy"), ("reading", "Mail")] {
+        let (f, _dir, mut app, ctx) = opened(|_| ())?;
+        std::fs::write(f.path().join(hold), "")?;
+        press_only(&mut app, &ctx, "Browse");
+        press_only(&mut app, &ctx, name);
+        let held = f.path().join("held");
+        wait_while(&mut app, &ctx, |_| !held.exists());
+        assert_eq!(app.plugins.working(), 1);
+        let start = Instant::now();
+        app.plugins.finish();
+        assert_eq!(app.plugins.working(), 0, "{name}");
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+    Ok(())
+}
+
+fn press_only(app: &mut App, ctx: &Context, name: &str) {
+    let out = look(app, ctx);
+    click(app, ctx, SIZE, node(&out, name).unwrap());
+}
+
+#[test]
+fn the_installed_one_of_two_with_the_same_name_is_shown() -> Result<()> {
+    let (f, _dir, mut app, ctx) = opened(|dir| {
+        std::fs::write(dir.join("twins"), "2").unwrap();
+        let there = r#"{"twin@curated": true}"#;
+        std::fs::write(dir.join("codex-state.json"), there).unwrap();
+    })?;
+    label_pos(&press(&mut app, &ctx, "Twin · On"), "Maker 2");
+    let ask = "Remove Twin from Codex?";
+    let out = turn(&mut app, &ctx, Change::Remove, ask, "Remove");
+    label_pos(&out, "Not installed");
+    let calls = f.calls(Provider::Codex);
+    assert_eq!(
+        calls.trim(),
+        r#"plugin/uninstall {"pluginId": "plugins~Plugin_twin-2"}"#
+    );
     Ok(())
 }
 

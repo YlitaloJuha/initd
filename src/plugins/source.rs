@@ -20,25 +20,26 @@ const LIMITS: Limits = Limits {
     files: 50_000,
 };
 
-/// The folder of the plugin inside `dir`, at the exact commit of the marketplace.
+/// The folder of the plugin inside `dir`, at the exact commit of the marketplace. All that is
+/// fetched to look at one plugin is in `all` and shares one limit.
 pub(super) fn fetch(
     name: &str,
     (url, path, commit): (&str, &str, &str),
-    dir: &Path,
+    (all, dir): (&Path, &Path),
     cancel: &AtomicBool,
 ) -> Result<PathBuf> {
     ensure!(
         page(url).is_some() && !url.contains(['?', '#']),
         "Its source is not a public web address"
     );
-    get(&LIMITS, name, (url, path, commit), dir, cancel)
+    get(&LIMITS, name, (url, path, commit), (all, dir), cancel)
 }
 
 fn get(
     limits: &Limits,
     name: &str,
     (url, path, commit): (&str, &str, &str),
-    dir: &Path,
+    (all, dir): (&Path, &Path),
     cancel: &AtomicBool,
 ) -> Result<PathBuf> {
     ensure!(
@@ -58,7 +59,7 @@ fn get(
     let run = |args: &[&str]| -> Result<()> {
         let mut git = git(&exe, &root, &own, limits.scheme)?;
         git.args(args);
-        guarded(&files, limits, cancel, |stop| {
+        guarded(all, limits, cancel, |stop| {
             // Git repeats what the server says, and that can be made to look like a word of ours.
             process::read_output(&mut git, 60, 64 * 1024, std::process::Stdio::null(), stop)
                 .map(|_| ())
@@ -304,10 +305,21 @@ mod fetching {
         path: &str,
         limits: &Limits,
     ) -> Result<(PathBuf, tempfile::TempDir)> {
-        let dir = tempfile::tempdir()?;
+        let all = tempfile::tempdir()?;
+        Ok((take_into(all.path(), "0", repo, name, path, limits)?, all))
+    }
+    fn take_into(
+        all: &Path,
+        place: &str,
+        repo: &Repo,
+        name: &str,
+        path: &str,
+        limits: &Limits,
+    ) -> Result<PathBuf> {
+        let dir = all.join(place);
+        fs::create_dir(&dir)?;
         let from = (repo.url.as_str(), path, repo.commit.as_str());
-        let folder = get(limits, name, from, dir.path(), &AtomicBool::new(false))?;
-        Ok((folder, dir))
+        get(limits, name, from, (all, &dir), &AtomicBool::new(false))
     }
 
     #[test]
@@ -391,6 +403,18 @@ mod fetching {
         let error = guarded(dir.path(), &small, &AtomicBool::new(false), work).unwrap_err();
         assert!(std::time::Instant::now() < end);
         assert!(error.to_string().contains("too large"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_plugin_and_what_it_brings_share_one_limit() -> Result<()> {
+        let repo = repo(|root| fs::write(root.join("zeros"), vec![0; 3 * 1024 * 1024]).unwrap());
+        let all = tempfile::tempdir()?;
+        let take = |place| take_into(all.path(), place, &repo, "p", "", &LOCAL);
+        take("0")?;
+        take("1")?;
+        let error = take("2").unwrap_err().to_string();
+        assert!(error.contains("too large"), "{error}");
         Ok(())
     }
 

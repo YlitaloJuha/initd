@@ -81,6 +81,8 @@ def claude_plugin(args):
                     time.sleep(0.01)
             return print(json.dumps(rows))
         # The real list takes seconds. A test can hold it.
+        if (HERE / "hold").exists():
+            (HERE / "held").touch()
         while (HERE / "hold").exists():
             time.sleep(0.01)
         ids = [(f"{row['name']}@directory", row) for row in manifest()]
@@ -118,7 +120,8 @@ def change(args, state):
         return sys.exit(1)
     command = HERE / "command"
     command = command.read_text() if command.exists() else "make it --now"
-    if name == "builder" and action == "install" and not accepted:
+    asks = [row["name"] for row in manifest() if "command" in row["source"]]
+    if name in asks and action == "install" and not accepted:
         send(outcome="failed", failureCode="command_source_refused", message="Needs a yes",
              shownCommand=dict(command=command, sha256=HASH))
         return sys.exit(1)
@@ -172,13 +175,22 @@ def claude(args):
 # Codex
 
 def codex_rows():
-    def row(name, title, site, **extra):
+    def row(name, title, site, remote=None, **extra):
         id = f"{name}@curated"
-        return dict(id=id, name=name, installed=id in installed(), enabled=installed().get(id, False),
+        return dict(id=id, name=name, remotePluginId=remote or f"plugins~Plugin_{name}",
+                    installed=id in installed(), enabled=installed().get(id, False),
                     installPolicy="AVAILABLE", source=dict(type="remote"), keywords=["word"] * 50,
                     interface=dict(displayName=title, shortDescription=f"About {title}", developerName="Example",
                                    websiteUrl=site)) | extra
-    return [row("notes", "Notes", NOTES),
+    # Two plugins with one name. The file says which of them is installed.
+    twins = [row("twin", "Twin", None, remote=f"plugins~Plugin_twin-{n}") for n in (1, 2)]
+    file = HERE / "twins"
+    there = file.read_text() or "1" if file.exists() else ""
+    for twin in twins:
+        twin["interface"]["developerName"] = f"Maker {twin['remotePluginId'][-1]}"
+        twin["installed"] = twin["installed"] and twin["remotePluginId"].endswith(there)
+    return (twins if there else []) + [
+            row("notes", "Notes", NOTES),
             row("calendar", "Calendar", "https://other.example"),
             row("mail", "Mail", None),
             row("blocked", "Blocked", None, installPolicy="NOT_AVAILABLE", disabledReason="plan_not_eligible"),
@@ -197,13 +209,19 @@ def codex_answer(method, params):
         keep(state | {id: params["value"]})
         return dict(status="ok")
     if method == "plugin/uninstall":
-        del state[params["pluginId"]]
+        # Codex does nothing and says nothing if it gets a name here.
+        for row in codex_rows():
+            if row["remotePluginId"] == params["pluginId"] and row["installed"]:
+                del state[row["id"]]
         keep(state)
         return {}
     if method == "model/list":
         return dict(data=[])
     assert params["remoteMarketplaceName"] == "curated", (method, params)
-    name = params["pluginName"]
+    row = next((row for row in codex_rows() if row["remotePluginId"] == params["pluginName"]), None)
+    if not row:
+        return None
+    name = row["name"]
     if method == "plugin/install":
         # A test can keep it at work.
         while (HERE / "pause").exists():
@@ -212,9 +230,10 @@ def codex_answer(method, params):
         apps = [dict(name="Mail", installUrl="https://chatgpt.com/apps/mail")] if name == "mail" else []
         return dict(authPolicy="ON_INSTALL", appsNeedingAuth=apps)
     assert method == "plugin/read"
+    if (HERE / "reading").exists():
+        (HERE / "held").touch()
     while (HERE / "reading").exists():
         time.sleep(0.01)
-    row = next(row for row in codex_rows() if row["name"] == name)
     return dict(plugin=dict(summary=row, description="", skills=[dict(name=f"{name}:draft")],
                             hooks=[], mcpServers=[name], apps=[]))
 
@@ -239,7 +258,13 @@ def codex(args):
         elif method != "initialized":
             if method not in ("plugin/list", "plugin/installed", "plugin/read", "model/list"):
                 log(f"{method} {json.dumps(params, sort_keys=True)}")
-            send(id=msg["id"], result=codex_answer(method, params))
+            answer = codex_answer(method, params)
+            if answer is None:
+                address = f"https://chatgpt.com/backend-api/ps/plugins/{params['pluginName']}"
+                send(id=msg["id"], error=dict(code=-32600, message="read remote plugin details: remote plugin "
+                     f'catalog request to {address} failed with status 404 Not Found: {{"detail":"Plugin not found"}}'))
+            else:
+                send(id=msg["id"], result=answer)
 
 
 arguments = sys.argv[1:]
