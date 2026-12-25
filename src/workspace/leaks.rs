@@ -62,7 +62,7 @@ pub(crate) struct Report {
     pub more: bool,
     /// What could not be checked, and why.
     pub unread: Vec<String>,
-    /// The files of a commit that is about to be made, as one ID.
+    /// The files of a commit that is about to be made, as one ID. Every other commit has another.
     pub tree: String,
 }
 impl Report {
@@ -328,6 +328,8 @@ struct Reader {
     lines: Vec<usize>,
     /// The first line of a private key that was there before, right above an added line.
     edge: Option<(Vec<u8>, usize)>,
+    /// Whether that key can go on.
+    open: bool,
     /// The earlier name of a file that only moved.
     from: String,
     found: VecDeque<Part>,
@@ -481,36 +483,52 @@ impl Reader {
                     self.text.extend(edge);
                     self.text.push(b'\n');
                     self.lines.push(at);
+                    self.open = true;
                 }
                 narrow(text, &mut self.text);
                 self.text.push(b'\n');
                 self.lines.push(at);
             } else if let Some((begins, edge)) = scan::edge(text) {
                 self.edge = begins.then(|| (edge.into(), at));
+                self.close(at);
             }
             at += 1;
         }
         self.edge = None;
+        self.close(at);
         Ok(())
+    }
+
+    /// What is added further down is not part of that key.
+    fn close(&mut self, at: usize) {
+        if std::mem::take(&mut self.open) {
+            self.text.extend(b"-----\n");
+            self.lines.push(at);
+        }
     }
 }
 
 /// Adds a line without its zero bytes. Those inside the characters of a Windows text go, and
-/// others stand between two texts of a program.
+/// others stand between two texts of a program. After one with two bytes for each character there
+/// are three, as inside one with four.
 fn narrow(line: &[u8], out: &mut Vec<u8>) {
     if !line.contains(&0) {
         out.extend(line);
         return;
     }
     let mut rest = line.strip_prefix(b"\xff\xfe").unwrap_or(line);
-    let mut last = 0;
+    let (mut last, mut gap) = (0, 0);
     while !rest.is_empty() {
         let zeros = rest.iter().take_while(|b| **b == 0).count();
         rest = &rest[zeros..];
         let next = rest.iter().take_while(|b| **b != 0).count();
-        if last > 0 && next > 0 && !(last == 1 && next == 1 && matches!(zeros, 1 | 3)) {
+        let after = rest[next..].iter().take_while(|b| **b == 0).count();
+        let wide = zeros == 1 || zeros == 3 && (gap == 3 || gap == 0 && after == 3);
+        let joined = last == 1 && next == 1 && wide;
+        if last > 0 && next > 0 && !joined {
             out.push(b' ');
         }
+        gap = if joined { zeros } else { 0 };
         out.extend(&rest[..next]);
         rest = &rest[next..];
         last = next;
@@ -821,6 +839,16 @@ mod tests {
         shop.write("deploy.key", file(&(body("Two") + &body("More"))))?;
         shop.commit("New key")?;
         assert_eq!(shop.found("HEAD~1..HEAD")?, ["deploy.key:1 private key"]);
+        // What is no secret about one key says nothing about the other.
+        let ids = |range| anyhow::Ok(shop.check(range)?.leaks.remove(0).id);
+        let two = ids("HEAD~1..HEAD")?;
+        assert_ne!(ids("HEAD~1")?, two);
+        shop.git(&["switch", "-qc", "side", "HEAD~1"])?;
+        let more = file(&(body("Two") + &body("More"))) + "2\n3\n4\n5\n6\n7\nend\n";
+        shop.write("deploy.key", more)?;
+        shop.commit("New key and more below")?;
+        assert_eq!(ids("HEAD~1..HEAD")?, two);
+        shop.git(&["switch", "-q", "main"])?;
         // A change beside a key is none in it.
         let checksum = body("Sum");
         let text = file(&(body("Two") + &body("More"))).replace("after\n", &checksum);
@@ -834,6 +862,29 @@ mod tests {
         assert_eq!(shop.found("HEAD~3..HEAD~2")?, [""; 0]);
         assert_eq!(shop.found("HEAD~2..HEAD~1")?, ["a.toml:1 private key"]);
         assert_eq!(shop.found("HEAD~1..HEAD")?, [""; 0]);
+        Ok(())
+    }
+
+    #[test]
+    fn another_openssh_key_is_another_find() -> Result<()> {
+        // Made up, but every OpenSSH key of one type begins with the same line.
+        let head = ["-----BEGIN OPENSSH ", "PRIVATE KEY-----"].concat();
+        let same = "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW";
+        let file = |key: &str| {
+            format!(
+                "{head}\n{same}\n{key}Rk2Wm9Xc4Vb8Nj3Lp6Tf1Hd5Gs0Ya\n{}\n",
+                head.replace("BEGIN", "END")
+            )
+        };
+        let shop = Shop::new()?;
+        shop.write("sample.key", file("One"))?;
+        shop.commit("Sample")?;
+        let profile = tempfile::tempdir()?;
+        Fine::add(profile.path(), shop.check("HEAD")?.leaks[0].id)?;
+        shop.write("prod.key", file("Two"))?;
+        let ids = [shop.commit("Real")?];
+        let report = commits(&shop.root, &ids, &Fine::load(profile.path()), &false.into())?;
+        assert_eq!(rows(&report), ["prod.key:1 private key"]);
         Ok(())
     }
 
@@ -863,11 +914,18 @@ mod tests {
         ] {
             shop.write(name, wide(big, size))?;
         }
+        let texts = ["title", "x", &key("36"), "end"].map(|text| {
+            let text = format!("{text}\0");
+            let bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            bytes
+        });
+        shop.write("windows", texts.concat())?;
         shop.commit("Binary")?;
         let two = |name| [1, 2].map(|line| format!("{name}:{line} GitHub token"));
         let mut found = ["a16", "b16", "c32", "d32"].map(two).concat();
         found.push("program:1 GitHub token".into());
         found.push("program:2 AWS access key ID".into());
+        found.push("windows:1 GitHub token".into());
         assert_eq!(shop.found("HEAD")?, found);
         Ok(())
     }

@@ -82,7 +82,7 @@ const KINDS: [(&str, &str); 32] = [
     // The first line alone is not a key. Text that looks for keys has it too. The second form
     // is a whole key file in Base64, as Kubernetes has it.
     (
-        "private key",
+        PRIVATE,
         r#"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:\s|\\+[nr]|["'+,;#*>]|//)*(?:[A-Z][\w-]*: .*\s+)*([A-Za-z0-9+/=]{40,})|\b(LS0tLS1CRUdJTi(?:BQUklWQVRFIEtF|BSU0EgUFJJVkFURSBL|BFQyBQUklWQVRFIEtF|BEU0EgUFJJVkFURSBL|BPUEVOU1NIIFBSSVZBVEUgS0|BFTkNSWVBURUQgUFJJVkFURSBL)[A-Za-z0-9+/=]{20,})"#,
     ),
     (
@@ -101,11 +101,12 @@ const KINDS: [(&str, &str); 32] = [
 const LOGIN: &str = "password in an address";
 const VALUE: &str = "password or token";
 const HEADER: &str = "token in a header";
+const PRIVATE: &str = "private key";
 /// `NAME=value` in a file for settings, where no quotes tell the value from code.
 const SETTING: &str = r#"(?im)^[ \t]*(?:export[ \t]+)?(\w*(?:passw(?:or)?d|pass|pwd|secret|token|key|credentials?)(?:_base)?\d*)[ \t]*=[ \t]*["']?([^\s"'#]{6,})"#;
-/// `name: value` or `name=value` alone on a line of a script or another file for settings. What
-/// has brackets or a dollar sign is made by the script. A very long one is encrypted.
-const LINE: &str = r#"(?im)^[ \t]*(?:-[ \t]+)?(?:(?:export|env|arg|set)[ \t]+)?["']?([\w.-]*(?:passw(?:or)?d|pwd|secret|token|(?:api|access|private|secret)[_-]?key(?:_base)?|credentials?)\d*)["']?[ \t]*[:=][ \t]*["']?([^\s"'`#,;(){}\[\]<>$]{12,200})["']?[ \t]*(?:[ \t]#.*)?\r?$"#;
+/// `name: value` or `name=value` alone on a line of a script, another file for settings or a
+/// message. What has brackets or a dollar sign is made by the script. A very long one is encrypted.
+const LINE: &str = r#"(?im)^[ \t]*(?:[->*][ \t]+)?(?:(?:export|env|arg|set)[ \t]+)?["'`]?([\w.-]*(?:passw(?:or)?d|pwd|secret|token|(?:api|access|private|secret)[_-]?key(?:_base)?|credentials?)\d*)["']?[ \t]*[:=][ \t]*["']?([^\s"'`#,;(){}\[\]<>$]{12,200})["'`]?[ \t]*(?:[ \t]#.*)?\r?$"#;
 
 fn regex(pattern: &str) -> Regex {
     let regex = RegexBuilder::new(pattern).unicode(false).build();
@@ -130,6 +131,14 @@ static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| {
         r"(?i)^(?:[{$%<\[].*|(?:your|change|replace|example|sample|dummy|fake|test|insert|todo|(?:my|some|the)[_.-]).*|pass(?:word|wd)?\d*|pwd|secret|token|none|null|true|false|x+|\*+|\.+)$",
     )
 });
+/// What says where a value is: a path, or a name that a service or workflow knows.
+static PLACE: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r"^(?:arn:|~?/[\w.@-]*[/.]|\.\.?/|[A-Za-z]:[\\/]|refs/|(?:steps|needs|jobs|secrets|inputs|vars|env|matrix|github|var|local|module|data)\.)",
+    )
+});
+static UUID: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"(?i)^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"));
 static NOWHERE: LazyLock<Regex> =
     LazyLock::new(|| regex(r"(?i)(?:^|\.)(?:example(?:\.\w+)?|test|invalid|localhost)$"));
 
@@ -248,6 +257,20 @@ fn words(text: &[u8]) -> bool {
     })
 }
 
+/// Whether the value beside this name is public, or only tells where the secret is.
+fn harmless(name: &[u8], value: &[u8]) -> bool {
+    let name = name.to_ascii_lowercase();
+    let has = |word: &[u8]| name.windows(word.len()).any(|part| part == word);
+    has(b"public") || PLACE.is_match(value) || has(b"credential") && UUID.is_match(value)
+}
+
+/// All of a private key from its first line on. That line alone is the same in many keys.
+fn body(text: &[u8]) -> Vec<u8> {
+    let inside = |b: &&u8| b.is_ascii_alphanumeric() || b"+/=\\\"',;#*> \t\r\n".contains(b);
+    let all = text.iter().take_while(inside);
+    all.filter(|b| !b.is_ascii_whitespace()).copied().collect()
+}
+
 /// Whether so few characters take part that it only shows the form, such as `ghp_xxxx`.
 fn filler(text: &[u8]) -> bool {
     let mut seen = [false; 256];
@@ -256,7 +279,7 @@ fn filler(text: &[u8]) -> bool {
 }
 
 pub(crate) fn text(text: &[u8]) -> Vec<Find> {
-    find(text, None, false)
+    find(text, Some(&LINES), false)
 }
 
 /// The same for the content of a file, whose name tells more about it.
@@ -295,7 +318,16 @@ fn find(text: &[u8], lines: Option<&Regex>, locks: bool) -> Vec<Find> {
                 let bytes = value.as_bytes();
                 let real = match kind {
                     LOGIN => !NOWHERE.is_match(&all[2]) && !PLACEHOLDER.is_match(bytes),
-                    VALUE => !locks && random(bytes) && !bytes.iter().any(|b| b"{}$".contains(b)),
+                    VALUE => {
+                        let from = text[..all.get(0).unwrap().start()].iter().rev();
+                        let from =
+                            from.take_while(|b| b.is_ascii_alphanumeric() || b"_-.".contains(b));
+                        let name = &text[all.get(0).unwrap().start() - from.count()..value.start()];
+                        !locks
+                            && random(bytes)
+                            && !bytes.iter().any(|b| b"{}$".contains(b))
+                            && !harmless(name, bytes)
+                    }
                     HEADER => random(bytes) && !PLACEHOLDER.is_match(bytes),
                     "AWS access key ID" => !bytes.ends_with(b"EXAMPLE") && !filler(bytes),
                     // Names of styles and branches can begin like one.
@@ -325,11 +357,9 @@ fn find(text: &[u8], lines: Option<&Regex>, locks: bool) -> Vec<Find> {
     for all in lines.iter().flat_map(|lines| lines.captures_iter(text)) {
         let (name, value) = (all.get(1).unwrap(), all.get(2).unwrap());
         let bytes = value.as_bytes();
-        let public = name.as_bytes().to_ascii_uppercase();
-        let public = public.windows(6).any(|part| part == b"PUBLIC");
         let set = lines.is_some_and(|lines| std::ptr::eq(lines, &*SETTINGS));
         let real = set || !words(bytes) && random(bytes) && !bytes.windows(3).any(|b| b == b"://");
-        if real && !public && !PLACEHOLDER.is_match(bytes) {
+        if real && !harmless(name.as_bytes(), bytes) && !PLACEHOLDER.is_match(bytes) {
             add(value.range(), name.start(), VALUE);
         }
     }
@@ -338,7 +368,10 @@ fn find(text: &[u8], lines: Option<&Regex>, locks: bool) -> Vec<Find> {
     let finds = found.into_iter().map(|(range, start, kind)| {
         line += text[at..start].iter().filter(|b| **b == b'\n').count();
         at = start;
-        let id = Id::of(&text[range]);
+        let id = match kind {
+            PRIVATE => Id::of(&body(&text[range.start..])),
+            _ => Id::of(&text[range]),
+        };
         Find { line, kind, id }
     });
     finds.collect()
@@ -445,7 +478,10 @@ pub(crate) mod tests {
         }
         let short = b"  POSTGRES_PASSWORD: hunter2xyzABC99 # made up";
         assert_eq!(shown(file("compose.yml", short)), [&*value]);
-        assert_eq!(shown(file(".envrc", b"export API_TOKEN=made-up1")), [value]);
+        assert_eq!(
+            shown(file(".envrc", b"export API_TOKEN=made-up1")),
+            [&*value]
+        );
         for line in [
             "secretName: my-app-tls-2024-prod",
             "secret: my-app-tls-2024-prod",
@@ -455,8 +491,31 @@ pub(crate) mod tests {
             "token: https://auth.company.com/v2/t0k3n9",
             "PUBLIC_TOKEN=Zq7Rk2Wm9Xc4Vb8Nj3",
             "# password: Zq7Rk2Wm9Xc4Vb8Nj3",
+            "secret: arn:aws:secretsmanager:eu-north-1:123456789012:secret:db-Zq7Rk2",
+            "credentials: 3f9a1c7e-5b2d-4046-9f9a-1c7e5b2d8046",
+            "private_key: /etc/keys/Zq7Rk2Wm9Xc4.pem",
+            "private_key: ~/keys/Zq7Rk2Wm9Xc4",
+            "private-key: ./keys/Zq7Rk2Wm9Xc4",
+            "token: steps.auth.outputs.token2a",
+            "secret: refs/keys/Zq7Rk2Wm9Xc4",
+            // In parts, because the stricter script for this repository stops on it.
+            concat!("credentialsId", ": '3f9a1c7e-5b2d-4046-9f9a-1c7e5b2d8046'"),
         ] {
             assert_eq!(shown(file("a.yml", line.as_bytes())), [""; 0], "{line}");
+        }
+        // A password can be made like that too, and can begin with a slash.
+        for line in [
+            "password: 3f9a1c7e-5b2d-4046-9f9a-1c7e5b2d8046",
+            "secret: /Zq7Rk2Wm9Xc4Vb8+Nj3=",
+        ] {
+            assert_eq!(shown(file("a.yml", line.as_bytes())), [&*value], "{line}");
+        }
+        // It names who signed a library.
+        let net = br#"<assemblyIdentity name="A" publicKeyToken="b03f5f7f11d50a3a" />"#;
+        assert_eq!(shown(file("app.config", net)), [""; 0]);
+        for text in ["Set it\n\nDB_PASSWORD=", "Use\n\n- `API_TOKEN="] {
+            let text = format!("{text}{MADE_UP}`\n");
+            assert_eq!(shown(super::text(text.as_bytes())), [format!("3 {VALUE}")]);
         }
         let npm = format!("//r.company.com/:_password={MADE_UP}");
         assert_eq!(shown(file(".npmrc", npm.as_bytes())), ["1 npm token"]);
@@ -480,6 +539,12 @@ pub(crate) mod tests {
             let finds = shown(super::text(text.as_bytes()));
             assert_eq!(finds, [format!("1 {kind}")], "{text}");
         }
+        // Many keys begin with the same line, and the end of a line is not part of one.
+        let id = |text: &str| super::text(text.as_bytes())[0].id;
+        let pem = |last: &str| format!("{begin}\n{body}\n{last}\n");
+        assert_ne!(id(&pem("One")), id(&pem("Two")));
+        assert_eq!(id(&pem("One")), id(&pem("One").replace('\n', "\r\n")));
+        assert_ne!(id(&format!("{kube}\nOne")), id(&format!("{kube}\nTwo")));
         let cert = ["LS0tLS1CRUdJTiBD", "RVJUSUZJQ0FURS0tLS0tCk1J", &body].concat();
         assert!(super::text(format!("client-certificate-data: {cert}").as_bytes()).is_empty());
     }

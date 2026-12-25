@@ -8,6 +8,7 @@ use super::{
 };
 use crate::{provider::interaction::visible, secrets::Fine};
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     fs,
@@ -111,11 +112,16 @@ fn commit_with(order: &Order, env: Env, stop: &AtomicBool) -> Result<Done> {
     // A file that was only staged and is gone from the disk adds nothing.
     let mut there = chosen.iter().filter(|c| c.state != "AD").peekable();
     if there.peek().is_some() {
+        let files = chosen.iter().map(|c| (&c.raw, stamp(&root.join(&c.path))));
+        let asked = format!("{:?}", (files.collect::<Vec<_>>(), &order.message));
+        let asked = format!("{:x}", Sha256::digest(asked));
         let planned = list(&mut there.map(|c| &*c.raw))
             .and_then(|files| leaks::planned(root, &env, &files, text, &order.fine, stop));
         ensure!(!stop.load(Ordering::Acquire), "Stopped.");
         let report = planned.unwrap_or_else(|e| Report {
             unread: vec![visible(&format!("{e:#}"), &[])],
+            // Git has no ID for them, so their names and stamps have to do.
+            tree: asked,
             ..Report::default()
         });
         let new = report.clone().except(&seen);
@@ -704,6 +710,16 @@ for _ in range(600):
         };
         assert!(report.leaks.is_empty() && report.unread.len() == 1);
         assert_eq!(history::head(&root)?, head);
+        order.anyway = Some(report);
+        // That was about this file and nothing else.
+        fs::write(root.join("b.odd"), key("14"))?;
+        order.files.push(("b.odd".into(), None));
+        assert!(matches!(commit(&order, &false.into())?, Done::Held(_)));
+        order.files.pop();
+        fs::write(root.join("a.odd"), key("012"))?;
+        let Done::Held(report) = commit(&order, &false.into())? else {
+            panic!("another text went along");
+        };
         order.anyway = Some(report);
         let Done::Committed(report) = commit(&order, &false.into())? else {
             panic!("the person agreed");

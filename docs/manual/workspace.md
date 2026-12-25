@@ -141,7 +141,7 @@ Before a commit, a push or a pull request, initd looks for keys and passwords in
 
 - Take the value out of the file and commit again. For a push, change the commit that added it, because a later commit that removes it does not take it out of the history.
 - **Not a secret** is for a value that is only an example. initd does not ask about that value again, in any project. For a file that counts by its name, it means the file with that path and content.
-- **Commit anyway**, **Push anyway** or **Create anyway** goes on with what is on the list. If something new turns up, it asks again. The list ends after 1,000 finds. Then **Commit anyway** counts only while the files stay as they are.
+- **Commit anyway**, **Push anyway** or **Create anyway** goes on with what is on the list. If something new turns up, it asks again. The list ends after 1,000 finds. Then, and when initd could not check the files, **Commit anyway** counts only while they stay as they are.
 
 A Git hook can add something while the commit is made, or make more commits. Then the commit exists, and a warning stays in the view so that you can take it out before you push.
 
@@ -150,8 +150,8 @@ If a key was pushed before, replace it where it was made. Taking it out of the f
 This is a help and not a guarantee:
 
 - initd knows the usual formats of 29 kinds of keys, passwords in web addresses, and tokens in an `Authorization` header.
-- It also finds values that look random beside a word such as `password` or `token`. In code they need quotes and 16 characters. In scripts and settings, such as `.sh`, `.yml`, `.ini` or a `Dockerfile`, 12 characters without quotes are enough. In a file such as `.env` any value beside such a word counts, except placeholders.
-- It does not find a password made of words, a value without a digit or without a letter, or a key of an unknown kind that stands alone. A few random values also look like words, about 6 in 100 of those with 16 characters.
+- It also finds values that look random beside a word such as `password` or `token`. In code they need quotes and 16 characters. On a line of its own in scripts and settings, such as `.sh`, `.yml`, `.ini` or a `Dockerfile`, 12 characters without quotes are enough. The same goes for commit messages and pull requests. In a file such as `.env` any value beside such a word counts, except placeholders. Paths, `arn:` names and values such as `steps.auth.outputs.token` only say where a secret is and do not count.
+- It does not find a password made of words, a value without a digit or without a letter, or a key of an unknown kind that stands alone. When the name and the value are on two lines, such as `name: API_TOKEN` and `value: …` in a Kubernetes file, it finds the value only if it is one of the known kinds. A few random values also look like words, about 6 in 100 of those with 16 characters.
 - A file such as `.env`, `.netrc`, `id_rsa` or `*.p12` counts by its name when it is new or gets that name. All but `.env` files also count when they change.
 - Only added lines, the names of new files and the commit message are read, not the names of authors. A merge counts only for what is in none of the branches it joins.
 - Files in Git LFS and in submodules are not read, and neither are archives.
