@@ -265,6 +265,15 @@ fn a_file_written_twice_in_a_second_comes_back_as_it_was() -> Result<()> {
     Ok(())
 }
 
+/// A program that another test starts at the same moment holds our locks until it runs.
+fn pruned(store: &Path, copies: &Path) -> bool {
+    (0..200).any(|n| {
+        thread::sleep(Duration::from_millis(n.min(20)));
+        prune(store);
+        !copies.exists()
+    })
+}
+
 #[test]
 fn old_copies_are_not_deleted_while_something_needs_them() -> Result<()> {
     let p = Project::new("echo Base > a.txt")?;
@@ -282,8 +291,7 @@ fn old_copies_are_not_deleted_while_something_needs_them() -> Result<()> {
     let read = running[0].cache.clone();
     assert!(read.exists() && open(&p.store, &id).is_err());
     drop(running);
-    prune(&p.store);
-    assert!(!read.exists());
+    assert!(pruned(&p.store, &read));
     Ok(())
 }
 
@@ -298,8 +306,7 @@ fn a_turn_keeps_its_copies_until_it_ends() -> Result<()> {
     prune(&p.store);
     p.sh("echo Agent > a.txt")?;
     let id = finish(before, &p.store).context("No changes")?.0.id;
-    prune(&p.store);
-    assert!(!copies.exists());
+    assert!(pruned(&p.store, &copies));
     assert!(p.undo(&id, false)?.is_empty());
     assert_eq!(p.files()["a.txt"], "Mine\n");
     Ok(())
