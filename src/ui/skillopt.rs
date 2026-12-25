@@ -250,9 +250,10 @@ impl App {
             return;
         };
         let to = format!("{} → {}", idle.sources(), idle.provider.name());
-        let about = format!("{to} · {} · {}", idle.model, names(&idle.folders));
+        // Two folders can have the same name, so the line has the whole path.
         let paths = idle.folders.iter().map(|path| path.display().to_string());
         let paths: Vec<_> = paths.collect();
+        let about = format!("{} · {to} · {}", paths.join(", "), idle.model);
         let more = format!(
             "{to} · {} · {}\n{}",
             idle.model,

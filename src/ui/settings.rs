@@ -24,6 +24,14 @@ impl Page {
         }
     }
 
+    /// Without what is open on it, as that is still the same page.
+    fn closed(self) -> Self {
+        match self {
+            Self::Provider(p, _) => Self::Provider(p, false),
+            page => page,
+        }
+    }
+
     fn name(self) -> String {
         match self {
             Self::Provider(p, _) => p.name().into(),
@@ -97,7 +105,7 @@ impl App {
         self.sheet = sheet;
         if done {
             self.leave_page(ctx);
-        } else if self.page != Some(page) {
+        } else if self.page.map(Page::closed) != Some(page.closed()) {
             self.sheet.turn();
         }
     }

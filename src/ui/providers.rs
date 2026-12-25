@@ -118,19 +118,24 @@ impl App {
         self.setup.update_result[p as usize] = None;
     }
 
+    /// Ask for the latest version while someone looks, unless the last answer is recent or failed.
+    fn keep_checked(&mut self, p: Provider, ctx: &Context) {
+        let i = p as usize;
+        let check = &self.setup.versions[i];
+        if !self.setup.info[i].version.is_empty()
+            && !self.setup.updating[i]
+            && !self.setup.connections[i].running()
+            && matches!(check, VersionCheck::Unchecked | VersionCheck::Checked(_))
+            && !check.fresh()
+        {
+            self.check_versions(p, ctx);
+        }
+    }
+
     pub(super) fn providers(&mut self, ui: &mut Ui, ctx: &Context) {
         ui.spacing_mut().item_spacing.y = 0.;
         for p in BOTH {
-            let i = p as usize;
-            let check = &self.setup.versions[i];
-            if !self.setup.info[i].version.is_empty()
-                && !self.setup.updating[i]
-                && !self.setup.connections[i].running()
-                && matches!(check, VersionCheck::Unchecked | VersionCheck::Checked(_))
-                && !check.fresh()
-            {
-                self.check_versions(p, ctx);
-            }
+            self.keep_checked(p, ctx);
         }
         boxed(ui, |ui| {
             for p in BOTH {
@@ -220,6 +225,8 @@ impl App {
     }
 
     pub(super) fn provider_page(&mut self, ui: &mut Ui, ctx: &Context, p: Provider, models: bool) {
+        // The list behind this page may only be a picture now.
+        self.keep_checked(p, ctx);
         let c = colors();
         let i = p as usize;
         let account = self.account(p);

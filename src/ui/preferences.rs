@@ -394,8 +394,9 @@ impl App {
                 .switch(ui, &mut prefs.reply_suggestions)
                 .on_hover_text("After a reply, ask the provider for a short draft. Both providers may use an extra request. Press Tab to edit it before sending.");
             rows::line("Save tool output")
+                .about("And reasoning summaries")
                 .switch(ui, &mut prefs.keep_details)
-                .on_hover_text("With reasoning summaries, for new replies only. Tool output can contain sensitive data. Saved locally without encryption.");
+                .on_hover_text("For new replies only. Tool output can contain sensitive data. Saved locally without encryption.");
             if cfg!(any(windows, target_os = "macos")) {
                 rows::line("Stay awake while agents work")
                     .switch(ui, &mut prefs.keep_awake)
