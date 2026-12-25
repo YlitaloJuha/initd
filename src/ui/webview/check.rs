@@ -30,9 +30,28 @@ const inside = (id, mode) => {
 };
 const opened = inside("open", "open"), closed = inside("closed", "closed");
 </script>"#;
+// Different ways to show a password, and fields that only sound like one.
+const FIELDS: &str = r#"<!doctype html><title>fields</title>
+<div><input id=swap type=password><button onclick="swap.outerHTML = '<input id=swapped>'"></button></div>
+<form><input name=user><input id=later type=password></form>
+<div><input id=masked type=password><input id=plain style="display:none"></div>
+<input id=byplaceholder placeholder="Enter your password"><label>Password <input id=bylabel></label>
+<span id=hint>Salasana</span><input id=bylabelled aria-labelledby=hint>
+<input id=email type=email name=password-contact><input id=less name=passwordless><input id=reset name=password_reset_email>
+<input id=seek placeholder="Search passwords"><input id=fresh autocomplete=new-password>
+<input name=passwordPolicy value=strict><input name=passwordMode value=strict style="display:none"><input id=other>"#;
+const DEMO: &str = r#"<!doctype html><title>demo</title>
+<input id=user value=demo><input id=pass type=password value="made-up-word">"#;
 // Fills itself a moment after it has loaded, without any event.
 const FILLED: &str = r#"<!doctype html><input id=pass type=password>
 <script>setTimeout(() => pass.value = "made-up-word", 100)</script>"#;
+
+const INNER: &str = r#"<!doctype html><input id=pass type=password>
+<script>addEventListener("focus", () => pass.focus())</script>"#;
+// Says that it is gone, and fills itself after that.
+const HIDES: &str = r#"<!doctype html><input id=pass type=password>
+<script>dispatchEvent(new PageTransitionEvent("pagehide"));
+setTimeout(() => pass.value = "made-up-word", 100)</script>"#;
 
 fn serve() -> Result<u16> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
@@ -47,6 +66,22 @@ fn serve() -> Result<u16> {
                 let body = match path.split('?').next().unwrap_or_default() {
                     "/login" => LOGIN.to_owned(),
                     "/filled" => FILLED.to_owned(),
+                    "/fields" => FIELDS.to_owned(),
+                    "/demo" => DEMO.to_owned(),
+                    "/hides" => HIDES.to_owned(),
+                    "/inner" => INNER.to_owned(),
+                    "/asks" => format!(
+                        "<!doctype html><title>asks</title><iframe src='http://localhost:{port}/inner'></iframe>"
+                    ),
+                    "/around" => format!(
+                        "<!doctype html><title>around</title><iframe src='http://localhost:{port}/hides'></iframe>"
+                    ),
+                    "/none" => {
+                        return write!(
+                            socket,
+                            "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+                        );
+                    }
                     "/outer" => format!(
                         "<!doctype html><title>outer</title><iframe src='http://localhost:{port}/filled'></iframe>"
                     ),
@@ -54,6 +89,8 @@ fn serve() -> Result<u16> {
                 };
                 let store = if path.contains("no-store") {
                     "Cache-Control: no-store\r\n"
+                } else if path.contains("no-script") {
+                    "Content-Security-Policy: sandbox\r\n"
                 } else {
                     ""
                 };
@@ -73,6 +110,8 @@ struct Lab {
     window: Retained<AnyObject>,
     port: u16,
     serial: u64,
+    /// The address of the last page that opened.
+    opened: String,
     /// What the watch script said since the last page opened.
     said: Vec<bool>,
 }
@@ -89,7 +128,10 @@ impl Lab {
         loop {
             while let Some(event) = self.view.poll() {
                 match event {
-                    Event::Opened(_) => self.said.clear(),
+                    Event::Opened(ref address) => {
+                        self.said.clear();
+                        self.opened.clone_from(address);
+                    }
                     Event::Watch { password } => self.said.push(password),
                     _ => {}
                 }
@@ -138,7 +180,7 @@ impl Lab {
             Event::Script(n, answer) if *n == id => Some(answer.clone()),
             _ => None,
         })?
-        .map_err(anyhow::Error::msg)
+        .map_err(|e| anyhow::anyhow!("{script}: {e}"))
     }
     fn check(&mut self, limit: Duration) -> Result<Seen> {
         self.serial += 1;
@@ -152,7 +194,9 @@ impl Lab {
     }
     /// Puts text into the field with the keyboard, the way the system does it.
     fn enter(&mut self, focus: &str, text: &str) -> Result<()> {
-        self.page(&format!("{focus}.focus()"))?;
+        if !focus.is_empty() {
+            self.page(&format!("{focus}.focus()"))?;
+        }
         // SAFETY: a web view takes text input, and both objects are alive.
         unsafe {
             let _: bool = msg_send![&self.window, makeFirstResponder: &*self.view.view];
@@ -214,6 +258,7 @@ pub(crate) fn run() -> Result<()> {
         window,
         port,
         serial: 0,
+        opened: String::new(),
         said: vec![],
     };
     let long = Duration::from_secs(20);
@@ -298,24 +343,129 @@ pub(crate) fn run() -> Result<()> {
     lab.closed("a closed shadow root before macOS 27")?;
     lab.view = newer;
 
-    lab.open("login")?;
-    lab.page("pass.value = 'made-up-word'")?;
-    lab.quiet("a value set by the page")?;
-    ensure!(
-        lab.check(long)?.password,
-        "a value set by the page was missed"
-    );
+    // Fields that only the page's wording or its changes give away.
+    for (case, before, focus) in [
+        (
+            "a field in place of the first one",
+            "document.querySelector('button').click()",
+            "swapped",
+        ),
+        (
+            "a form drawn again with a plain field",
+            "const form = later.form; form.innerHTML = '<input name=user><input id=drawn>'",
+            "drawn",
+        ),
+        (
+            "a field put there a moment later",
+            "const at = swap.parentNode; swap.remove(); \
+             setTimeout(() => at.prepend(Object.assign(document.createElement('input'), {id: 'late'})), 50)",
+            "late",
+        ),
+        (
+            "a plain field beside a hidden one",
+            "masked.style.display = 'none'; plain.style.display = ''",
+            "plain",
+        ),
+        ("a placeholder", "", "byplaceholder"),
+        ("a label", "", "bylabel"),
+        ("a label elsewhere", "", "bylabelled"),
+    ] {
+        lab.open("fields")?;
+        lab.page(before)?;
+        lab.rest(Duration::from_millis(200));
+        lab.enter(focus, "made-up-word")?;
+        lab.closed(case)?;
+    }
+    lab.open("fields")?;
+    lab.page("later.form.innerHTML = '<input id=who name=username><input id=company>'")?;
+    lab.page("document.querySelector('button').parentNode.innerHTML = '<input id=mail placeholder=Email>'")?;
     lab.rest(Duration::from_millis(100));
-    lab.closed("a value set by the page")?;
+    for focus in [
+        "email", "less", "reset", "seek", "fresh", "other", "who", "mail",
+    ] {
+        lab.enter(focus, "hello")?;
+        lab.quiet(focus)?;
+    }
+    let seen = lab.check(long)?;
+    ensure!(!seen.password && !seen.filled, "ordinary fields: {seen:?}");
 
-    lab.open("outer")?;
-    lab.rest(Duration::from_millis(400));
-    lab.quiet("a frame that fills itself")?;
+    // What the page fills in closes that page, and never the site.
+    for (path, fill) in [
+        ("demo", ""),
+        (
+            "login",
+            "pass.value = 'made-up-word'; pass.dispatchEvent(new Event('input', {bubbles: true}))",
+        ),
+        ("outer", ""),
+        // The frame is still there, whatever it says about itself.
+        ("around", ""),
+    ] {
+        lab.open(path)?;
+        lab.page(fill)?;
+        lab.rest(Duration::from_millis(400));
+        let seen = lab.check(long)?;
+        ensure!(seen.filled && !seen.password, "{path}: {seen:?}");
+        lab.quiet(path)?;
+        ensure!(
+            !lab.locked("localhost"),
+            "{path}: the site of the frame closed"
+        );
+    }
+    lab.open("demo")?;
+    lab.enter("pass", "made-up-word-too")?;
+    lab.closed("a password typed over the one of the page")?;
+    // A page copies what the user typed into a field that said nothing.
+    lab.open("fields")?;
+    lab.enter("other", "made-up-word")?;
+    lab.quiet("a field that says nothing")?;
+    lab.page("masked.value = other.value; other.value = ''")?;
+    ensure!(lab.check(long)?.password, "a copied password was missed");
+
+    // A page without scripts sends no events, so only the check can notice.
+    lab.open("login?no-script")?;
+    // SAFETY: the view lives here on the main thread, and nothing waits for this.
+    unsafe {
+        let focus = NSString::from_str("document.getElementById('pass').focus()");
+        (lab.view.view).evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+            &focus,
+            None,
+            &lab.view.world,
+            None,
+        );
+    }
+    lab.rest(Duration::from_millis(100));
+    lab.enter("", "made-up-word")?;
+    ensure!(lab.said == [false], "a page without scripts sent events");
     ensure!(
         lab.check(long)?.password,
-        "a frame of another site was missed"
+        "a page without scripts was missed"
     );
     lab.rest(Duration::from_millis(100));
+    ensure!(
+        lab.locked("127.0.0.1"),
+        "a page without scripts left its site open"
+    );
+
+    // Another address was asked for just before this page came.
+    lab.open("second")?;
+    for n in 0..160 {
+        lab.view
+            .navigate(&format!("http://127.0.0.1:{port}/second?{n}"));
+        lab.rest(Duration::from_millis(n % 20));
+        lab.view.navigate(&format!("http://localhost:{port}/none"));
+        lab.rest(Duration::from_millis(60));
+        let shown = lab.page("return location.href")?;
+        ensure!(
+            shown.trim_matches('"') == lab.opened,
+            "initd took {shown} for {}",
+            lab.opened
+        );
+    }
+
+    lab.open("asks")?;
+    lab.page("document.querySelector('iframe').focus()")?;
+    lab.rest(Duration::from_millis(100));
+    lab.enter("", "made-up-word")?;
     lab.closed("a frame of another site")?;
     ensure!(lab.locked("localhost"), "the site of the frame stays open");
 
@@ -337,8 +487,14 @@ pub(crate) fn run() -> Result<()> {
     lab.open("login")?;
     lab.enter("pass", "made-up-word")?;
     lab.closed("a password before a restart")?;
+    // This tab has session-only cookies. One with saved cookies would also
+    // leave them on this Mac, so only its last step runs here.
+    super::password_entered("http://localhost/", "", false);
     shared::open(dir.path());
-    ensure!(lab.locked("127.0.0.1"), "A restart opened the site");
-    ensure!(!lab.locked("localhost"), "A restart closed another site");
+    ensure!(lab.locked("localhost"), "A restart opened the site");
+    ensure!(
+        !lab.locked("127.0.0.1"),
+        "The name from a session-only tab was saved"
+    );
     Ok(())
 }

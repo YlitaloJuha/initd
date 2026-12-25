@@ -80,7 +80,7 @@ fn no_action_reaches_a_page_or_site_with_a_password() {
         assert_eq!(asked.answer(), Err(Refusal::Password.to_string()));
         assert!(tab.0.running.is_none(), "{action:?}");
 
-        shared::lock(site(address));
+        shared::lock(site(address), true);
         let mut other = Tab::on("https://app.every-action.test:8443/");
         let asked = other.allow(action.clone());
         assert_eq!(asked.answer(), Err(Refusal::Locked.to_string()));
@@ -101,7 +101,7 @@ fn no_action_reaches_a_page_or_site_with_a_password() {
 
 #[test]
 fn an_agent_cannot_open_a_closed_site_from_another_one() {
-    shared::lock(site("https://navigate-target.test/"));
+    shared::lock(site("https://navigate-target.test/"), true);
     let mut tab = Tab::on("https://navigate-from.test/");
     let url = "https://login.navigate-target.test/".into();
     let asked = tab.allow(Task::Navigate { url });
@@ -140,6 +140,24 @@ fn what_was_read_is_checked_again_before_it_is_handed_over() {
 }
 
 #[test]
+fn a_session_only_tab_does_not_leave_the_name_of_its_site() {
+    for (address, private) in [
+        ("https://private-tab.test/", true),
+        ("https://ordinary-tab.test/", false),
+    ] {
+        let mut tab = Tab::on(address);
+        tab.0.session_cookies = private;
+        let _asked = tab.allow(Task::Screenshot);
+        tab.check("1");
+        assert_eq!(
+            shared::may_touch(Some(&site(address)), Page::Clean),
+            Err(Refusal::Locked)
+        );
+        assert_eq!(shared::kept(&site(address)), !private);
+    }
+}
+
+#[test]
 fn a_result_that_arrives_after_a_password_is_thrown_away() {
     for action in [Task::Screenshot, Task::Inspect] {
         let mut tab = Tab::on("https://late-result.test/");
@@ -173,6 +191,29 @@ fn a_page_that_back_returns_to_is_closed_even_on_an_open_site() {
     shared::let_in_again(&site(address));
     let asked = tab.allow(Task::Screenshot);
     assert_eq!(asked.answer(), Err(Refusal::Password.to_string()));
+}
+
+#[test]
+fn a_password_from_the_page_itself_closes_only_that_page() {
+    let address = "https://demo-login.test/login";
+    let mut tab = Tab::on(address);
+    let asked = tab.allow(Task::Screenshot);
+    tab.check("8");
+    // The Windows rule has a reason of its own, and is not stricter here.
+    assert_eq!(asked.answer(), Err(Refusal::Filled.to_string()));
+    assert_eq!(tab.0.closed(), None);
+    assert_eq!(shared::may_touch(Some(&site(address)), Page::Clean), Ok(()));
+    for action in every_action() {
+        let leaves = matches!(action, Task::Navigate { .. });
+        let answer = tab.allow(action).answer();
+        assert!(answer.is_ok() == leaves);
+    }
+    // The user types over it.
+    tab.send(PASSWORD);
+    assert_eq!(tab.0.closed(), Some(Refusal::Password));
+    tab.open("https://demo-login.test/home");
+    tab.send(CLEAN);
+    assert!(tab.allow(Task::Inspect).waiting());
 }
 
 #[test]

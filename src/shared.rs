@@ -6,6 +6,8 @@
 //! counts only after [`may_touch`] has said yes.
 //!
 //! A sign-in survives a restart, so the names of the closed sites do as well.
+mod endings;
+
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -18,9 +20,8 @@ use std::{
 };
 use url::{Host, Url};
 
-/// The addresses that a password closes together: all that share the last two
-/// parts of the name, on every port. A local or numeric address stands for its
-/// whole host. Endings such as `co.uk` close more than they need to.
+/// The addresses that a password closes together: all below the same registered
+/// name, on every port. A local or numeric address stands for its whole host.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) struct Site(String);
 
@@ -38,11 +39,18 @@ impl Site {
             return None;
         }
         let local = name == "localhost" || name.ends_with(".localhost");
-        let start = match name.rmatch_indices('.').nth(1) {
-            Some((dot, _)) if !local => dot + 1,
-            _ => 0,
-        };
-        Some(Self(name[start..].to_owned()))
+        let site = if local { name } else { endings::site(name) };
+        Some(Self(site.to_owned()))
+    }
+}
+
+impl Site {
+    /// The site that a saved name belongs to with the endings of this version.
+    fn now(&self) -> Result<Self> {
+        let address = format!("http://{self}/");
+        let url = Url::parse(&address)?;
+        ensure!(url.host_str() == Some(&self.0), "Not the name of a site");
+        Self::of(&address).context("Not the name of a site")
     }
 }
 
@@ -59,6 +67,8 @@ pub(crate) enum Page {
     #[default]
     Unknown,
     Clean,
+    /// The page came with a password in it. The user did not enter one.
+    Filled,
     /// A password was entered here. It stays true for as long as the page lives.
     Password,
 }
@@ -67,6 +77,7 @@ pub(crate) enum Page {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Refusal {
     Unknown,
+    Filled,
     Password,
     Locked,
     /// The saved list could not be read, so any site may have been closed.
@@ -77,6 +88,10 @@ impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str(match self {
             Self::Unknown => "The page is not ready yet. Try again once it has loaded.",
+            Self::Filled => {
+                "This page has filled in a password by itself, so it is closed to agents. The \
+                 rest of the site is open. Do not retry on this page."
+            }
             Self::Password => {
                 "A password was entered on this page, so it is closed to agents. Do not retry. \
                  Only the user can let agents in again, in Browser settings."
@@ -99,8 +114,10 @@ impl fmt::Display for Refusal {
 #[serde(deny_unknown_fields)]
 struct List {
     closed: BTreeSet<Site>,
-    /// Set once a list could not be read. Then only these sites are open.
-    only_open: Option<BTreeSet<Site>>,
+    /// Sites the user let agents into while something wider keeps them closed.
+    opened: BTreeSet<Site>,
+    /// An earlier list could not be read, so any site may have been in it.
+    unreadable: bool,
 }
 
 impl List {
@@ -109,12 +126,20 @@ impl List {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Self::default()),
             text => text?,
         };
-        let list: Self = serde_json::from_slice(&text)?;
-        for site in list.closed.iter().chain(list.only_open.iter().flatten()) {
-            ensure!(
-                Site::of(&format!("http://{site}/")).as_ref() == Some(site),
-                "Not the name of a site"
-            );
+        let saved: Self = serde_json::from_slice(&text)?;
+        // The endings change with each version of initd. A site may then have a
+        // shorter name, which closes more but must not open more.
+        let mut list = Self {
+            unreadable: saved.unreadable,
+            ..Self::default()
+        };
+        for site in saved.closed {
+            list.closed.insert(site.now()?);
+        }
+        for site in saved.opened {
+            if site.now()? == site {
+                list.opened.insert(site);
+            }
         }
         Ok(list)
     }
@@ -122,6 +147,8 @@ impl List {
 
 struct Locks {
     list: List,
+    /// From tabs with session-only cookies. These names are never saved.
+    passing: BTreeSet<Site>,
     path: Option<PathBuf>,
     /// When to try again after a change that is not on disk.
     unsaved: Option<Instant>,
@@ -131,26 +158,57 @@ impl Locks {
     fn open(dir: &Path) -> Self {
         let path = dir.join(FILE);
         let list = List::read(&path).unwrap_or_else(|_| List {
-            only_open: Some(BTreeSet::new()),
+            unreadable: true,
             ..List::default()
         });
         Self {
             list,
+            passing: BTreeSet::new(),
             path: Some(path),
             unsaved: None,
         }
     }
-    fn lock(&mut self, site: Site) {
-        if self.list.closed.insert(site) {
+    fn lock(&mut self, site: Site, keep: bool) {
+        if !keep {
+            self.passing.insert(site);
+        } else if self.list.opened.remove(&site) | self.list.closed.insert(site) {
             let _ = self.save();
         }
     }
     fn let_in_again(&mut self, site: &Site) {
-        self.list.closed.remove(site);
-        if let Some(open) = &mut self.list.only_open {
-            open.insert(site.clone());
+        self.passing.remove(site);
+        let mut changed = self.list.closed.remove(site);
+        if self.refusal(site).is_some() {
+            changed |= self.list.opened.insert(site.clone());
         }
-        let _ = self.save();
+        if changed {
+            let _ = self.save();
+        }
+    }
+    /// Without the saved sign-ins the saved names have no use. Tabs with
+    /// session-only cookies keep theirs.
+    #[cfg(any(test, target_os = "macos"))]
+    fn forget(&mut self) -> Result<()> {
+        self.list = List::default();
+        self.save()
+    }
+    fn refusal(&self, site: &Site) -> Option<Refusal> {
+        let closed = |site: &Site| self.passing.contains(site) || self.list.closed.contains(site);
+        if closed(site) {
+            return Some(Refusal::Locked);
+        }
+        if self.list.opened.contains(site) {
+            return None;
+        }
+        // A name saved before initd knew that it is an ending with many owners.
+        let mut rest = site.0.as_str();
+        while let Some((_, above)) = rest.split_once('.') {
+            if endings::is_ending(above) && closed(&Site(above.to_owned())) {
+                return Some(Refusal::Locked);
+            }
+            rest = above;
+        }
+        self.list.unreadable.then_some(Refusal::Unreadable)
     }
     fn save(&mut self) -> Result<()> {
         let Some(path) = &self.path else {
@@ -169,18 +227,13 @@ impl Locks {
         result.context("Could not save which sites are closed to agents")
     }
     fn may_touch(&self, site: Option<&Site>, page: Page) -> Result<(), Refusal> {
-        if page == Page::Password {
-            Err(Refusal::Password)
-        } else if site.is_some_and(|site| self.list.closed.contains(site)) {
-            Err(Refusal::Locked)
-        } else if let (Some(site), Some(open)) = (site, &self.list.only_open)
-            && !open.contains(site)
-        {
-            Err(Refusal::Unreadable)
-        } else if page == Page::Unknown {
-            Err(Refusal::Unknown)
-        } else {
-            Ok(())
+        let site = site.and_then(|site| self.refusal(site));
+        match (page, site) {
+            (Page::Password, _) => Err(Refusal::Password),
+            (_, Some(reason)) => Err(reason),
+            (Page::Filled, None) => Err(Refusal::Filled),
+            (Page::Unknown, None) => Err(Refusal::Unknown),
+            (Page::Clean, None) => Ok(()),
         }
     }
 }
@@ -194,12 +247,10 @@ pub(crate) const RETRY: Duration = Duration::from_secs(5);
 static LOCKS: Mutex<Locks> = Mutex::new(Locks {
     list: List {
         closed: BTreeSet::new(),
-        only_open: if cfg!(test) {
-            None
-        } else {
-            Some(BTreeSet::new())
-        },
+        opened: BTreeSet::new(),
+        unreadable: !cfg!(test),
     },
+    passing: BTreeSet::new(),
     path: None,
     unsaved: None,
 });
@@ -233,13 +284,33 @@ pub(crate) fn may_touch(site: Option<&Site>, page: Page) -> Result<(), Refusal> 
     locks().may_touch(site, page)
 }
 
-pub(crate) fn lock(site: Site) {
-    locks().lock(site);
+/// Without `keep` the lock ends with initd, as session-only cookies do.
+pub(crate) fn lock(site: Site, keep: bool) {
+    locks().lock(site, keep);
+}
+
+/// Whether the name would be saved.
+#[cfg(test)]
+pub(crate) fn kept(site: &Site) -> bool {
+    locks().list.closed.contains(site)
 }
 
 /// Only for the user's own click.
 pub(crate) fn let_in_again(site: &Site) {
     locks().let_in_again(site);
+}
+
+/// Whether [`forget`] would open a site.
+#[cfg(target_os = "macos")]
+pub(crate) fn remembered() -> bool {
+    let locks = locks();
+    locks.list.unreadable || !locks.list.closed.is_empty()
+}
+
+/// Only for the user's own click, together with the saved sign-ins.
+#[cfg(target_os = "macos")]
+pub(crate) fn forget() -> Result<()> {
+    locks().forget()
 }
 
 #[cfg(test)]
@@ -251,7 +322,7 @@ mod tests {
     }
 
     #[test]
-    fn a_site_is_the_last_two_parts_of_a_name_or_a_whole_local_host() {
+    fn a_site_is_a_registered_name_or_a_whole_local_host() {
         for (address, name) in [
             ("https://example.org/sign-in?next=/", "example.org"),
             ("https://accounts.example.org:8443/", "example.org"),
@@ -264,6 +335,17 @@ mod tests {
             ("http://[::1]:3000/", "[::1]"),
             ("https://\u{435}xample.org/", "xn--xample-2of.org"),
             ("https://example.org.pay.test/", "pay.test"),
+            ("https://www.news.co.uk/", "news.co.uk"),
+            ("https://bank.co.uk/", "bank.co.uk"),
+            ("https://shop.example.com.au/", "example.com.au"),
+            ("https://a.demo.github.io/", "demo.github.io"),
+            ("https://github.io/", "github.io"),
+            ("https://a.b.example.ck/", "b.example.ck"),
+            ("https://www.ck/", "www.ck"),
+            ("https://a.www.ck/", "www.ck"),
+            ("https://a.city.kawasaki.jp/", "city.kawasaki.jp"),
+            // Below an ending that is not in the list.
+            ("https://a.b.unlisted/", "b.unlisted"),
         ] {
             assert_eq!(site(address).to_string(), name, "{address}");
         }
@@ -275,6 +357,7 @@ mod tests {
     fn empty() -> Locks {
         Locks {
             list: List::default(),
+            passing: BTreeSet::new(),
             path: None,
             unsaved: None,
         }
@@ -287,7 +370,7 @@ mod tests {
         let app = site("https://app.example.org/");
         let other = site("https://example.net/");
         assert_eq!(locks.may_touch(Some(&app), Page::Clean), Ok(()));
-        locks.lock(login.clone());
+        locks.lock(login.clone(), true);
         assert_eq!(
             locks.may_touch(Some(&app), Page::Clean),
             Err(Refusal::Locked)
@@ -307,6 +390,7 @@ mod tests {
                 Err(Refusal::Password)
             );
             assert_eq!(locks.may_touch(site, Page::Unknown), Err(Refusal::Unknown));
+            assert_eq!(locks.may_touch(site, Page::Filled), Err(Refusal::Filled));
         }
     }
 
@@ -318,13 +402,13 @@ mod tests {
         let other = site("https://other.test/");
         let mut locks = Locks::open(dir.path());
         assert_eq!(locks.may_touch(Some(&bank), Page::Clean), Ok(()));
-        locks.lock(bank.clone());
-        locks.lock(shop.clone());
+        locks.lock(bank.clone(), true);
+        locks.lock(shop.clone(), true);
         // Only the names are saved.
         let text = fs::read_to_string(dir.path().join(FILE))?;
         assert_eq!(
             text,
-            r#"{"closed":["bank.test","localhost"],"only_open":null}"#
+            r#"{"closed":["bank.test","localhost"],"opened":[],"unreadable":false}"#
         );
 
         let mut locks = Locks::open(dir.path());
@@ -354,8 +438,8 @@ mod tests {
             Some("{"),
             Some("[]"),
             Some("{}"),
-            Some(r#"{"closed":["https://a.test/x"],"only_open":null}"#),
-            Some(r#"{"closed":[],"only_open":null,"later":1}"#),
+            Some(r#"{"closed":["https://a.test/x"],"opened":[],"unreadable":false}"#),
+            Some(r#"{"closed":[],"opened":[],"unreadable":false,"later":1}"#),
             // A folder in its place cannot be read or replaced.
             None,
         ] {
@@ -386,7 +470,7 @@ mod tests {
                 locks.may_touch(Some(&b), Page::Clean),
                 Err(Refusal::Unreadable)
             );
-            locks.lock(a.clone());
+            locks.lock(a.clone(), true);
             assert_eq!(locks.may_touch(Some(&a), Page::Clean), Err(Refusal::Locked));
         }
         Ok(())
@@ -399,7 +483,7 @@ mod tests {
         let mut locks = Locks::open(dir.path());
         let path = dir.path().join(FILE);
         fs::create_dir(&path)?;
-        locks.lock(bank.clone());
+        locks.lock(bank.clone(), true);
         assert!(locks.unsaved.is_some() && locks.save().is_err());
         assert_eq!(
             locks.may_touch(Some(&bank), Page::Clean),
@@ -412,6 +496,67 @@ mod tests {
             Locks::open(dir.path()).may_touch(Some(&bank), Page::Clean),
             Err(Refusal::Locked)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn letting_agents_in_opens_one_owner_and_no_other() -> Result<()> {
+        let [news, bank, other] = [
+            "https://news.co.uk/",
+            "https://bank.co.uk/",
+            "https://other.co.uk/",
+        ]
+        .map(site);
+        let mut locks = empty();
+        locks.lock(news.clone(), true);
+        locks.lock(bank.clone(), true);
+        locks.let_in_again(&news);
+        assert_eq!(locks.refusal(&news), None);
+        assert_eq!(locks.refusal(&bank), Some(Refusal::Locked));
+
+        // A list from before an ending was known, and from before one was dropped.
+        let dir = tempfile::tempdir()?;
+        fs::write(
+            dir.path().join(FILE),
+            r#"{"closed":["a.shop.test","co.uk"],"opened":["b.shop.test"],"unreadable":false}"#,
+        )?;
+        for _ in 0..2 {
+            let mut locks = Locks::open(dir.path());
+            for site in [&bank, &other, &site("https://shop.test/")] {
+                assert_eq!(locks.refusal(site), Some(Refusal::Locked), "{site}");
+            }
+            locks.let_in_again(&news);
+            assert_eq!(locks.refusal(&news), None);
+        }
+        let mut locks = Locks::open(dir.path());
+        assert_eq!(locks.refusal(&news), None);
+        locks.lock(news.clone(), true);
+        assert_eq!(
+            Locks::open(dir.path()).refusal(&news),
+            Some(Refusal::Locked)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_name_from_a_session_only_tab_is_never_saved() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let [private, saved] = ["https://private.test/", "https://saved.test/"].map(site);
+        let mut locks = Locks::open(dir.path());
+        locks.lock(private.clone(), false);
+        assert_eq!(locks.refusal(&private), Some(Refusal::Locked));
+        assert!(!dir.path().join(FILE).exists());
+        locks.lock(saved.clone(), true);
+        assert!(!fs::read_to_string(dir.path().join(FILE))?.contains("private"));
+
+        // Clearing the browser data leaves the cookies of session-only tabs.
+        locks.forget()?;
+        assert_eq!(locks.refusal(&saved), None);
+        assert_eq!(locks.refusal(&private), Some(Refusal::Locked));
+        assert_eq!(Locks::open(dir.path()).refusal(&saved), None);
+        locks.let_in_again(&private);
+        assert_eq!(locks.refusal(&private), None);
+        assert!(!fs::read_to_string(dir.path().join(FILE))?.contains("private"));
         Ok(())
     }
 }

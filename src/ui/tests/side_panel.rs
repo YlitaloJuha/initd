@@ -454,7 +454,10 @@ fn a_password_ends_agent_access_until_the_user_lets_agents_in_again() -> Result<
     // The page the user types a password into.
     app.dock
         .browser_event(&ctx, Event::Watch { password: true });
-    crate::shared::lock(crate::shared::Site::of("https://panel-lock.test/").unwrap());
+    crate::shared::lock(
+        crate::shared::Site::of("https://panel-lock.test/").unwrap(),
+        true,
+    );
     let t = ctx.input(|i| i.time);
     let out = settled(&mut app, &ctx, size, t + 0.1);
     assert!(Grant::for_turn(&session).is_none());

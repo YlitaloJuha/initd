@@ -313,7 +313,9 @@ impl Browser {
     }
     /// A password was entered here or elsewhere on this site.
     fn closed(&self) -> Option<Refusal> {
-        self.may_touch().err().filter(|r| *r != Refusal::Unknown)
+        self.may_touch()
+            .err()
+            .filter(|r| !matches!(r, Refusal::Unknown | Refusal::Filled))
     }
     fn refuse(&mut self, reason: Refusal) {
         let waiting = self.pending.take();
@@ -473,10 +475,14 @@ impl Browser {
             Err(e) => Some(e),
             Ok(seen) if seen.password => {
                 if let Some(site) = self.site() {
-                    shared::lock(site);
+                    shared::lock(site, !self.session_cookies);
                 }
                 self.password_entered();
                 Some(Refusal::Password.to_string())
+            }
+            Ok(seen) if seen.filled => {
+                self.page = Page::Filled;
+                self.may_touch().err().map(|r| r.to_string())
             }
             Ok(seen) => self
                 .may_touch()
@@ -896,6 +902,12 @@ impl Browser {
                 ui.label(label(
                     "Share this tab before sending. Approve each action separately.",
                 ));
+                if closed.is_none() && self.page == Page::Filled {
+                    ui.add_space(4.);
+                    ui.label(label(
+                        "This page has filled in a password by itself. Agents cannot use this page. The rest of the site is open to them.",
+                    ).color(colors().warn));
+                }
                 if let (Some(reason), Some(site)) = (closed, self.site()) {
                     let gone = reason != Refusal::Password;
                     ui.add_space(4.);

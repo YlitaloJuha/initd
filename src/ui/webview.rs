@@ -44,14 +44,17 @@ pub(super) struct Seen {
     field: bool,
     /// A visible frame of another site, which the script cannot search.
     foreign: bool,
+    /// The page itself filled in a password. The user did not enter it here.
+    pub filled: bool,
 }
 impl Seen {
     pub(super) fn read(answer: &str) -> Option<Self> {
         let bits: u8 = answer.trim_matches('"').parse().ok()?;
-        (bits < 8).then_some(Self {
+        (bits < 16).then_some(Self {
             password: bits & 1 != 0,
             field: bits & 2 != 0,
             foreign: bits & 4 != 0,
+            filled: bits & 8 != 0,
         })
     }
 
@@ -77,10 +80,10 @@ fn watch(say: &str) -> String {
 }
 
 /// Closes the page's site to agents at once, and that of the frame it was in.
-fn password_entered(page: &str, frame: &str) {
+fn password_entered(page: &str, frame: &str, session_only: bool) {
     for address in [page, frame] {
         if let Some(site) = Site::of(address) {
-            shared::lock(site);
+            shared::lock(site, !session_only);
         }
     }
 }
@@ -118,7 +121,8 @@ fn only_windows_closes_a_page_for_an_empty_password_field() {
         assert_eq!(foreign.refusal(picture, true).is_some(), picture);
     }
     assert!(Seen::read("7").unwrap().password);
-    for answer in ["", "null", "8", "-1", "{}"] {
+    assert!(Seen::read("10").unwrap().filled);
+    for answer in ["", "null", "16", "-1", "{}"] {
         assert_eq!(Seen::read(answer), None, "{answer}");
     }
 }

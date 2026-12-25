@@ -153,6 +153,7 @@ fn check_tab(
     let mut captured = false;
     let mut storage = false;
     let mut locked = false;
+    let mut reloaded = false;
     while start.elapsed() < Duration::from_secs(30) {
         pump_messages();
         if let Ok((mut stream, _)) = server.accept() {
@@ -219,8 +220,15 @@ fn check_tab(
                 Event::Checked(4, seen) => {
                     let seen = seen.map_err(anyhow::Error::msg)?;
                     assert!(!seen.password && seen.refusal(false, true).is_some());
-                    // A made-up password, entered the way a page would do it.
+                    // The page fills in a made-up password itself.
                     tab.execute(5, "(() => { const field = document.querySelector('#protected'); field.type = 'text'; field.value = 'made-up'; field.dispatchEvent(new Event('input', {bubbles: true})) })()");
+                    tab.check(6);
+                }
+                Event::Checked(6, seen) => {
+                    let seen = seen.map_err(anyhow::Error::msg)?;
+                    assert!(seen.filled && !seen.password);
+                    // What the watch script says once the user types one.
+                    tab.execute(7, "chrome.webview.postMessage('initd:password')");
                 }
                 Event::Watch { password: true } => {
                     let site = crate::shared::Site::of(url);
@@ -229,7 +237,9 @@ fn check_tab(
                             .is_err()
                     );
                     locked = true;
+                    tab.reload();
                 }
+                Event::Opened(_) if locked => reloaded = true,
                 Event::Screenshot(2, result) => {
                     let bytes = result.map_err(anyhow::Error::msg)?;
                     let image = image::load_from_memory(&bytes)?;
@@ -241,7 +251,7 @@ fn check_tab(
                 _ => {}
             }
         }
-        if ready && source && title && script && captured && storage && locked {
+        if ready && source && title && script && captured && storage && reloaded {
             tab.bounds(None);
             let mut visible = BOOL::default();
             let (controller, _) = tab.state.native.get().unwrap();
@@ -252,7 +262,7 @@ fn check_tab(
         std::thread::sleep(Duration::from_millis(5));
     }
     anyhow::bail!(
-        "Timed out waiting for WebView2. Ready {ready}, source {source}, title {title}, script {script}, capture {captured}, storage {storage}, locked {locked}, phase {phase}"
+        "Timed out waiting for WebView2. Ready {ready}, source {source}, title {title}, script {script}, capture {captured}, storage {storage}, locked {locked}, reloaded {reloaded}, phase {phase}"
     )
 }
 

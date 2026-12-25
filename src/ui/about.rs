@@ -27,24 +27,40 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, ctx: &Context) {
         let key = egui::Id::new("web data removal status");
         let status = ui.ctx().data(|d| d.get_temp::<String>(key));
         ui.horizontal(|ui| {
-        if ui.add_enabled(status.as_deref() != Some("Clearing…"), egui::Button::new("Clear browser data…")).clicked()
-            && rfd::MessageDialog::new()
-                .set_title("Clear initd browser data?")
-                .set_description("Close all browser tabs first. This permanently removes cookies and website data from initd’s browser and signs you out of sites. Your projects and chat history stay on disk.")
-                .set_buttons(rfd::MessageButtons::YesNo).show() == rfd::MessageDialogResult::Yes {
-            let ctx=ui.ctx().clone();
-            ctx.data_mut(|d| d.insert_temp(key,"Clearing…".to_owned()));
-            if let Err(e) = crate::store::Store::path().and_then(|dir|
-                webview::clear_website_data(&dir.join(webview::PROFILE), move || {
-                    ctx.data_mut(|d| d.insert_temp(key,"Browser data cleared".to_owned()));
-                    ctx.request_repaint();
-                })) {
-                ui.ctx().data_mut(|d|d.insert_temp(key,format!("Could not clear website data: {e}")));
+            if ui
+                .add_enabled(
+                    status.as_deref() != Some("Clearing…"),
+                    egui::Button::new("Clear browser data…"),
+                )
+                .clicked()
+                && let Some(forget) = ask_to_clear()
+            {
+                let ctx = ui.ctx().clone();
+                ctx.data_mut(|d| d.insert_temp(key, "Clearing…".to_owned()));
+                if let Err(e) = crate::store::Store::path().and_then(|dir| {
+                    webview::clear_website_data(&dir.join(webview::PROFILE), move || {
+                        // Only now are the sign-ins gone that the closed sites protect.
+                        let message = match if forget {
+                            crate::shared::forget()
+                        } else {
+                            Ok(())
+                        } {
+                            Ok(()) => "Browser data cleared".to_owned(),
+                            Err(e) => format!("Browser data cleared. {e:#}"),
+                        };
+                        ctx.data_mut(|d| d.insert_temp(key, message));
+                        ctx.request_repaint();
+                    })
+                }) {
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(key, format!("Could not clear website data: {e}"))
+                    });
+                }
             }
-        }
-        if let Some(message) = status {
-            ui.add(egui::Label::new(&message).truncate()).on_hover_text(message);
-        }
+            if let Some(message) = status {
+                ui.add(egui::Label::new(&message).truncate())
+                    .on_hover_text(message);
+            }
         });
     }
     ui.spacing_mut().item_spacing.y = 4.;
@@ -72,6 +88,32 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, ctx: &Context) {
         ui.collapsing(name, |ui| {
             ui.add(egui::Label::new(label(text)).wrap().selectable(true));
         });
+    }
+}
+
+/// Whether to clear the browser data, and with it the sites closed to agents.
+#[cfg(target_os = "macos")]
+fn ask_to_clear() -> Option<bool> {
+    use rfd::{MessageButtons, MessageDialogResult as Answer};
+    const DATA: &str = "Clear browser data";
+    const BOTH: &str = "Clear data and closed sites";
+    let mut text = "Close all browser tabs first. This permanently removes cookies and website data from initd’s browser and signs you out of sites. Your projects and chat history stay on disk.".to_owned();
+    let buttons = if crate::shared::remembered() {
+        text += "\n\nSome sites are closed to agents because you entered a password there. You can clear that list too. Agents may then ask to use these sites again.";
+        MessageButtons::YesNoCancelCustom(DATA.into(), BOTH.into(), "Cancel".into())
+    } else {
+        MessageButtons::YesNo
+    };
+    let answer = rfd::MessageDialog::new()
+        .set_title("Clear initd browser data?")
+        .set_description(text)
+        .set_buttons(buttons)
+        .show();
+    match answer {
+        Answer::Yes => Some(false),
+        Answer::Custom(chosen) if chosen == DATA => Some(false),
+        Answer::Custom(chosen) if chosen == BOTH => Some(true),
+        _ => None,
     }
 }
 

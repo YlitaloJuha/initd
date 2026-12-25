@@ -14,7 +14,7 @@ The Rust app allows one instance per data directory. Its default locations are `
 
 When you use code intelligence, `code-usage.json` keeps daily counts by caller and operation, timing totals, last-use and update times, and match and availability counts for the local profile. No code, prompts, project paths, session identifiers or symbol names are included in this file. To reset these totals, quit initd and remove only `code-usage.json` from this profile.
 
-`closed-sites.json` holds the names of the sites that are [closed to agents after a password](workspace.md#passwords-and-agents). It has no page addresses, user names or passwords. Without this file, initd treats no site as closed.
+`closed-sites.json` holds the names of the sites that are [closed to agents after a password](workspace.md#passwords-and-agents). It has no page addresses, user names or passwords, and no names from tabs with session-only cookies. Without this file, initd treats no site as closed.
 
 ### Windows profile permissions
 
@@ -24,7 +24,7 @@ Back up the closed profile before upgrading. Keep projects outside that folder. 
 
 ## Privacy and removal
 
-**Browser data.** Turn on [Session-only cookies](workspace.md#side-panel) before opening a new tab to use temporary storage. Close every temporary tab to end that session. This does not erase existing persistent cookies, chat messages or saved screenshots.
+**Browser data.** Turn on [Session-only cookies](workspace.md#side-panel) before opening a new tab to use temporary storage. Close every temporary tab to end that session. This does not erase existing persistent cookies, chat messages or saved screenshots. On macOS, **Settings → About → Clear browser data** removes the saved cookies and website data. If sites are closed to agents after a password, it asks whether to clear that list too.
 
 Before sending, review the project folders, prompt preview, attachments and permissions. A regular prompt goes to the selected CLI. [Group chat](workflows.md#group-chat) can send the question to both accounts and lets participants retrieve earlier chat text. Clearing context keeps the local transcript, queued snapshots and the other provider’s existing thread. Local sessions, attachment copies, legacy workflow receipts and saved output are unencrypted. Turning off detail retention affects future output. Closing a tab, clearing context and uninstalling keep earlier records.
 

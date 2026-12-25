@@ -41,6 +41,7 @@ struct State {
     ctx: egui::Context,
     events: RefCell<VecDeque<Event>>,
     committed: Cell<bool>,
+    session_only: bool,
     page: RefCell<String>,
     /// The frames that hold the watch script, by the name each gave itself.
     frames: RefCell<Vec<(String, Retained<WKFrameInfo>)>>,
@@ -136,7 +137,8 @@ define_class!(
             let state = self.ivars();
             state.committed.set(true);
             state.frames.borrow_mut().clear();
-            let page = unsafe { view.URL() }
+            // While another request waits, the view already gives that address.
+            let page = unsafe { view.backForwardList().currentItem().map(|item| item.URL()).or_else(|| view.URL()) }
                 .and_then(|u| u.absoluteString())
                 .map(|s| s.to_string())
                 .unwrap_or_default();
@@ -181,7 +183,7 @@ define_class!(
                 }
             }
             if word == "password" {
-                password_entered(&state.page.borrow(), &origin(&frame));
+                password_entered(&state.page.borrow(), &origin(&frame), state.session_only);
                 state.send(Event::Watch { password: true });
             } else if word == "clean" && main {
                 state.send(Event::Watch { password: false });
@@ -382,6 +384,7 @@ impl Check {
                 all.password |= seen.password;
                 all.field |= seen.field;
                 all.foreign |= seen.foreign;
+                all.filled |= seen.filled;
             }
             (all, Err(e)) => *all = Err(e),
             _ => {}
@@ -421,6 +424,7 @@ impl WebView {
             ctx,
             events: RefCell::default(),
             committed: Cell::new(false),
+            session_only,
             page: RefCell::default(),
             frames: RefCell::default(),
         });

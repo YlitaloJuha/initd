@@ -236,16 +236,18 @@ Once a password is entered on a site in the built-in browser, agents lose access
 
 To give access back, leave the page where the password was entered, open **Browser settings** and choose **Let agents in again**. Then turn on **Agent** and send a new prompt.
 
-- A site is the last two parts of its name on every port, so `login.example.org` also closes `app.example.org`. For `localhost` and numeric addresses it is the whole host. A password in a frame from another site closes both sites.
+- A site is its registered name with everything below it, on every port. `login.example.org` also closes `app.example.org`, but `news.co.uk` and `bank.co.uk` are two sites. initd knows such endings from the [public suffix list](https://publicsuffix.org/). For `localhost` and numeric addresses it is the whole host. A password in a frame from another site closes both sites.
 - The page that holds the password stays closed for as long as it lives, also when you return to it with Back. **Annotate** is off there too.
-- The site stays closed after a restart, because you may still be signed in. initd saves the names of closed sites and nothing else about them. If it cannot read that list, every site is closed until you choose **Let agents in again** there.
+- A password that the page filled in by itself, such as the details of a demo login, closes only that page. The rest of the site stays open to agents.
+- The site stays closed after a restart, because you may still be signed in. initd saves the names of closed sites and nothing else about them. Names from tabs with **Session-only cookies** are never saved, and those sites are open again after a restart. If it cannot read that list, every site is closed until you choose **Let agents in again** there.
 - Before each action, initd checks the page for a password. It checks again before an agent gets text or a screenshot. If a page does not answer within a second, the action is refused.
-- On Windows, a page that has or had a password field is closed to agents even while the field is empty. Screenshots are also refused when the page shows a frame from another site. The check runs beside the page's own code there, so a hostile page can fake it.
+- On Windows, a page that has or had a password field is closed to agents even while the field is empty. Screenshots are also refused when the page shows a frame from another site. The check runs beside the page's own code there, so a hostile page can fake it. With an older WebView2 Runtime, a password in a frame inside another frame may not close its site.
 
 This does not cover everything:
 
 - The site itself receives the password. An agent that controls the site, such as a local server it wrote, can read it.
-- A plain text field that nothing marks as a password looks like any other field.
+- initd knows a password field by its type, by names, labels and hints such as “Password”, and by a **Show password** button that swaps it for a plain one. A plain text field without any such sign looks like any other field.
+- On a page that may not run scripts, a typed password is noticed only when an agent next tries to use that page.
 - Signing in through another service closes the site where you typed the password, not every site that uses that sign-in.
 - After **Let agents in again**, an agent acts as you on that site.
 - The rule covers the built-in browser. Programs that an agent runs on your computer run as you and could change or delete the saved list.
