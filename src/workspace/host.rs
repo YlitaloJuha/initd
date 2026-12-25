@@ -624,6 +624,8 @@ pub(crate) struct Page {
     pub guess: bool,
     /// Where the pages of this host probably start. The person has to say if that is right.
     pub start: Option<String>,
+    /// Who the tool is signed in as.
+    pub account: String,
     /// The host name to sign in to.
     pub sign_in: String,
     pub ready: Ready,
@@ -661,6 +663,7 @@ pub(crate) fn look(look: &Look, stop: &AtomicBool) -> Result<Page> {
         kind: None,
         guess: false,
         start: None,
+        account: String::new(),
         sign_in: String::new(),
         ready: Ready::None,
         trouble: None,
@@ -797,6 +800,15 @@ pub(crate) fn look(look: &Look, stop: &AtomicBool) -> Result<Page> {
         }
     }
     if let Some(api) = &page.api {
+        // Some tokens may not ask this. Then nobody is named.
+        let who = api.call("GET", "user", None, stop).unwrap_or_default();
+        page.account = text(
+            &who[if kind == Kind::GitHub {
+                "login"
+            } else {
+                "username"
+            }],
+        );
         match find(api, &page.into, &page.repo, &plan.name, stop) {
             Ok(found) => page.found = found,
             Err(e) => page.trouble = Some(e.to_string()),

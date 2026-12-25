@@ -92,7 +92,7 @@ fn a_pull_request_is_created_only_by_the_button_and_with_what_the_fields_say() -
     let gh = gh(&mut app, dir.path(), answers)?;
     app.open_push(&ctx, shop.clone());
     let out = wait_for(&mut app, &ctx, "Create pull request");
-    label_pos(&out, "GitHub on github.com");
+    label_pos(&out, "GitHub on github.com as mira");
     label_pos(&out, "Title and description are not checked for keys");
     fill(&mut app, &ctx, "Title", ", tested");
     press(&mut app, &ctx, SIZE, "Draft");

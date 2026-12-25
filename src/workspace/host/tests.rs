@@ -346,6 +346,8 @@ log.seek(0)
 before = sum(json.loads(line)[0] == question for line in log)
 print(json.dumps([question, body]), file=log)
 answers = [a for a in data['answers'] if a[0] == question]
+if question.endswith(' user') and not answers:
+    answers = [[question, 0, {'login': 'mira', 'username': 'mira.chen'}]]
 if not answers:
     sys.exit('nobody expected ' + question)
 _, code, text = answers[min(before, len(answers) - 1)]
@@ -844,6 +846,7 @@ mod with_tools {
         );
         let mut order = order(shop.plan()?, page);
         order.draft = true;
+        assert_eq!(order.page.account, "mira.chen");
         assert!(matches!(create(&order, &NO)?, Done::Made(made) if made.number == 5));
         assert_eq!(
             sent(&tool),

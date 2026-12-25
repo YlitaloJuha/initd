@@ -149,7 +149,10 @@ impl Section {
             let kind = page.kind.map(|kind| match (kind, page.guess) {
                 (kind, _) if !kind.has_form() => page.host.clone(),
                 (kind, true) => format!("{} looks like {}", page.host, kind.name()),
-                (kind, false) => format!("{} on {}", kind.name(), page.host),
+                (kind, false) if page.account.is_empty() => {
+                    format!("{} on {}", kind.name(), page.host)
+                }
+                (kind, false) => format!("{} on {} as {}", kind.name(), page.host, page.account),
             });
             ui.with_layout(side, |ui| {
                 if page.kind.is_some() && !self.making {
