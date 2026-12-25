@@ -23,7 +23,7 @@ fn inherited_keys(provider: &str) -> Result<impl Iterator<Item = &'static str>> 
             "ANTHROPIC_BASE_URL",
         ][..],
         "codex" => &["CODEX_HOME"][..],
-        _ => anyhow::bail!("Unknown Sleep provider."),
+        _ => anyhow::bail!("Unknown provider."),
     };
     Ok([
         "HOME",
@@ -49,7 +49,7 @@ pub(super) fn call(request: &Request, prompt: &str, cancel: &AtomicBool) -> Resu
     check_cancel(cancel)?;
     ensure!(
         request.executable.is_absolute() && request.executable.is_file(),
-        "Sleep needs an installed CLI. Check Providers."
+        "Suggestions need an installed CLI. Check Providers."
     );
     #[cfg(windows)]
     ensure!(
@@ -57,7 +57,7 @@ pub(super) fn call(request: &Request, prompt: &str, cancel: &AtomicBool) -> Resu
             .executable
             .extension()
             .is_some_and(|s| s.eq_ignore_ascii_case("exe")),
-        "Sleep needs the native CLI executable."
+        "Suggestions need the native CLI executable."
     );
     let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
@@ -68,7 +68,7 @@ pub(super) fn call(request: &Request, prompt: &str, cancel: &AtomicBool) -> Resu
     let dir = builder
         .prefix("initd-sleep-")
         .tempdir()
-        .map_err(|_| anyhow!("Could not create a temporary Sleep directory."))?;
+        .map_err(|_| anyhow!("Could not create a temporary directory."))?;
     let mut cmd = process::command(&request.executable);
     cmd.env_clear()
         .current_dir(dir.path())
