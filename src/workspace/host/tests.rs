@@ -1065,14 +1065,85 @@ mod with_tools {
         Ok(())
     }
 
+    fn script(dir: &Path, kind: Kind, text: &str) -> Result<Api> {
+        use std::os::unix::fs::PermissionsExt;
+        let tool = dir.join("tool");
+        fs::write(&tool, format!("#!/bin/sh\n{text}\n"))?;
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o700))?;
+        Ok(Api {
+            kind,
+            tool,
+            host: "git.example.com".into(),
+            env: vec![],
+        })
+    }
+
+    /// `gh` can be renewing the sign-in, which is lost if it is killed then.
+    #[test]
+    fn a_tool_that_nobody_waits_for_ends_by_itself_and_few_can_hang() -> Result<()> {
+        let wait = |done: &dyn Fn() -> bool| {
+            let end = Instant::now() + Duration::from_secs(20);
+            while !done() {
+                assert!(Instant::now() < end, "it never came");
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let dir = tempfile::tempdir()?;
+        let at = |name: &str| dir.path().join(name);
+        // It says what it was given only after it may go on.
+        let here = dir.path().display();
+        let text = format!(
+            "echo $$ >> '{here}/began'\nfor i in $(seq 400); do [ -e '{here}/go' ] && break; sleep 0.05; done\n\
+             for last; do :; done; cat \"$last\" >> '{here}/ended'; echo '{{}}'"
+        );
+        let api = script(dir.path(), Kind::GitHub, &text)?;
+        let began = || {
+            fs::read_to_string(at("began"))
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        let body = serde_json::json!({ "title": "Kept" });
+        for n in 1..=Running::MOST {
+            let stop = AtomicBool::new(false);
+            thread::scope(|scope| {
+                let job = scope.spawn(|| api.call("POST", "x", Some(&body), &stop));
+                wait(&|| began() == n);
+                stop.store(true, Ordering::Release);
+                let error = job.join().unwrap().unwrap_err().to_string();
+                assert_eq!(error, "Cancelled");
+            });
+        }
+        let error = api.run(&[], None, 20, &NO).unwrap_err().to_string();
+        assert!(error.contains("earlier questions"), "{error}");
+        assert_eq!(began(), Running::MOST);
+        fs::write(at("go"), "")?;
+        let all = r#"{"title":"Kept"}"#.repeat(Running::MOST);
+        wait(&|| fs::read_to_string(at("ended")).is_ok_and(|text| text == all));
+        wait(&|| api.call("GET", "x", Some(&body), &NO).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn a_slow_tool_is_not_killed_at_the_time_limit() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ended = dir.path().join("ended");
+        let text = format!("sleep 2; echo > '{}'", ended.display());
+        let api = script(dir.path(), Kind::GitHub, &text)?;
+        let error = api.run(&[], None, 1, &NO).unwrap_err().to_string();
+        assert_eq!(error, "Timed out");
+        let end = Instant::now() + Duration::from_secs(20);
+        while !ended.exists() {
+            assert!(Instant::now() < end, "it was killed");
+            thread::sleep(Duration::from_millis(20));
+        }
+        Ok(())
+    }
+
     /// `glab` and `gh` take these from the terminal that initd was started in.
     #[test]
     fn no_token_or_server_of_the_terminal_reaches_a_tool() -> Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir()?;
-        let tool = dir.path().join("tool");
-        fs::write(&tool, "#!/bin/sh\nenv\n")?;
-        fs::set_permissions(&tool, fs::Permissions::from_mode(0o700))?;
         let names = [
             "GH_ENTERPRISE_TOKEN",
             "GITHUB_ENTERPRISE_TOKEN",
@@ -1088,12 +1159,10 @@ mod with_tools {
         let mut env: own_git::Env = names.map(|name| (name, "elsewhere".into())).into();
         env.push(("HTTPS_PROXY", "kept".into()));
         let api = Api {
-            kind: Kind::GitLab,
-            tool,
-            host: "git.example.com".into(),
             env,
+            ..script(dir.path(), Kind::GitLab, "env")?
         };
-        let (_, out, _) = api.run(&[], 20, &NO)?;
+        let (_, out, _) = api.run(&[], None, 20, &NO)?;
         let out = String::from_utf8(out)?;
         assert!(
             out.contains("HTTPS_PROXY=kept") && !out.contains("elsewhere"),

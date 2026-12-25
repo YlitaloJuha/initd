@@ -11,10 +11,18 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    path::PathBuf,
+    collections::BTreeMap,
+    path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
-    sync::atomic::AtomicBool,
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, RecvTimeoutError},
+    },
+    thread,
+    time::{Duration, Instant},
 };
+use tempfile::NamedTempFile;
 use url::Url;
 
 /// Names each key or password in a text that is about to leave this computer.
@@ -422,6 +430,32 @@ impl Tools {
     }
 }
 
+/// A tool that runs. When too many hang, no new one starts.
+struct Running(PathBuf);
+static RUNNING: Mutex<BTreeMap<PathBuf, usize>> = Mutex::new(BTreeMap::new());
+impl Running {
+    const MOST: usize = 5;
+    fn start(tool: &Path) -> Result<Self> {
+        let mut all = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = all.entry(tool.into()).or_default();
+        let name = tool.file_stem().unwrap_or_default().to_string_lossy();
+        ensure!(
+            *now < Self::MOST,
+            "{name} still works on earlier questions. Try again later."
+        );
+        *now += 1;
+        Ok(Self(tool.into()))
+    }
+}
+impl Drop for Running {
+    fn drop(&mut self) {
+        let mut all = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(now) = all.get_mut(&self.0) {
+            *now -= 1;
+        }
+    }
+}
+
 /// One host, asked through its tool.
 #[derive(Clone, Debug)]
 struct Api {
@@ -431,12 +465,18 @@ struct Api {
     env: own_git::Env,
 }
 impl Api {
+    /// The tool can be renewing the sign-in, and one that is killed then loses it. So nobody
+    /// waits longer than this, but the tool goes on, with `input` until it ends.
     fn run(
         &self,
         args: &[&str],
+        input: Option<NamedTempFile>,
         seconds: u64,
         stop: &AtomicBool,
     ) -> Result<(ExitStatus, Vec<u8>, String)> {
+        const HANGS: u64 = 600;
+        ensure!(!stop.load(Ordering::Acquire), "Cancelled");
+        let running = Running::start(&self.tool)?;
         // An empty folder, so that the tool takes nothing from the one it runs in.
         let empty = tempfile::tempdir()?;
         let mut cmd = process::command(&self.tool);
@@ -483,14 +523,30 @@ impl Api {
         }
         cmd.env("GLAB_CHECK_UPDATE", "false");
         let most = 8 * 1024 * 1024;
-        let (status, out, err) = process::answer(&mut cmd, seconds, most, Stdio::null(), stop)?;
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let answer = process::answer(&mut cmd, HANGS, most, Stdio::null(), &false.into());
+            drop((running, empty, input));
+            let _ = tx.send(answer);
+        });
+        let end = Instant::now() + Duration::from_secs(seconds);
+        let answer = loop {
+            match rx.recv_timeout(Duration::from_millis(30)) {
+                Err(RecvTimeoutError::Timeout) => {
+                    ensure!(!stop.load(Ordering::Acquire), "Cancelled");
+                    ensure!(Instant::now() < end, "Timed out");
+                }
+                answer => break answer?,
+            }
+        };
+        let (status, out, err) = answer?;
         Ok((status, out, String::from_utf8_lossy(&err).into_owned()))
     }
 
     /// Nothing else is asked before this, because a host can be a guess.
     fn signed_in(&self, stop: &AtomicBool) -> Result<()> {
         let args = ["auth", "status", "--hostname", &self.host];
-        let (status, out, err) = self.run(&args, 40, stop)?;
+        let (status, out, err) = self.run(&args, None, 40, stop)?;
         if !status.success() {
             let text = format!("{}\n{err}", String::from_utf8_lossy(&out));
             bail!(visible(own_git::readable(&text).trim(), &['\n']));
@@ -507,11 +563,11 @@ impl Api {
         body: Option<&Value>,
         stop: &AtomicBool,
     ) -> Result<Value> {
-        let file = tempfile::NamedTempFile::new()?;
-        let input = file
-            .path()
-            .to_str()
-            .context("A temporary file has an odd name")?;
+        let file = NamedTempFile::new()?;
+        let input = file.path().to_str();
+        let input = input
+            .context("A temporary file has an odd name")?
+            .to_owned();
         let mut args = vec!["api", "--hostname", &self.host, "--method", method, path];
         if let Some(body) = body {
             serde_json::to_writer(&file, body)?;
@@ -519,10 +575,10 @@ impl Api {
                 "--header",
                 "Content-Type: application/json",
                 "--input",
-                input,
+                &input,
             ]);
         }
-        let (status, out, err) = self.run(&args, 60, stop)?;
+        let (status, out, err) = self.run(&args, Some(file), 60, stop)?;
         let answer = serde_json::from_slice::<Value>(&out);
         if !status.success() {
             let refused = refused(&err);
