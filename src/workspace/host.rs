@@ -579,7 +579,15 @@ impl Api {
         let input = input
             .context("A temporary file has an odd name")?
             .to_owned();
-        let mut args = vec!["api", "--hostname", &self.host, "--method", method, path];
+        let mut args = vec![
+            "api",
+            "--hostname",
+            &self.host,
+            "--include",
+            "--method",
+            method,
+            path,
+        ];
         if let Some(body) = body {
             serde_json::to_writer(&file, body)?;
             args.extend([
@@ -590,9 +598,11 @@ impl Api {
             ]);
         }
         let (status, out, err) = self.run(&args, Some(file), 60, stop)?;
-        let answer = serde_json::from_slice::<Value>(&out);
+        let (code, out) = parts(&out);
+        let answer = serde_json::from_slice::<Value>(out);
         if !status.success() {
-            let refused = refused(&err);
+            // 408 is a timeout.
+            let refused = code.is_some_and(|code| code.starts_with('4') && code != "408");
             let mut said = vec![];
             if let Ok(answer) = &answer {
                 for key in ["message", "error", "error_description", "errors"] {
@@ -629,12 +639,23 @@ impl std::fmt::Display for Refused {
 }
 impl std::error::Error for Refused {}
 
-/// Both tools end their own report with `HTTP 422`. 408 is a timeout.
-fn refused(report: &str) -> bool {
-    let code = report
-        .rsplit_once("HTTP ")
-        .and_then(|(_, code)| code.get(..3));
-    code.is_some_and(|code| code.starts_with('4') && code != "408")
+/// The code of an answer such as `HTTP/2.0 422 …`, and what follows its headers. Without a
+/// connection there is no code.
+fn parts(out: &[u8]) -> (Option<&str>, &[u8]) {
+    if !out.starts_with(b"HTTP/") {
+        return (None, out);
+    }
+    let mut rest = out;
+    while let Some(end) = rest.iter().position(|byte| *byte == b'\n') {
+        let line = &rest[..end];
+        rest = &rest[end + 1..];
+        if line.is_empty() || line == b"\r" {
+            break;
+        }
+    }
+    let first = out.split(|byte| *byte == b'\n').next();
+    let first = first.and_then(|line| std::str::from_utf8(line).ok());
+    (first.and_then(|line| line.split_whitespace().nth(1)), rest)
 }
 
 /// Every text in an error, whichever way the host nests it.

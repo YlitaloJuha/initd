@@ -349,7 +349,8 @@ assert os.environ['GH_PROMPT_DISABLED'] and 'GH_REPO' not in os.environ
 if args[:3] == ['auth', 'status', '--hostname']:
     assert args[4:] == (['--active'] if here.endswith('gh') else []), args
     sys.exit(0 if args[3] in data['hosts'] else 'run auth login first')
-assert args[:2] == ['api', '--hostname'] and args[3] == '--method', args
+assert args[:2] == ['api', '--hostname'] and args[3:5] == ['--include', '--method'], args
+args.remove('--include')
 question, rest, body = f'{args[4]} {args[2]} {args[5]}', args[6:], None
 if rest:
     assert rest[:3] == ['--header', 'Content-Type: application/json', '--input'], rest
@@ -367,11 +368,14 @@ if not answers:
     sys.exit('nobody expected ' + question)
 _, code, text = answers[min(before, len(answers) - 1)]
 if text is not None:
+    print(f'HTTP/2.0 {code or 200} So', end='\n')
+    print('Content-Type: application/json\r\nX-Text: {}\r\n\r', flush=True)
     print(json.dumps(text))
 else:
     print('error connecting to the host', file=sys.stderr)
 if code >= 400:
-    sys.exit(f'gh: it said no (HTTP {code})')
+    # `glab` names no code when the reasons are a list.
+    sys.exit('it said no')
 sys.exit(code)
 "#,
     )?;
@@ -1000,10 +1004,18 @@ mod with_tools {
         // The connection breaks after GitHub has it.
         assert!(matches!(create(&order, &NO)?, Done::Made(made) if made.number == 8));
 
+        // GitLab gives a list of reasons, and `glab` then says nothing that can be used.
+        let list = json!({ "message": ["Another open merge request already exists"] });
+        let answers = vec![repo.clone(), (there, 0, json!([])), (make, 409, list)];
+        shop.tool("gh", &["github.com"], answers)?;
+        let error = create(&order, &NO).unwrap_err().to_string();
+        assert_eq!(error, "Another open merge request already exists");
+
         // Not there yet is no proof, whether the connection broke, the server had a fault or the
         // answer was no answer.
         for (code, text) in [
             (1, Value::Null),
+            (408, json!({ "message": "Slow" })),
             (502, json!({ "message": "Oops" })),
             (0, json!("?")),
         ] {
