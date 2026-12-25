@@ -377,7 +377,7 @@ impl Server {
             "HEAD",
             "refs/heads/*",
         ];
-        let text = git.read(&args, seconds)?;
+        let text = git.ask(&args, seconds)?;
         let mut server = Self {
             default: None,
             tips: HashMap::new(),
@@ -1334,6 +1334,55 @@ mod tests {
             &format!("#!/bin/sh\necho; echo '  {link}'\n"),
         )?;
         assert_eq!(shop.pushed().1, [link]);
+        Ok(())
+    }
+
+    /// Git can have started `gh`, which loses the sign-in if it is killed while it renews that.
+    #[cfg(unix)]
+    #[test]
+    fn a_question_to_the_server_ends_by_itself_when_nobody_waits_any_more() -> Result<()> {
+        use std::{
+            thread,
+            time::{Duration, Instant},
+        };
+        let shop = Shop::new()?;
+        shop.git(&[
+            "remote",
+            "set-url",
+            "origin",
+            "git@github.com:mira/shop.git",
+        ])?;
+        let at = |name: &str| shop.dir.join(name);
+        let ssh = at("ssh");
+        let here = shop.dir.display();
+        script(
+            &ssh,
+            &format!(
+                "#!/bin/sh\necho > '{here}/began'\n\
+                 for i in $(seq 400); do [ -e '{here}/go' ] && break; sleep 0.05; done\n\
+                 echo > '{here}/ended'\n"
+            ),
+        )?;
+        let mut env = own_git::shell();
+        env.retain(|(name, _)| *name != "GIT_SSH_COMMAND");
+        env.push(("GIT_SSH", ssh.into()));
+        let wait = |name: &str| {
+            let end = Instant::now() + Duration::from_secs(20);
+            while !at(name).exists() {
+                assert!(Instant::now() < end, "it never {name}");
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let stop = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let job = scope.spawn(|| look_with(&shop.root, &Want::default(), env, &stop));
+            wait("began");
+            stop.store(true, std::sync::atomic::Ordering::Release);
+            assert_eq!(job.join().unwrap().unwrap_err().to_string(), "Stopped.");
+        });
+        assert!(!at("ended").exists());
+        fs::write(at("go"), "")?;
+        wait("ended");
         Ok(())
     }
 

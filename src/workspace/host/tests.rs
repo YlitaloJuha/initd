@@ -702,6 +702,11 @@ fn a_find_holds_a_title_and_text_until_the_person_agrees_to_exactly_those() -> R
 mod with_tools {
     use super::*;
     use serde_json::json;
+    use std::{
+        sync::atomic::Ordering,
+        thread,
+        time::{Duration, Instant},
+    };
 
     fn github(name: &str, parent: Option<Value>) -> Value {
         json!({ "id": 1, "full_name": name, "html_url": format!("https://github.com/{name}"),
@@ -1156,7 +1161,7 @@ mod with_tools {
                 .count()
         };
         let body = serde_json::json!({ "title": "Kept" });
-        for n in 1..=Running::MOST {
+        for n in 1..=process::MOST {
             let stop = AtomicBool::new(false);
             thread::scope(|scope| {
                 let job = scope.spawn(|| api.call("POST", "x", Some(&body), &stop));
@@ -1168,9 +1173,9 @@ mod with_tools {
         }
         let error = api.run(&[], None, 20, &NO).unwrap_err().to_string();
         assert!(error.contains("earlier questions"), "{error}");
-        assert_eq!(began(), Running::MOST);
+        assert_eq!(began(), process::MOST);
         fs::write(at("go"), "")?;
-        let all = r#"{"title":"Kept"}"#.repeat(Running::MOST);
+        let all = r#"{"title":"Kept"}"#.repeat(process::MOST);
         wait(&|| fs::read_to_string(at("ended")).is_ok_and(|text| text == all));
         wait(&|| api.call("GET", "x", Some(&body), &NO).is_ok());
         Ok(())
@@ -1183,7 +1188,7 @@ mod with_tools {
         let text = format!("sleep 2; echo > '{}'", ended.display());
         let api = script(dir.path(), Kind::GitHub, &text)?;
         let error = api.run(&[], None, 1, &NO).unwrap_err().to_string();
-        assert_eq!(error, "Timed out");
+        assert_eq!(error, "tool did not answer in time.");
         let end = Instant::now() + Duration::from_secs(20);
         while !ended.exists() {
             assert!(Instant::now() < end, "it was killed");

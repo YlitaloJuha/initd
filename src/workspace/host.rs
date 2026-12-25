@@ -15,18 +15,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-    process::{ExitStatus, Stdio},
-    sync::{
-        Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering},
-        mpsc::{self, RecvTimeoutError},
-    },
-    thread,
-    time::{Duration, Instant},
-};
+use std::{path::PathBuf, process::ExitStatus, sync::atomic::AtomicBool};
 use tempfile::NamedTempFile;
 use url::Url;
 
@@ -435,32 +424,6 @@ impl Tools {
     }
 }
 
-/// A tool that runs. When too many hang, no new one starts.
-struct Running(PathBuf);
-static RUNNING: Mutex<BTreeMap<PathBuf, usize>> = Mutex::new(BTreeMap::new());
-impl Running {
-    const MOST: usize = 5;
-    fn start(tool: &Path) -> Result<Self> {
-        let mut all = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
-        let now = all.entry(tool.into()).or_default();
-        let name = tool.file_stem().unwrap_or_default().to_string_lossy();
-        ensure!(
-            *now < Self::MOST,
-            "{name} still works on earlier questions. Try again later."
-        );
-        *now += 1;
-        Ok(Self(tool.into()))
-    }
-}
-impl Drop for Running {
-    fn drop(&mut self) {
-        let mut all = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(now) = all.get_mut(&self.0) {
-            *now -= 1;
-        }
-    }
-}
-
 /// One host, asked through its tool.
 #[derive(Clone, Debug)]
 struct Api {
@@ -470,8 +433,7 @@ struct Api {
     env: own_git::Env,
 }
 impl Api {
-    /// The tool can be renewing the sign-in, and one that is killed then loses it. So nobody
-    /// waits longer than this, but the tool goes on, with `input` until it ends.
+    /// The tool goes on when nobody waits for it any more, with `input` until it ends.
     fn run(
         &self,
         args: &[&str],
@@ -479,9 +441,6 @@ impl Api {
         seconds: u64,
         stop: &AtomicBool,
     ) -> Result<(ExitStatus, Vec<u8>, String)> {
-        const HANGS: u64 = 600;
-        ensure!(!stop.load(Ordering::Acquire), "Cancelled");
-        let running = Running::start(&self.tool)?;
         // An empty folder, so that the tool takes nothing from the one it runs in.
         let empty = tempfile::tempdir()?;
         let mut cmd = process::command(&self.tool);
@@ -528,23 +487,8 @@ impl Api {
         }
         cmd.env("GLAB_CHECK_UPDATE", "false");
         let most = 8 * 1024 * 1024;
-        let (tx, rx) = mpsc::channel();
-        thread::spawn(move || {
-            let answer = process::answer(&mut cmd, HANGS, most, Stdio::null(), &false.into());
-            drop((running, empty, input));
-            let _ = tx.send(answer);
-        });
-        let end = Instant::now() + Duration::from_secs(seconds);
-        let answer = loop {
-            match rx.recv_timeout(Duration::from_millis(30)) {
-                Err(RecvTimeoutError::Timeout) => {
-                    ensure!(!stop.load(Ordering::Acquire), "Cancelled");
-                    ensure!(Instant::now() < end, "Timed out");
-                }
-                answer => break answer?,
-            }
-        };
-        let (status, out, err) = answer?;
+        let keep = (empty, input);
+        let (status, out, err) = process::let_finish(cmd, &self.host, seconds, most, keep, stop)?;
         Ok((status, out, String::from_utf8_lossy(&err).into_owned()))
     }
 
