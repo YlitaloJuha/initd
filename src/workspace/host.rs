@@ -545,8 +545,19 @@ impl Api {
 
     /// Nothing else is asked before this, because a host can be a guess.
     fn signed_in(&self, stop: &AtomicBool) -> Result<()> {
-        let args = ["auth", "status", "--hostname", &self.host];
-        let (status, out, err) = self.run(&args, None, 40, stop)?;
+        let ask = |more: &[&str]| {
+            let args = [&["auth", "status", "--hostname", &self.host], more].concat();
+            self.run(&args, None, 40, stop)
+        };
+        let (status, out, err) = if self.kind == Kind::GitHub {
+            // Another account there can have a problem that does not matter here.
+            match ask(&["--active"])? {
+                (_, _, err) if err.contains("unknown flag") => ask(&[])?,
+                answer => answer,
+            }
+        } else {
+            ask(&[])?
+        };
         if !status.success() {
             let text = format!("{}\n{err}", String::from_utf8_lossy(&out));
             bail!(visible(own_git::readable(&text).trim(), &['\n']));

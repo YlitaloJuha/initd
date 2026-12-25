@@ -347,7 +347,8 @@ args = sys.argv[1:]
 assert os.listdir('.') == [], 'it runs in an empty folder'
 assert os.environ['GH_PROMPT_DISABLED'] and 'GH_REPO' not in os.environ
 if args[:3] == ['auth', 'status', '--hostname']:
-    sys.exit(0 if args[3:] == [args[3]] and args[3] in data['hosts'] else 'run auth login first')
+    assert args[4:] == (['--active'] if here.endswith('gh') else []), args
+    sys.exit(0 if args[3] in data['hosts'] else 'run auth login first')
 assert args[:2] == ['api', '--hostname'] and args[3] == '--method', args
 question, rest, body = f'{args[4]} {args[2]} {args[5]}', args[6:], None
 if rest:
@@ -1076,6 +1077,22 @@ mod with_tools {
             host: "git.example.com".into(),
             env: vec![],
         })
+    }
+
+    #[test]
+    fn an_account_that_is_not_used_does_not_get_in_the_way() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let new = "case \"$*\" in *--active*) exit 0;; esac; echo expired >&2; exit 1";
+        let old = "case \"$*\" in *--active*) echo 'unknown flag: --active' >&2; exit 1;; esac";
+        for text in [new, old] {
+            script(dir.path(), Kind::GitHub, text)?.signed_in(&NO)?;
+        }
+        // `glab` has no such option.
+        script(dir.path(), Kind::GitLab, old)?.signed_in(&NO)?;
+        let out = script(dir.path(), Kind::GitHub, "echo 'not signed in' >&2; exit 1")?;
+        let error = out.signed_in(&NO).unwrap_err().to_string();
+        assert_eq!(error, "not signed in");
+        Ok(())
     }
 
     /// `gh` can be renewing the sign-in, which is lost if it is killed then.
