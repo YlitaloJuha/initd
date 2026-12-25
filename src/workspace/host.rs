@@ -16,18 +16,11 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
     path::{Path, PathBuf},
-    process::{ExitStatus, Stdio},
-    sync::{
-        Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering},
-        mpsc::{self, RecvTimeoutError},
-    },
-    thread,
-    time::{Duration, Instant},
+    process::ExitStatus,
+    sync::atomic::AtomicBool,
+    time::Duration,
 };
-use tempfile::NamedTempFile;
 use url::Url;
 
 /// Looks for keys and passwords in a title and description that are about to leave this computer.
@@ -435,28 +428,19 @@ impl Tools {
     }
 }
 
-/// A tool that runs. When too many hang, no new one starts.
-struct Running(PathBuf);
-static RUNNING: Mutex<BTreeMap<PathBuf, usize>> = Mutex::new(BTreeMap::new());
-impl Running {
-    const MOST: usize = 5;
-    fn start(tool: &Path) -> Result<Self> {
-        let mut all = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
-        let now = all.entry(tool.into()).or_default();
-        let name = tool.file_stem().unwrap_or_default().to_string_lossy();
-        ensure!(
-            *now < Self::MOST,
-            "{name} still works on earlier questions. Try again later."
-        );
-        *now += 1;
-        Ok(Self(tool.into()))
-    }
-}
-impl Drop for Running {
-    fn drop(&mut self) {
-        let mut all = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(now) = all.get_mut(&self.0) {
-            *now -= 1;
+/// The start of the name of each folder for a tool.
+const FOLDER: &str = "initd-host-";
+
+/// Remove the folders of tools that still ran when initd quit. They can have a title and a text.
+fn clear(temp: &Path) {
+    let old = Duration::from_secs(2 * process::HANGS);
+    for entry in std::fs::read_dir(temp).into_iter().flatten().flatten() {
+        let ours = entry.file_name().to_string_lossy().starts_with(FOLDER);
+        // Not where a link leads.
+        let folder = ours && entry.file_type().is_ok_and(|kind| kind.is_dir());
+        let changed = || entry.metadata().ok()?.modified().ok()?.elapsed().ok();
+        if folder && changed().is_some_and(|age| age > old) {
+            let _ = std::fs::remove_dir_all(entry.path());
         }
     }
 }
@@ -468,24 +452,35 @@ struct Api {
     tool: PathBuf,
     host: String,
     env: own_git::Env,
+    /// How many seconds to wait for an answer that changes nothing.
+    patience: u64,
 }
 impl Api {
-    /// The tool can be renewing the sign-in, and one that is killed then loses it. So nobody
-    /// waits longer than this, but the tool goes on, with `input` until it ends.
+    /// The tool goes on when nobody waits for it any more, with `body` until it ends. That goes
+    /// through a file, so no letter in it means anything to the tool.
     fn run(
         &self,
         args: &[&str],
-        input: Option<NamedTempFile>,
+        body: Option<&Value>,
         seconds: u64,
         stop: &AtomicBool,
     ) -> Result<(ExitStatus, Vec<u8>, String)> {
-        const HANGS: u64 = 600;
-        ensure!(!stop.load(Ordering::Acquire), "Cancelled");
-        let running = Running::start(&self.tool)?;
-        // An empty folder, so that the tool takes nothing from the one it runs in.
-        let empty = tempfile::tempdir()?;
+        clear(&std::env::temp_dir());
+        let mut folder = tempfile::Builder::new();
+        #[cfg(unix)]
+        folder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+        let folder = folder.prefix(FOLDER).tempdir()?;
+        // An empty one, so that the tool takes nothing from the folder it runs in.
+        let empty = folder.path().join("empty");
+        std::fs::create_dir(&empty)?;
         let mut cmd = process::command(&self.tool);
-        cmd.current_dir(empty.path()).args(args);
+        cmd.current_dir(empty).args(args);
+        if let Some(body) = body {
+            let file = folder.path().join("body.json");
+            std::fs::write(&file, serde_json::to_vec(body)?)?;
+            cmd.args(["--header", "Content-Type: application/json", "--input"]);
+            cmd.arg(file);
+        }
         cmd.envs(self.env.iter().map(|(name, value)| (name, value)));
         // Another server, or a token that goes to any server. `gh` sends GH_TOKEN to GitHub only.
         for name in [
@@ -528,28 +523,13 @@ impl Api {
         }
         cmd.env("GLAB_CHECK_UPDATE", "false");
         let most = 8 * 1024 * 1024;
-        let (tx, rx) = mpsc::channel();
-        thread::spawn(move || {
-            let answer = process::answer(&mut cmd, HANGS, most, Stdio::null(), &false.into());
-            drop((running, empty, input));
-            let _ = tx.send(answer);
-        });
-        let end = Instant::now() + Duration::from_secs(seconds);
-        let answer = loop {
-            match rx.recv_timeout(Duration::from_millis(30)) {
-                Err(RecvTimeoutError::Timeout) => {
-                    ensure!(!stop.load(Ordering::Acquire), "Cancelled");
-                    ensure!(Instant::now() < end, "Timed out");
-                }
-                answer => break answer?,
-            }
-        };
-        let (status, out, err) = answer?;
+        let (status, out, err) = process::let_finish(cmd, &self.host, seconds, most, folder, stop)?;
         Ok((status, out, String::from_utf8_lossy(&err).into_owned()))
     }
 
-    /// Nothing else is asked before this, because a host can be a guess.
-    fn signed_in(&self, stop: &AtomicBool) -> Result<()> {
+    /// Nothing else is asked before this, because a host can be a guess. When the tool says no,
+    /// the answer is its reason.
+    fn signed_out(&self, stop: &AtomicBool) -> Result<Option<String>> {
         let ask = |more: &[&str]| {
             let args = [&["auth", "status", "--hostname", &self.host], more].concat();
             self.run(&args, None, 40, stop)
@@ -563,15 +543,14 @@ impl Api {
         } else {
             ask(&[])?
         };
-        if !status.success() {
-            let text = format!("{}\n{err}", String::from_utf8_lossy(&out));
-            bail!(visible(own_git::readable(&text).trim(), &['\n']));
+        if status.success() {
+            return Ok(None);
         }
-        Ok(())
+        let text = format!("{}\n{err}", String::from_utf8_lossy(&out));
+        Ok(Some(visible(own_git::readable(&text).trim(), &['\n'])))
     }
 
-    /// Both tools take the same options. A body goes through a file, so no letter in it means
-    /// anything to them.
+    /// Both tools take the same options.
     fn call(
         &self,
         method: &str,
@@ -579,12 +558,7 @@ impl Api {
         body: Option<&Value>,
         stop: &AtomicBool,
     ) -> Result<Value> {
-        let file = NamedTempFile::new()?;
-        let input = file.path().to_str();
-        let input = input
-            .context("A temporary file has an odd name")?
-            .to_owned();
-        let mut args = vec![
+        let args = [
             "api",
             "--hostname",
             &self.host,
@@ -593,16 +567,12 @@ impl Api {
             method,
             path,
         ];
-        if let Some(body) = body {
-            serde_json::to_writer(&file, body)?;
-            args.extend([
-                "--header",
-                "Content-Type: application/json",
-                "--input",
-                &input,
-            ]);
-        }
-        let (status, out, err) = self.run(&args, Some(file), 60, stop)?;
+        // What creates something is waited for until it ends, so that nobody does it twice.
+        let seconds = match body {
+            Some(_) => process::HANGS + 10,
+            None => self.patience,
+        };
+        let (status, out, err) = self.run(&args, body, seconds, stop)?;
         let (code, out) = parts(&out);
         let answer = serde_json::from_slice::<Value>(out);
         if !status.success() {
@@ -729,7 +699,7 @@ pub(crate) enum Ready {
     /// initd uses none for this host.
     None,
     Missing,
-    /// Signed out, or it does not reach the host. This is what it said.
+    /// It says that nobody is signed in, in these words.
     Off(String),
     Yes,
 }
@@ -833,6 +803,7 @@ pub(crate) fn look(look: &Look, stop: &AtomicBool) -> Result<Page> {
             tool: tools.of(kind)?.clone(),
             host: page.sign_in.clone(),
             env: env.clone(),
+            patience: 60,
         })
     };
     let mut signed = false;
@@ -840,7 +811,7 @@ pub(crate) fn look(look: &Look, stop: &AtomicBool) -> Result<Page> {
     if page.kind.is_none() {
         let mut there = [Kind::GitHub, Kind::GitLab]
             .into_iter()
-            .filter(|kind| api(*kind).is_some_and(|api| api.signed_in(stop).is_ok()));
+            .filter(|kind| api(*kind).is_some_and(|api| matches!(api.signed_out(stop), Ok(None))));
         // Two that know it say nothing.
         page.kind = there.next().filter(|_| there.next().is_none());
         signed = page.kind.is_some();
@@ -859,19 +830,24 @@ pub(crate) fn look(look: &Look, stop: &AtomicBool) -> Result<Page> {
     if kind.tool().is_some() {
         page.ready = Ready::Missing;
         if let Some(api) = api(kind) {
-            let ready = if signed { Ok(()) } else { api.signed_in(stop) };
-            match ready.map(|()| repo(&api, &at.path, stop)) {
+            let out = if signed {
+                Ok(None)
+            } else {
+                api.signed_out(stop)
+            };
+            page.ready = Ready::Yes;
+            // A slow tool says nothing about the sign-in.
+            match out.and_then(|out| match out {
+                Some(why) => Ok(Err(why)),
+                None => repo(&api, &at.path, stop).map(Ok),
+            }) {
                 Ok(Ok((own, original))) => {
-                    page.ready = Ready::Yes;
                     page.repo = own;
                     parent = original;
                     page.api = Some(api);
                 }
-                Ok(Err(e)) => {
-                    page.ready = Ready::Yes;
-                    page.trouble = Some(e.to_string());
-                }
-                Err(e) => page.ready = Ready::Off(e.to_string()),
+                Ok(Err(why)) => page.ready = Ready::Off(why),
+                Err(e) => page.trouble = Some(e.to_string()),
             }
         }
     }
@@ -1276,7 +1252,7 @@ fn create_with(order: &Order, check: Option<Check>, stop: &AtomicBool) -> Result
     let into = std::slice::from_ref(&order.into);
     match find(api, into, &page.repo, &plan.name, stop) {
         Ok(Some(request)) if request.open() => Ok(Done::Made(request)),
-        _ if why.is::<Refused>() => Err(why),
+        _ if why.is::<Refused>() || why.is::<process::Busy>() => Err(why),
         _ => Ok(Done::Unsure(why.to_string())),
     }
 }

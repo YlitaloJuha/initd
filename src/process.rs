@@ -3,13 +3,18 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::{
+    collections::BTreeMap,
     env,
     ffi::OsStr,
     fs,
     io::{BufRead, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -193,7 +198,8 @@ mod tree {
     };
     pub struct Job(HANDLE);
     impl Job {
-        pub fn new(child: &Child) -> Result<Self> {
+        /// With `kill` the child ends when initd does.
+        pub fn new(child: &Child, kill: bool) -> Result<Self> {
             // SAFETY: the job handle is owned until Drop and the child stays alive
             // through assignment. The only configured limit is kill-on-close.
             unsafe {
@@ -203,7 +209,9 @@ mod tree {
                 }
                 let job = Self(raw);
                 let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
-                limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                if kill {
+                    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                }
                 if SetInformationJobObject(
                     raw,
                     JobObjectExtendedLimitInformation,
@@ -241,11 +249,15 @@ impl Group {
         Self::spawn(cmd.stdout(Stdio::piped()).stderr(Stdio::piped()))
     }
     fn spawn(cmd: &mut Command) -> Result<Self> {
+        Self::begin(cmd, true)
+    }
+    #[cfg_attr(not(windows), expect(unused_variables))]
+    fn begin(cmd: &mut Command, kill: bool) -> Result<Self> {
         let child = cmd
             .spawn()
             .with_context(|| format!("Starting {}", cmd.get_program().to_string_lossy()))?;
         #[cfg(windows)]
-        let job = tree::Job::new(&child).inspect_err(|_| unsafe {
+        let job = tree::Job::new(&child, kill).inspect_err(|_| unsafe {
             use std::os::windows::io::AsRawHandle;
             windows_sys::Win32::System::Threading::TerminateProcess(child.as_raw_handle(), 1);
         })?;
@@ -425,7 +437,17 @@ pub(crate) fn answer(
     input: Stdio,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {
-    let mut group = Group::start(cmd.stdin(input))?;
+    let group = Group::start(cmd.stdin(input))?;
+    end(cmd, group, seconds, limit, cancel)
+}
+
+fn end(
+    cmd: &Command,
+    mut group: Group,
+    seconds: u64,
+    limit: usize,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {
     let out = capture(group.child.stdout.take().unwrap(), limit);
     let err = capture(group.child.stderr.take().unwrap(), 4096);
     let start = Instant::now();
@@ -453,6 +475,107 @@ pub(crate) fn answer(
         // Most Git commands take a few milliseconds and some run in a row.
         let wait = (start.elapsed() / 4).clamp(Duration::from_millis(1), Duration::from_millis(30));
         thread::sleep(wait);
+    }
+}
+
+/// The programs that `let_finish` started, each with what it asks.
+struct Running((PathBuf, String));
+static RUNNING: Mutex<BTreeMap<(PathBuf, String), usize>> = Mutex::new(BTreeMap::new());
+impl Running {
+    fn start(program: &Path, about: &str) -> Result<Self> {
+        let key = (program.to_owned(), about.to_owned());
+        let mut all = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = all.entry(key.clone()).or_default();
+        if *now >= MOST {
+            return Err(Busy(named(program)).into());
+        }
+        *now += 1;
+        Ok(Self(key))
+    }
+    #[cfg(all(test, unix))]
+    fn any(program: &Path) -> bool {
+        let all = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+        all.keys().any(|(running, _)| running == program)
+    }
+}
+impl Drop for Running {
+    fn drop(&mut self) {
+        let mut all = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(now) = all.get_mut(&self.0) {
+            *now -= 1;
+            if *now == 0 {
+                all.remove(&self.0);
+            }
+        }
+    }
+}
+
+/// Too many hang already, so this one was not started.
+#[derive(Debug)]
+pub(crate) struct Busy(String);
+impl std::fmt::Display for Busy {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let name = &self.0;
+        write!(
+            f,
+            "{name} still works on earlier questions. Try again later."
+        )
+    }
+}
+impl std::error::Error for Busy {}
+
+fn named(program: &Path) -> String {
+    let name = program.file_stem().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
+/// Wait until nothing of this program is left.
+#[cfg(all(test, unix))]
+pub(crate) fn quiet(program: &Path) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while Running::any(program) {
+        assert!(Instant::now() < end, "it still runs");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// How many `let_finish` starts at once with the same `about`, and how long each may take in seconds.
+pub(crate) const MOST: usize = 5;
+pub(crate) const HANGS: u64 = 600;
+
+/// Like `answer`, for a program that can be renewing a sign-in. That is lost when the program is
+/// killed. So nobody waits longer than `seconds`, but the program goes on, also after initd quits.
+/// `keep` stays until it ends.
+pub(crate) fn let_finish(
+    mut cmd: Command,
+    about: &str,
+    seconds: u64,
+    limit: usize,
+    keep: impl Send + 'static,
+    stop: &AtomicBool,
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {
+    ensure!(!stop.load(Ordering::Acquire), "Cancelled");
+    let program = Path::new(cmd.get_program());
+    let (name, running) = (named(program), Running::start(program, about)?);
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let answer = Group::begin(&mut cmd, false)
+            .and_then(|group| end(&cmd, group, HANGS, limit, &AtomicBool::new(false)));
+        drop((keep, running));
+        let _ = tx.send(answer);
+    });
+    let until = Instant::now() + Duration::from_secs(seconds);
+    loop {
+        match rx.recv_timeout(Duration::from_millis(10)) {
+            Err(RecvTimeoutError::Timeout) => {
+                ensure!(!stop.load(Ordering::Acquire), "Cancelled");
+                ensure!(Instant::now() < until, "{name} did not answer in time.");
+            }
+            answer => return answer?,
+        }
     }
 }
 
@@ -1067,6 +1190,25 @@ mod tests {
         assert!(e.contains("Invalid JSON") && !e.contains("private"));
         Ok(())
     }
+    #[cfg(windows)]
+    #[test]
+    fn a_program_that_may_finish_outlives_its_job() -> Result<()> {
+        let start = |kill| {
+            let ping = locate("ping").unwrap();
+            let mut cmd = command(&ping);
+            cmd.args(["-n", "30", "127.0.0.1"]).stdout(Stdio::null());
+            let mut child = cmd.spawn()?;
+            drop(tree::Job::new(&child, kill)?);
+            thread::sleep(Duration::from_secs(1));
+            let ended = child.try_wait()?.is_some();
+            let _ = child.kill();
+            anyhow::Ok(ended)
+        };
+        assert!(start(true)?);
+        assert!(!start(false)?);
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn an_emoji_cut_in_half_does_not_stop_the_provider() -> Result<()> {

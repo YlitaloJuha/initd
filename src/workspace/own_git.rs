@@ -1,7 +1,7 @@
 //! Git as the person's own terminal runs it, with their PATH, hooks, signing and sign-in.
 //! It may take long, so it can be stopped.
 use super::process;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
@@ -11,6 +11,7 @@ use std::{
 use url::Url;
 
 const MINUTES: u64 = 30;
+const MOST: usize = 32 * 1024 * 1024;
 
 /// Settings for the environment of Git.
 pub(super) type Env = Vec<(&'static str, OsString)>;
@@ -107,9 +108,29 @@ impl<'a> OwnGit<'a> {
 
     /// Returns what Git prints for programs, or the reason when it fails.
     pub fn read(&self, args: &[&str], seconds: u64) -> Result<String> {
-        const MOST: usize = 32 * 1024 * 1024;
         let mut cmd = self.command(args);
         let bytes = process::read_output(&mut cmd, seconds, MOST, Stdio::null(), self.stop);
+        self.said(bytes)
+    }
+
+    /// The same for a question to a server. Git can start a tool that is renewing the sign-in, so
+    /// it goes on when nobody waits any more.
+    pub fn ask(&self, args: &[&str], seconds: u64) -> Result<String> {
+        let cmd = self.command(args);
+        let about = self.root.to_string_lossy();
+        let answer = process::let_finish(cmd, &about, seconds, MOST, (), self.stop);
+        self.said(answer.and_then(|(status, out, err)| {
+            let err = String::from_utf8_lossy(&err);
+            ensure!(
+                status.success(),
+                "git exited with {status} · {}",
+                err.trim()
+            );
+            Ok(out)
+        }))
+    }
+
+    fn said(&self, bytes: Result<Vec<u8>>) -> Result<String> {
         match bytes {
             Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
             Err(_) if self.stop.load(Ordering::Acquire) => bail!("Stopped."),

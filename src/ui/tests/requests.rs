@@ -340,6 +340,82 @@ fn a_merged_one_is_over_once_the_branch_has_more() -> Result<()> {
     Ok(())
 }
 
+/// The answer about pull requests can come while someone clicks.
+#[test]
+fn push_stays_in_its_place_and_no_click_is_lost() -> Result<()> {
+    let folder = "../server";
+    for (address, trouble) in [(GITHUB, false), (GITHUB, true), (folder, false)] {
+        let (dir, shop, mut app, ctx) = pushed(address)?;
+        let head = fixture_git(&shop, &["rev-parse", "HEAD"])?;
+        let there = match trouble {
+            true => (THERE, 500, json!({ "message": "Broken\n".repeat(9) })),
+            false => (THERE, 0, json!([pull("open", &head)])),
+        };
+        let gh = gh(&mut app, dir.path(), vec![there])?;
+        let go = dir.path().join("go");
+        let wait = format!(
+            "import json, os, sys, time\nwhile not os.path.exists({:?}): time.sleep(0.01)\n",
+            go.to_str().unwrap()
+        );
+        let script = fs::read_to_string(&gh)?;
+        fs::write(&gh, script.replace("import json, os, sys\n", &wait))?;
+        fixture_git(&shop, &["commit", "-q", "--allow-empty", "-m", "More"])?;
+        app.open_push(&ctx, shop.clone());
+        let button = "Push 1 commit";
+        wait_for(&mut app, &ctx, button);
+        let at = place(&mut app, &ctx, SIZE, button);
+
+        let t = ctx.input(|i| i.time);
+        frame(&mut app, &ctx, SIZE, t + 0.1, vec![primary(at, true)]);
+        fs::write(&go, "")?;
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            // No time passes for the click.
+            let out = frame(&mut app, &ctx, SIZE, t + 0.11, vec![]);
+            let done = match address {
+                GITHUB if trouble => shows(&out, "github.com did not answer as expected"),
+                GITHUB => shows(&out, "Open #42"),
+                _ => app.pushes[&shop].answered(),
+            };
+            if done {
+                break;
+            }
+            assert!(Instant::now() < deadline, "Timed out");
+            thread::sleep(Duration::from_millis(5));
+        }
+        for _ in 0..3 {
+            frame(&mut app, &ctx, SIZE, t + 0.12, vec![]);
+        }
+        frame(&mut app, &ctx, SIZE, t + 0.2, vec![primary(at, false)]);
+        assert!(app.pushes[&shop].running(), "{address}: the click was lost");
+        wait_for(&mut app, &ctx, "Pushed 1 commit to origin/totals.");
+
+        // Nor does it move in a small window, where the list is long.
+        for n in 0..30 {
+            let text = format!("Commit {n}");
+            fixture_git(&shop, &["commit", "-q", "--allow-empty", "-m", &text])?;
+        }
+        for size in [SIZE, [790, 570], [600, 420]] {
+            fs::remove_file(&go)?;
+            app.open_push(&ctx, shop.clone());
+            let button = "Push 30 commits";
+            wait_for(&mut app, &ctx, button);
+            now(&mut app, &ctx, size);
+            let before = place(&mut app, &ctx, size, button);
+            fs::write(&go, "")?;
+            let deadline = Instant::now() + Duration::from_secs(12);
+            while !app.pushes[&shop].answered() {
+                assert!(Instant::now() < deadline, "Timed out");
+                now(&mut app, &ctx, size);
+            }
+            let after = place(&mut app, &ctx, size, button);
+            assert_eq!(before, after, "{address} {size:?}");
+            press(&mut app, &ctx, SIZE, "Close dialog");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn a_host_that_nobody_knows_gets_its_page_after_the_person_says_what_it_is() -> Result<()> {
     let (_dir, shop, mut app, ctx) = pushed("ssh://git@git.example.com:2222/mira/shop.git")?;
@@ -499,6 +575,8 @@ pub(super) fn shots(draw: provider_messages::Draw) -> Result<()> {
                 "errors": [{ "message": "No commits between main and totals" }] });
             let answers = vec![
                 (THERE, 0, json!([])),
+                (THERE, 0, json!([])),
+                (THERE, 0, json!([pull("open", &head)])),
                 (MAKE, 422, refused),
                 (MAKE, 0, pull("open", &head)),
             ];
@@ -515,6 +593,11 @@ pub(super) fn shots(draw: provider_messages::Draw) -> Result<()> {
             press(&mut app, &ctx, SIZE, "Create pull request");
             wait_for(&mut app, &ctx, "Open #42");
             draw(&mut app, "done-")?;
+            fixture_git(&shop, &["commit", "-q", "--allow-empty", "-m", "Say why"])?;
+            app.open_push(&ctx, shop.clone());
+            wait_for(&mut app, &ctx, "Open #42");
+            draw(&mut app, "more-")?;
+            fixture_git(&shop, &["push", "-q", "../server", "totals"])?;
 
             let signed_out = tool(dir.path(), "gh", &[], vec![])?;
             app.tools.as_mut().unwrap().gh = Some(signed_out);

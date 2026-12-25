@@ -96,6 +96,10 @@ impl Section {
     pub fn making(&self) -> bool {
         self.making
     }
+    #[cfg(all(test, unix))]
+    pub fn answered(&self) -> bool {
+        self.page.is_some() && self.asking.is_none()
+    }
     pub fn no_secret(&mut self, id: Id) {
         self.held.take_if(|found| !found.forget(id));
     }

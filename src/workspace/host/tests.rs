@@ -316,6 +316,10 @@ impl Shop {
         look(&self.ask(tools)?, &NO)
     }
     #[cfg(unix)]
+    fn look_until(&self, tools: Tools, stop: &AtomicBool) -> Result<Page> {
+        look(&self.ask(tools)?, stop)
+    }
+    #[cfg(unix)]
     fn tool(
         &self,
         name: &str,
@@ -702,6 +706,11 @@ fn a_find_holds_a_title_and_text_until_the_person_agrees_to_exactly_those() -> R
 mod with_tools {
     use super::*;
     use serde_json::json;
+    use std::{
+        sync::atomic::Ordering,
+        thread,
+        time::{Duration, Instant},
+    };
 
     fn github(name: &str, parent: Option<Value>) -> Value {
         json!({ "id": 1, "full_name": name, "html_url": format!("https://github.com/{name}"),
@@ -1060,6 +1069,83 @@ mod with_tools {
         Ok(())
     }
 
+    /// The advice to sign in would send the person the wrong way.
+    #[test]
+    fn a_tool_that_hangs_is_not_taken_for_signed_out() -> Result<()> {
+        let shop = Shop::new("git@github.com:mira/shop.git", "fix")?;
+        let dir = shop.root.parent().unwrap().to_owned();
+        let (here, go) = (dir.display(), dir.join("go"));
+        let text = format!(
+            "echo >> '{here}/began'\n\
+             for i in $(seq 400); do [ -e '{here}/go' ] && break; sleep 0.05; done"
+        );
+        let mut api = script(&dir, Kind::GitHub, &text)?;
+        api.host = "github.com".into();
+        let tool = api.tool.clone();
+        let began = || {
+            fs::read_to_string(dir.join("began"))
+                .unwrap_or_default()
+                .len()
+        };
+        for n in 1..=process::MOST {
+            let stop = AtomicBool::new(false);
+            thread::scope(|scope| {
+                scope.spawn(|| shop.look_until(gh(tool.clone()), &stop));
+                let end = Instant::now() + Duration::from_secs(20);
+                while began() < n {
+                    assert!(Instant::now() < end, "it never came");
+                    thread::sleep(Duration::from_millis(10));
+                }
+                stop.store(true, Ordering::Release);
+            });
+        }
+        let page = shop.look(gh(tool.clone()))?;
+        // Nothing was sent, so nobody has to wonder whether it is there.
+        let mut order = order(shop.plan()?, page.clone());
+        order.page.api = Some(api);
+        let made = create(&order, &NO);
+        fs::write(go, "")?;
+        assert!(made.unwrap_err().is::<process::Busy>());
+        process::quiet(&tool);
+        assert_eq!(page.ready, Ready::Yes);
+        assert_eq!(
+            page.trouble.as_deref(),
+            Some("tool still works on earlier questions. Try again later.")
+        );
+        // The browser still works.
+        assert_eq!(page.repo.web, "https://github.com/mira/shop");
+        Ok(())
+    }
+
+    /// Someone who no longer waits for it would create a second one.
+    #[test]
+    fn creating_is_waited_for_until_the_tool_ends() -> Result<()> {
+        let shop = Shop::new("git@github.com:mira/shop.git", "fix")?;
+        let there = "GET github.com repos/mira/shop/pulls?state=all&per_page=50&head=mira%3Afix";
+        let make = "POST github.com repos/mira/shop/pulls";
+        let head = shop.git(&["rev-parse", "HEAD"])?;
+        let from = json!({ "ref": "fix", "sha": head, "repo": { "full_name": "mira/shop" } });
+        let own = github("mira/shop", None);
+        let answers = vec![
+            ("GET github.com repos/mira/shop", 0, own),
+            (there, 0, json!([])),
+            (make, 0, pull(8, "open", None, from)),
+        ];
+        let tool = shop.tool("gh", &["github.com"], answers)?;
+        let mut order = order(shop.plan()?, shop.look(gh(tool.clone()))?);
+        let script = fs::read_to_string(&tool)?;
+        let slow = "import json, os, sys, time\ntime.sleep(2)\n";
+        fs::write(&tool, script.replace("import json, os, sys\n", slow))?;
+        order.page.api.as_mut().unwrap().patience = 1;
+        let api = order.page.api.as_ref().unwrap();
+        let error = api.call("GET", "user", None, &NO).unwrap_err().to_string();
+        assert_eq!(error, "gh did not answer in time.");
+        let made = create(&order, &NO)?;
+        assert!(matches!(&made, Done::Made(r) if r.number == 8), "{made:?}");
+        assert_eq!(sent(&tool).len(), 1);
+        Ok(())
+    }
+
     #[test]
     fn a_tool_that_cannot_help_leaves_the_browser() -> Result<()> {
         let shop = Shop::new("git@github.com:mira/shop.git", "fix")?;
@@ -1111,6 +1197,7 @@ mod with_tools {
             tool,
             host: "git.example.com".into(),
             env: vec![],
+            patience: 60,
         })
     }
 
@@ -1120,13 +1207,14 @@ mod with_tools {
         let new = "case \"$*\" in *--active*) exit 0;; esac; echo expired >&2; exit 1";
         let old = "case \"$*\" in *--active*) echo 'unknown flag: --active' >&2; exit 1;; esac";
         for text in [new, old] {
-            script(dir.path(), Kind::GitHub, text)?.signed_in(&NO)?;
+            let api = script(dir.path(), Kind::GitHub, text)?;
+            assert_eq!(api.signed_out(&NO)?, None);
         }
         // `glab` has no such option.
-        script(dir.path(), Kind::GitLab, old)?.signed_in(&NO)?;
+        let api = script(dir.path(), Kind::GitLab, old)?;
+        assert_eq!(api.signed_out(&NO)?, None);
         let out = script(dir.path(), Kind::GitHub, "echo 'not signed in' >&2; exit 1")?;
-        let error = out.signed_in(&NO).unwrap_err().to_string();
-        assert_eq!(error, "not signed in");
+        assert_eq!(out.signed_out(&NO)?.as_deref(), Some("not signed in"));
         Ok(())
     }
 
@@ -1156,7 +1244,7 @@ mod with_tools {
                 .count()
         };
         let body = serde_json::json!({ "title": "Kept" });
-        for n in 1..=Running::MOST {
+        for n in 1..=process::MOST {
             let stop = AtomicBool::new(false);
             thread::scope(|scope| {
                 let job = scope.spawn(|| api.call("POST", "x", Some(&body), &stop));
@@ -1168,11 +1256,12 @@ mod with_tools {
         }
         let error = api.run(&[], None, 20, &NO).unwrap_err().to_string();
         assert!(error.contains("earlier questions"), "{error}");
-        assert_eq!(began(), Running::MOST);
+        assert_eq!(began(), process::MOST);
         fs::write(at("go"), "")?;
-        let all = r#"{"title":"Kept"}"#.repeat(Running::MOST);
+        let all = r#"{"title":"Kept"}"#.repeat(process::MOST);
         wait(&|| fs::read_to_string(at("ended")).is_ok_and(|text| text == all));
         wait(&|| api.call("GET", "x", Some(&body), &NO).is_ok());
+        process::quiet(&api.tool);
         Ok(())
     }
 
@@ -1183,12 +1272,44 @@ mod with_tools {
         let text = format!("sleep 2; echo > '{}'", ended.display());
         let api = script(dir.path(), Kind::GitHub, &text)?;
         let error = api.run(&[], None, 1, &NO).unwrap_err().to_string();
-        assert_eq!(error, "Timed out");
+        assert_eq!(error, "tool did not answer in time.");
         let end = Instant::now() + Duration::from_secs(20);
         while !ended.exists() {
             assert!(Instant::now() < end, "it was killed");
             thread::sleep(Duration::from_millis(20));
         }
+        process::quiet(&api.tool);
+        Ok(())
+    }
+
+    /// A tool can still run when initd quits, and then nobody removes what it was given.
+    #[test]
+    fn a_text_that_was_left_behind_is_removed_by_the_next_question() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let folder = |name: &str, age: u64| {
+            let made = tempfile::Builder::new().prefix(name).tempdir()?;
+            fs::write(made.path().join("body.json"), "{}")?;
+            let then = std::time::SystemTime::now() - Duration::from_secs(age);
+            fs::File::open(made.path())?.set_modified(then)?;
+            anyhow::Ok(made)
+        };
+        let (old, new) = (folder(FOLDER, 1300)?, folder(FOLDER, 1100)?);
+        let other = folder("someone-", 1300)?;
+        let body = json!({ "title": "Kept" });
+        // Only the person may read it, and it is gone after the answer.
+        let text = format!(
+            "for last; do :; done; ls -ld \"${{last%/*}}\" > '{}/seen'; echo \"$last\"",
+            dir.path().display()
+        );
+        let api = script(dir.path(), Kind::GitHub, &text)?;
+        let (_, out, _) = api.run(&[], Some(&body), 20, &NO)?;
+        let file = PathBuf::from(String::from_utf8(out)?.trim());
+        assert!(file.ends_with("body.json") && !file.exists());
+        assert!(fs::read_to_string(dir.path().join("seen"))?.starts_with("drwx------"));
+        assert_eq!(
+            [&old, &new, &other].map(|f| f.path().exists()),
+            [false, true, true]
+        );
         Ok(())
     }
 
