@@ -15,21 +15,64 @@ pub(super) struct Comment {
     fresh: bool,
 }
 
-/// One selected row: the text it is in, where that was, and the row inside it.
+/// The selected part of one text, and where that text was.
 #[derive(Clone)]
 pub(super) struct Spot {
-    text: Arc<Galley>,
+    /// The text up to the end of the selection. A reply that is still being
+    /// written only adds to it.
+    text: String,
+    from: usize,
+    to: usize,
     pos: Pos2,
-    row: Rect,
 }
 
 impl Spot {
-    pub(super) fn new(text: &egui::epaint::TextShape, row: Rect) -> Self {
-        Self {
-            text: text.galley.clone(),
+    /// `rows` are the selected parts of the rows, from the first to the last.
+    pub(super) fn new(text: &egui::epaint::TextShape, rows: &[Rect]) -> Option<Self> {
+        let (first, last) = (rows.first()?, rows.last()?);
+        let galley = &text.galley;
+        let from = galley.cursor_from_pos(first.left_center().to_vec2()).index;
+        let to = galley.cursor_from_pos(last.right_center().to_vec2()).index;
+        Some(Self {
+            text: galley.text().chars().take(to).collect(),
+            from,
+            to,
             pos: text.pos,
-            row,
-        }
+        })
+    }
+
+    /// How far `text` is from where this was, if it is the same text.
+    fn distance(&self, text: &egui::epaint::TextShape) -> Option<f32> {
+        // Short words are found again only near their place.
+        const FAR: f32 = 60.;
+        let distance = text.pos.distance(self.pos);
+        (text.galley.text().starts_with(&self.text) && (distance < FAR || self.to >= 24))
+            .then_some(distance)
+    }
+
+    /// The selected part of each row, in a text that may have wrapped anew.
+    fn rows(&self, galley: &Galley) -> Vec<Rect> {
+        let cursor = |at| galley.layout_from_cursor(egui::text::CCursor::new(at));
+        let (from, to) = (cursor(self.from), cursor(self.to));
+        let rows = galley.rows.iter().enumerate();
+        rows.skip(from.row)
+            .take((to.row + 1).saturating_sub(from.row))
+            .map(|(n, row)| {
+                let left = if n == from.row {
+                    row.x_offset(from.column)
+                } else {
+                    0.
+                };
+                let right = if n == to.row {
+                    row.x_offset(to.column)
+                } else {
+                    row.size.x
+                };
+                Rect::from_min_max(egui::pos2(left, 0.), egui::pos2(right, row.size.y))
+                    .translate(row.pos.to_vec2())
+            })
+            .filter(|rect| rect.width() > 0.)
+            .collect()
     }
 
     pub(super) fn shift(&mut self, by: egui::Vec2) {
@@ -44,7 +87,9 @@ pub(in crate::ui::transcript) struct Quoted {
 }
 
 impl Comment {
-    pub(super) fn new(quote: String, spots: Vec<Spot>, at: Pos2, offset: f32) -> Self {
+    pub(super) fn new(quote: String, mut spots: Vec<Spot>, at: Pos2, offset: f32) -> Self {
+        // The long ones are found anywhere, and tell where the short ones went.
+        spots.sort_by_key(|spot| std::cmp::Reverse(spot.to));
         Self {
             quote,
             note: String::new(),
@@ -74,11 +119,12 @@ impl Comment {
         let view = ui.clip_rect();
         let fill = ui.visuals().selection.bg_fill;
         let mut area: Option<Rect> = None;
+        let mut moved: Option<egui::Vec2> = None;
         ui.ctx().graphics_mut(|g| {
             let list = g.entry(ui.layer_id());
             let mut marks: HashMap<usize, Vec<Rect>> = HashMap::new();
             for spot in &mut self.spots {
-                spot.pos += shift;
+                spot.pos += shift + moved.unwrap_or_default();
                 let found = list
                     .all_entries()
                     .enumerate()
@@ -86,20 +132,19 @@ impl Comment {
                         egui::Shape::Text(text) => Some((n, entry.clip_rect, text)),
                         _ => None,
                     })
-                    .filter(|(_, _, t)| {
-                        t.galley.size() == spot.text.size() && t.galley.text() == spot.text.text()
-                    })
-                    .min_by(|(_, _, a), (_, _, b)| {
-                        let far = |t: &egui::epaint::TextShape| t.pos.distance_sq(spot.pos);
-                        far(a).total_cmp(&far(b))
-                    });
-                if let Some((n, clip, text)) = found {
+                    .filter_map(|(n, clip, text)| Some((spot.distance(text)?, n, clip, text)))
+                    .min_by(|a, b| a.0.total_cmp(&b.0));
+                if let Some((_, n, clip, text)) = found {
+                    let by = text.pos - spot.pos;
+                    moved = Some(moved.unwrap_or_default() + by);
                     spot.pos = text.pos;
-                    let rect = spot.row.translate(text.pos.to_vec2());
-                    if clip.intersect(view).intersects(rect) {
-                        area = Some(area.map_or(rect, |a| a.union(rect)));
+                    for row in spot.rows(&text.galley) {
+                        let rect = row.translate(text.pos.to_vec2());
+                        if clip.intersect(view).intersects(rect) {
+                            area = Some(area.map_or(rect, |a| a.union(rect)));
+                        }
+                        marks.entry(n).or_default().push(rect);
                     }
-                    marks.entry(n).or_default().push(rect);
                 }
             }
             // Behind the text, so it stays as readable as while it was selected.
@@ -113,6 +158,7 @@ impl Comment {
                 });
             }
         });
+        self.at += moved.unwrap_or_default();
         area
     }
 
@@ -154,6 +200,7 @@ impl Comment {
         let (mut add, mut cancel) = (false, false);
         // egui can take the focus away before the field sees Escape.
         if ui.memory(|m| m.has_focus(field) || m.had_focus_last_frame(field)) {
+            scroll::keep_place(&ui);
             ui.input_mut(|i| {
                 cancel = i.consume_key(Modifiers::NONE, Key::Escape);
                 add = !i.modifiers.shift

@@ -151,9 +151,6 @@ impl App {
         let clip = viewport.clip_rect();
         let column = egui::Rect::from_x_y_ranges(left..=left + content_width, clip.y_range())
             .intersect(clip);
-        if let Some(quoted) = quote::control(&mut viewport, output.state.offset.y, column) {
-            action = Some(Action::QuoteSelection(quoted.text, quoted.note));
-        }
         self.stacks.at_bottom =
             output.state.offset.y + output.inner_rect.height() + 0.5 >= output.content_size.y;
         if self.stacks.at_bottom {
@@ -189,12 +186,21 @@ impl App {
             &self.desk.session().history,
             streamed,
         );
+        let mut room = column;
         if self.notice.is_empty()
             && let Some(new_reply) = new_reply
-            && scroll::jump_button(&viewport, column, new_reply)
         {
-            scroll::to_latest(&viewport, prefs.reduce_motion);
-            ctx.request_repaint();
+            if scroll::jump_button(&viewport, column, new_reply) {
+                scroll::to_latest(&viewport, prefs.reduce_motion);
+                ctx.request_repaint();
+            }
+            // Quote stays clear of the button where the column has the height.
+            if column.height() > 160. {
+                room.max.y -= 40.;
+            }
+        }
+        if let Some(quoted) = quote::control(&mut viewport, output.state.offset.y, room) {
+            action = Some(Action::QuoteSelection(quoted.text, quoted.note));
         }
         if has_margin {
             // Drawn over the margin, so agents coming and going never move

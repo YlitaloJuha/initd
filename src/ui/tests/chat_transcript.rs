@@ -1667,3 +1667,85 @@ fn skipping_messages_out_of_view_changes_nothing_to_see_or_reach() -> Result<()>
     );
     Ok(())
 }
+
+#[test]
+fn a_quote_holds_its_place_in_a_growing_reply_and_stays_clear_of_the_jump_button() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let size = [1130, 890];
+    app.sidebar = false;
+    app.desk.appearance.reduce_motion = true;
+    let p = Provider::Claude;
+    let s = app.desk.session_mut();
+    s.folders = vec![dir.path().to_owned()];
+    s.order.route = Route::Single(p);
+    s.history.push(prompt("Check the cart", p));
+    let text = "Orders pay a flat fee until the cart reaches the limit, ".repeat(8);
+    let said = |more: &str| {
+        let mut signals = working();
+        let before = "An earlier line.\n\n".repeat(30);
+        signals.push(Signal::Delta(format!("{before}Start here. {text}{more}")));
+        signals
+    };
+    running(&mut app, &ctx, p, said(""), 9);
+    let out = settled(&mut app, &ctx, size, 0.);
+    let (rect, _) = text_rect(&out, "Start here.");
+    let from = rect.left_top() + egui::vec2(0.5, 4.);
+    let out = select(&mut app, &ctx, size, from, from + egui::vec2(400., 26.));
+    click(&mut app, &ctx, size, label_pos(&out, "Quote"));
+    let marks = |app: &mut App| {
+        let t = ctx.input(|i| i.time);
+        let out = settled(app, &ctx, size, t + 0.1);
+        let marks = out.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Vec(v) if matches!(v.last(), Some(egui::Shape::Text(_))) => Some(
+                v.iter()
+                    .map(|s| s.visual_bounding_rect())
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        });
+        let mut marks = marks.expect("the quoted text is marked");
+        marks.pop();
+        marks
+    };
+    let before = marks(&mut app);
+    assert_eq!(before.len(), 2, "one for each row");
+    // The paragraph itself goes on, and more follows it.
+    let more = "and more words. ".repeat(20) + &"\n\nA later line.".repeat(40);
+    running(&mut app, &ctx, p, said(&more), 12);
+    assert_eq!(marks(&mut app), before);
+    let t = ctx.input(|i| i.time);
+    frame(&mut app, &ctx, size, t + 0.1, vec![key(Key::Enter)]);
+    assert!(
+        app.desk
+            .session()
+            .draft
+            .text
+            .starts_with("> Start here. Orders")
+    );
+
+    // Away from the end, the control stays above the button at the bottom.
+    let t = ctx.input(|i| i.time);
+    let down = scroll(egui::pos2(560., 400.), egui::vec2(0., -400.));
+    frame(&mut app, &ctx, size, t + 0.1, down);
+    for n in 0..20 {
+        render(&mut app, &ctx, size, t + 0.2 + 0.05 * f64::from(n));
+    }
+    let out = settled(&mut app, &ctx, size, t + 2.);
+    let jump = label_pos_any(&out, &["Jump to latest", "New reply"]);
+    let low = texts(&out)
+        .filter(|t| t.galley.text() == "A later line.")
+        .map(|t| t.pos)
+        .filter(|at| at.y < jump.y - 30.)
+        .max_by(|a, b| a.y.total_cmp(&b.y))
+        .expect("a line above the button");
+    let to = egui::pos2(low.x + 60., low.y + 8.);
+    let out = select(&mut app, &ctx, size, low + egui::vec2(0.5, 4.), to);
+    let pill = label_pos(&out, "Quote");
+    assert!(pill.y + 15. <= jump.y - 15., "{pill:?} {jump:?}");
+    Ok(())
+}
+
+fn label_pos_any(out: &egui::FullOutput, names: &[&str]) -> egui::Pos2 {
+    let name = names.iter().find(|name| shows(out, name));
+    label_pos(out, name.expect("a button to the end"))
+}

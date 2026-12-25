@@ -15,7 +15,7 @@ struct Probe {
     highlighted: bool,
     before: usize,
     text: Option<String>,
-    /// The selected rows, and the scroll position they were painted at.
+    /// The selected parts of the texts, and the scroll position they were painted at.
     spots: (Vec<Spot>, f32),
 }
 
@@ -108,6 +108,7 @@ pub(super) fn end(ui: &Ui, probed: Option<usize>, offset: f32) {
             let egui::Shape::Text(text) = &entry.shape else {
                 continue;
             };
+            let mut rows = Vec::new();
             for row in &text.galley.rows {
                 let mesh = &row.visuals.mesh;
                 let end = mesh.vertices.len();
@@ -116,9 +117,10 @@ pub(super) fn end(ui: &Ui, probed: Option<usize>, offset: f32) {
                 {
                     let corners = mesh.vertices[end - 4..].iter().map(|v| v.pos);
                     let rect = Rect::from_points(&corners.collect::<Vec<_>>());
-                    spots.push(Spot::new(text, rect.translate(row.pos.to_vec2())));
+                    rows.push(rect.translate(row.pos.to_vec2()));
                 }
             }
+            spots.extend(Spot::new(text, &rows));
         }
     });
     if spots.is_empty() {
@@ -174,6 +176,8 @@ pub(super) fn control(ui: &mut Ui, offset: f32, column: Rect) -> Option<Quoted> 
         return done.flatten();
     }
     let text = selected?;
+    // A reply that is still being written does not carry the text away.
+    scroll::keep_place(ui);
     let keyed =
         ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::R));
     // Stay out of the way while the selection is still being dragged.
