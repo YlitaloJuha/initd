@@ -284,7 +284,9 @@ fn holds(path: &Path, meta: &Metadata, (saved, bytes): &(&Saved, Vec<u8>)) -> Re
 struct Copies(Child, BufReader<ChildStdout>);
 impl Copies {
     fn open(dir: &Path, work: &Path) -> Result<Self> {
-        ensure!(work.is_dir(), "This folder is no longer there.");
+        // Not a link either, because that leads out of the folder.
+        let is_dir = work.symlink_metadata().is_ok_and(|meta| meta.is_dir());
+        ensure!(is_dir, "This folder was moved or removed.");
         let mut cmd = command(dir, work, "before")?;
         cmd.args(["cat-file", "--batch"]);
         cmd.stdin(Stdio::piped())

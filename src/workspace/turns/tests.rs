@@ -149,3 +149,14 @@ fn a_moved_file_stays_while_its_old_place_is_taken() -> Result<()> {
     assert_eq!(p.files()["locked/list.md"], "Mine too\n");
     Ok(())
 }
+
+#[test]
+fn a_link_in_place_of_the_folder_is_not_followed() -> Result<()> {
+    let p = Project::new("echo Base > a.txt")?;
+    let id = p.reply("echo Agent > a.txt")?;
+    p.sh("cd ..; mv shop elsewhere; ln -s elsewhere shop")?;
+    let error = p.undo(&id, false).unwrap_err().to_string();
+    assert_eq!(error, "This folder was moved or removed.");
+    assert_eq!(p.files()["a.txt"], "Agent\n");
+    Ok(())
+}
