@@ -11,6 +11,8 @@ say => {
     const places = new Map(), usual = new WeakSet();
     // What hides a password field that is not on show yet, such as a login box.
     const boxes = new Set();
+    // The names of password fields. A plain field that takes one over is no other.
+    const names = new Set();
     // The last text the user typed into each ordinary field.
     const typed = new Map();
     // A page keeps these for as long as it lives, also while Back can return to it.
@@ -38,57 +40,87 @@ say => {
         return el ? [el] : [];
     });
     const shown = el => el.getClientRects().length > 0;
-    const hints = el => [el.name, el.id, el.placeholder, el.getAttribute("aria-label"),
+    // Whether the user can see it too. Older systems lack checkVisibility.
+    const visible = el => {
+        const box = el.getBoundingClientRect();
+        return box.width >= 10 && box.height >= 10 && box.right + scrollX > 0 && box.bottom + scrollY > 0 &&
+            (el.checkVisibility?.({opacityProperty: true, visibilityProperty: true}) ?? true);
+    };
+    const masked = el => !["", "none", undefined].includes(getComputedStyle(el).webkitTextSecurity);
+    const called = el => [el.name, /\d/.test(el.id) ? "" : el.id].filter(Boolean);
+    // What the user reads beside a field.
+    const words = el => [el.placeholder, el.getAttribute("aria-label"),
         ...[...el.labels ?? []].map(label => label.textContent),
         ...(el.getAttribute("aria-labelledby") ?? "").split(/\s+/).filter(Boolean)
-            .map(label => el.getRootNode().getElementById?.(label)?.textContent),
+            .map(label => el.getRootNode().getElementById?.(label)?.textContent)];
+    const hints = el => [el.name, el.id, ...words(el),
         // Many ordinary fields say "new-password" to keep the browser from filling them.
         el.autocomplete === "new-password" ? "" : el.autocomplete,
         // "Forgot it?" is a link inside the label, not the name of the field.
     ].map(hint => (hint ?? "").replace(/forgot[^?]*\?/i, "").trim()).filter(hint => hint && hint.length <= 80);
     const onShow = el => el.type === "password" && shown(el);
+    const inView = el => el.type === "password" && visible(el);
+    // A field that says it is for something else, such as "Workspace", is.
+    const spoken = el => new Set(words(el).join(" ").toLowerCase().match(/\p{L}{3,}/gu)
+        ?.filter(word => !["the", "your", "enter"].includes(word)));
+    const differs = (el, old) => {
+        const now = spoken(el);
+        return now.size > 0 && ![...old].some(word => now.has(word));
+    };
     // Show password can also put a plain field where the first one was. However
     // the page does that, the new one shows up in the same place.
     const instead = el => {
         if (usual.has(el) || !places.size && !boxes.size || !shown(el)) return false;
         // A box that opens without the password field it had is no different.
         if ([...boxes].some(box => box.contains(el) &&
-            !passwords().some(old => onShow(old) && box.contains(old)))) return true;
-        const empty = [...places].filter(([old]) => old !== el && !onShow(old));
-        if (!empty.length) return false;
+            !passwords().some(old => inView(old) && box.contains(old)))) return true;
         const box = el.getBoundingClientRect();
         const x = (box.left + box.right) / 2 + scrollX, y = (box.top + box.bottom) / 2 + scrollY;
-        return empty.some(([, at]) => x > at.left && x < at.right &&
-            y > at.top - box.height && y < at.bottom + box.height);
+        return [...places].some(([old, at]) => {
+            if (old === el || differs(el, at.words)) return false;
+            // The page may also lay one over the other. Only the upper one counts.
+            const near = inView(old) ? 0 : box.height;
+            return x > at.left && x < at.right && y > at.top - near && y < at.bottom + near ||
+                // The page may have moved since, but not what held the field.
+                near > 0 && at.holder?.deref()?.contains(el);
+        });
     };
+    // Whether a part of the page is there for this field only.
+    const alone = el => el.parentElement && el.parentElement !== document.body &&
+        [...el.parentElement.querySelectorAll("input")].every(at => at === el || !visible(at));
     // Before anything is pressed: which fields are there, and where?
     const glance = () => {
         if (!field) return;
-        const now = passwords().filter(onShow);
+        shownOnce ||= passwords().some(onShow);
+        const now = passwords().filter(inView);
         for (const el of passwords()) {
             if (!el.isConnected || el.type !== "password" || shown(el)) continue;
-            let box = null;
-            for (let at = el.parentElement; at; at = at.parentElement)
-                if (getComputedStyle(at).display === "none") box = at;
-            if (box && boxes.size < 20) boxes.add(box);
+            // A field that hides itself is a trap for robots. The box that opens is
+            // the one next to the field: a whole page can be hidden while it loads.
+            let box = getComputedStyle(el).display === "none" ? null : el.parentElement;
+            while (box && getComputedStyle(box).display !== "none") box = box.parentElement;
+            if (!box || boxes.size >= 20) continue;
+            boxes.add(box);
+            for (const name of called(el)) names.add(name);
         }
         if (!now.length) return;
-        shownOnce = true;
         for (const el of now) {
+            for (const name of called(el)) names.add(name);
             const box = el.getBoundingClientRect();
             places.delete(el);
             places.set(el, {left: box.left + scrollX, right: box.right + scrollX,
-                top: box.top + scrollY, bottom: box.bottom + scrollY});
+                top: box.top + scrollY, bottom: box.bottom + scrollY, words: spoken(el),
+                holder: alone(el) ? new WeakRef(el.parentElement) : null});
             if (places.size > 20) places.delete(places.keys().next().value);
         }
         for (const root of new Set([document, ...now.map(el => el.getRootNode())]))
             for (const el of root.querySelectorAll("input"))
-                if (!usual.has(el) && shown(el) && !instead(el)) usual.add(el);
+                if (!usual.has(el) && visible(el) && !instead(el)) usual.add(el);
     };
     const secret = el => {
         if (el.localName !== "input" || !kinds.includes(el.type)) return false;
         note(el);
-        if (known.has(el) || !["", "none", undefined].includes(getComputedStyle(el).webkitTextSecurity)) return true;
+        if (known.has(el) || masked(el) || called(el).some(name => names.has(name)) && shown(el)) return true;
         return el.type === "text" &&
             (hints(el).some(hint => named.test(hint) && !about.test(hint)) && shown(el) ||
                 instead(el) && (hints(el).some(hint => short.test(hint)) || !hints(el).some(hint => other.test(hint))));
@@ -145,9 +177,9 @@ say => {
             typed.delete(el);
             typed.set(el, el.value);
             if (typed.size > 50) typed.delete(typed.keys().next().value);
-        } else if (event.isTrusted && el.nodeType === 1 && !el.isContentEditable &&
+        } else if (event.isTrusted && el.nodeType === 1 && (masked(el) || !el.isContentEditable &&
             // The event of a closed shadow root names only its host.
-            !["textarea", "select"].includes(el.localName) && el.ownerDocument.designMode !== "on") found();
+            !["textarea", "select"].includes(el.localName) && el.ownerDocument.designMode !== "on")) found();
     };
     // A page can take the keys itself, or show keys of its own. Then its code
     // fills the field, but the text is the user's: after a key pressed in the
@@ -160,7 +192,7 @@ say => {
             if (before.some(([el, old]) => el.value && el.value !== old &&
                 (el === at || el.value.length === old.length + 1))) found();
         };
-        for (const time of [0, 150]) setTimeout(compare, time);
+        for (const time of [0, 150, 600]) setTimeout(compare, time);
     };
     const reach = event => {
         if (event.isTrusted) heard = true;
