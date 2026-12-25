@@ -415,12 +415,8 @@ impl App {
         ui.add_space(8.);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(12., 6.);
-            ui.scope(|ui| {
-                let border = Stroke::new(1_f32, colors().muted);
-                ui.visuals_mut().widgets.inactive.bg_stroke = border;
-                theme::checkbox(ui, &mut self.setup.pins_only, "Pinned only");
-                theme::checkbox(ui, &mut self.setup.desktop_only, "Desktop mentions");
-            });
+            theme::checkbox(ui, &mut self.setup.pins_only, "Pinned only");
+            theme::checkbox(ui, &mut self.setup.desktop_only, "Desktop mentions");
             if ui.button("Mark all read").clicked() {
                 let news = &mut self.desk.news;
                 let other = |p: Provider, line: &str| {

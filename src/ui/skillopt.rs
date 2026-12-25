@@ -1,4 +1,5 @@
-//! Profile opt-ins live in Settings. Rule review and Sleep use the current model and folders.
+//! Settings → Learning, and the rules in the macro of a model. Users see SkillOpt as Project rules
+//! and Sleep as Suggest rules. Both use the model and the folders of the chat.
 mod review;
 mod runner;
 mod sources;
@@ -57,36 +58,27 @@ impl Default for Learning {
 
 impl App {
     pub(super) fn learning_settings(&mut self, ui: &mut Ui, ctx: &Context) {
-        ui.label(label(
-            "These settings apply across sessions on this computer.",
-        ));
-        ui.add_space(4.);
+        ui.spacing_mut().item_spacing.y = 0.;
+        self.unsaved_learning(ui);
         let mut enabled = self.desk.skills.enabled;
         let mut sleep = self.desk.skills.allows_sleep();
-        card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            preferences::setting_switch(ui, &mut enabled, "SkillOpt");
-            ui.label(label("Review suggested instructions for a model or the whole project. Enable approved rules in Macro, then check Preview prompt before sending."));
-            ui.add_space(4.);
-            ui.separator();
-            ui.add_space(4.);
-            if !enabled { sleep = false; }
-            ui.add_enabled_ui(enabled, |ui| {
-                preferences::setting_switch(ui, &mut sleep, "Sleep");
+        rows::boxed(ui, |ui| {
+            rows::line("Project rules")
+                .about("Use the rules you approved")
+                .switch(ui, &mut enabled)
+                .on_hover_text(
+                    "Turn them on for a chat in Macro, then check Preview prompt before sending.",
+                );
+            sleep &= enabled;
+            rows::part(ui, "suggest", |ui| {
+                ui.add_enabled_ui(enabled, |ui| {
+                rows::line("Suggest rules")
+                    .about("A model reads past chats · uses tokens")
+                    .switch(ui, &mut sleep)
+                    .on_hover_text("This starts nothing. Each run once and each plan for idle time asks for consent, and may incur provider charges.");
+            })
             });
-            ui.label(label("Requires SkillOpt. Turning Sleep on starts no runs. Run once uses selected turns. Idle runs can use future turns. Both require separate consent and may incur provider charges."));
-        });
-        ui.add_space(4.);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(label("Microsoft projects"));
-            ui.hyperlink_to(
-                "SkillOpt repository",
-                "https://github.com/microsoft/SkillOpt",
-            );
-            ui.hyperlink_to(
-                "Sleep guide",
-                "https://github.com/microsoft/SkillOpt/blob/main/docs/sleep/README.md",
-            );
+            self.idle_line(ui, ctx);
         });
         if (enabled, sleep) != (self.desk.skills.enabled, self.desk.skills.sleep_enabled) {
             self.desk.skills.enabled = enabled;
@@ -99,33 +91,135 @@ impl App {
             self.learning.unsaved_disable = !self.save_now();
             ctx.request_repaint();
         }
-        ui.add_space(4.);
-        self.idle_plan(ui, ctx);
-        ui.label(label("Turning these off keeps saved rules, handwritten macros and existing queued or scheduled prompts. Turning Sleep off also cancels idle runs."));
-        if !enabled {
-            return;
+        ui.add_space(preferences::GAP);
+        if enabled {
+            self.learning_here(ui, ctx, sleep);
+            ui.add_space(preferences::GAP);
         }
-        let session = self.desk.session();
-        let p = session.order.route.provider();
-        let model = &session.order.profiles[p as usize].model;
-        if model.is_empty() || model == "default" || session.folders.is_empty() {
-            ui.label("Choose a folder and a specific model in chat to manage project rules.");
-            return;
-        }
-        ui.label(title(format!("{} · {model}", p.name())));
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Project rules").clicked() {
-                self.open_macro(p);
-                self.learning.editor.page = Page::Review;
-            }
-            if sleep && ui.button("Configure Sleep").clicked() {
-                self.open_macro(p);
-                self.learning.editor.page = Page::Sleep;
+        rows::boxed(ui, |ui| {
+            let (how, ()) = rows::line("How it works").open(ui, rows::End::Page, |_| {});
+            if how.clicked() {
+                self.open_page(settings::Page::Learning, rows::from_key(ui, &how), ctx);
             }
         });
     }
 
-    fn idle_plan(&mut self, ui: &mut Ui, ctx: &Context) {
+    /// The rules for the folders and the model of this chat.
+    fn learning_here(&mut self, ui: &mut Ui, ctx: &Context, sleep: bool) {
+        let session = self.desk.session();
+        let p = session.order.route.provider();
+        let model = &session.order.profiles[p as usize].model;
+        if model.is_empty() || model == "default" || session.folders.is_empty() {
+            ui.label(label(
+                "Choose a folder and a specific model in chat to manage project rules.",
+            ));
+            return;
+        }
+        let project = self.desk.skills.project(&session.folders);
+        let count = project.map_or(0, |project| {
+            let texts = [project.learned(p, model), Some(&project.shared)];
+            let lines = texts.into_iter().flatten().flat_map(|r| r.text.lines());
+            lines.filter(|line| !line.trim().is_empty()).count()
+        });
+        let pending = project.is_some_and(|project| project.pending(p, model));
+        let rules = match count {
+            _ if pending => "Changes to review".to_owned(),
+            0 => "None yet".to_owned(),
+            count => format!("{count} approved"),
+        };
+        let here = names(&session.folders);
+        ui.add(egui::Label::new(label(format!("{here} · {} · {model}", p.name()))).truncate());
+        ui.add_space(6.);
+        let mut open = None;
+        rows::boxed(ui, |ui| {
+            let (row, ()) = rows::line("Rules")
+                .about(&rules)
+                .open(ui, rows::End::Page, |_| {});
+            if row.clicked() {
+                open = Some((settings::Page::Rules, rows::from_key(ui, &row)));
+            }
+            if sleep {
+                let about = if self.learning.running() {
+                    "Running…"
+                } else {
+                    "Once or when idle"
+                };
+                let row = rows::line("Suggestions").about(about);
+                let (row, ()) = row.open(ui, rows::End::Page, |_| {});
+                if row.clicked() {
+                    open = Some((settings::Page::Suggestions, rows::from_key(ui, &row)));
+                }
+            }
+        });
+        if let Some((page, back)) = open
+            && self.edit_learning(p).is_some()
+        {
+            self.open_page(page, back, ctx);
+        }
+    }
+
+    /// The rules or the suggestions for this chat, over the settings.
+    pub(super) fn learning_page(&mut self, ui: &mut Ui, ctx: &Context, sleep: bool) {
+        let plan = self.learning.editor.plan.clone();
+        let Some(plan) = plan.filter(|plan| {
+            self.editing(plan.provider, &plan.model)
+                && self.desk.skills.enabled
+                && (!sleep || self.desk.skills.allows_sleep())
+        }) else {
+            self.page = None;
+            return;
+        };
+        ui.spacing_mut().item_spacing.y = 6.;
+        let (p, id) = (plan.provider, plan.model.as_str());
+        ui.label(label(format!("{} · {id}", p.name())).size(13.));
+        self.learning_panel(ui, ctx, p, id, sleep);
+        ui.add_space(8.);
+    }
+
+    /// What the switches do in full, and whose ideas these are.
+    pub(super) fn learning_help(&self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.y = 6.;
+        ui.add_space(4.);
+        for (name, text) in [
+            (
+                "Project rules",
+                "Instructions for one model or for the whole project. You review each change. Turn approved rules on for a chat in Macro, then check Preview prompt before sending.",
+            ),
+            (
+                "Suggest rules",
+                "A model reads finished turns and proposes a change for you to review. The switch starts no runs. A single run uses the turns you select. Runs when idle can use future turns. Both require separate consent and may incur provider charges.",
+            ),
+            (
+                "Turning them off",
+                "Saved rules, handwritten macros and existing queued or scheduled prompts stay. Turning off Suggest rules also cancels runs when idle.",
+            ),
+        ] {
+            ui.label(rows::name(name));
+            ui.add(egui::Label::new(label(text).size(13.)).wrap());
+            ui.add_space(6.);
+        }
+        rows::boxed(ui, |ui| {
+            for (name, about, page) in [
+                (
+                    "SkillOpt",
+                    "Microsoft · Behind Project rules",
+                    "https://github.com/microsoft/SkillOpt",
+                ),
+                (
+                    "SkillOpt-Sleep",
+                    "Microsoft · Behind Suggest rules",
+                    "https://github.com/microsoft/SkillOpt/blob/main/docs/sleep/README.md",
+                ),
+            ] {
+                rows::line(name)
+                    .about(about)
+                    .open(ui, rows::End::Web(page), |_| {});
+            }
+        });
+        ui.add_space(8.);
+    }
+
+    fn unsaved_learning(&mut self, ui: &mut Ui) {
         if self.learning.unsaved_disable {
             ui.colored_label(
                 colors().warn,
@@ -134,10 +228,49 @@ impl App {
             if ui.button("Retry saving").clicked() {
                 self.save_now();
             }
+            ui.add_space(8.);
         }
+    }
+
+    fn forget_idle(&mut self, ctx: &Context) {
+        self.desk.skills.idle = None;
+        self.learning.stop_automatic();
+        self.learning.unsaved_disable = !self.save_now();
+        self.learning.editor.consent = false;
+        ctx.request_repaint();
+    }
+
+    /// The plan for idle time can belong to other folders than those of this chat.
+    fn idle_line(&mut self, ui: &mut Ui, ctx: &Context) {
+        let Some(idle) = &self.desk.skills.idle else {
+            return;
+        };
+        let to = format!("{} → {}", idle.sources(), idle.provider.name());
+        let about = format!("{to} · {} · {}", idle.model, names(&idle.folders));
+        let paths = idle.folders.iter().map(|path| path.display().to_string());
+        let paths: Vec<_> = paths.collect();
+        let more = format!(
+            "{to} · {} · {}\n{}",
+            idle.model,
+            mode(idle),
+            paths.join("\n")
+        );
+        let (row, off) = rows::line("When idle").about(&about).show(ui, |ui| {
+            let off = ui.button("Turn off");
+            art::field_name(&off, "Turn off suggestions when idle");
+            off.clicked()
+        });
+        row.on_hover_text(more);
+        if off {
+            self.forget_idle(ctx);
+        }
+    }
+
+    fn idle_plan(&mut self, ui: &mut Ui, ctx: &Context) {
+        self.unsaved_learning(ui);
         if let Some(idle) = &self.desk.skills.idle {
             ui.label(format!(
-                "Idle on · {} → {} · {} · {}",
+                "On when idle · {} → {} · {} · {}",
                 idle.sources(),
                 idle.provider.name(),
                 idle.model,
@@ -146,12 +279,8 @@ impl App {
             for path in &idle.folders {
                 ui.label(label(path.display().to_string()));
             }
-            if ui.button("Disable idle Sleep").clicked() {
-                self.desk.skills.idle = None;
-                self.learning.stop_automatic();
-                self.learning.unsaved_disable = !self.save_now();
-                self.learning.editor.consent = false;
-                ctx.request_repaint();
+            if ui.button("Turn off").clicked() {
+                self.forget_idle(ctx);
             }
             ui.separator();
         }
@@ -163,12 +292,19 @@ impl App {
     }
 
     pub(super) fn open_macro(&mut self, p: Provider) {
+        if let Some(id) = self.edit_learning(p) {
+            self.dialog = Dialog::Macro(p, id);
+        }
+    }
+
+    /// Start with what is saved for the model of this chat, if it has one.
+    pub(super) fn edit_learning(&mut self, p: Provider) -> Option<String> {
         let i = p as usize;
         let s = self.desk.session();
         let profile = &s.order.profiles[i];
         let id = &profile.model;
         if id.is_empty() || id == "default" {
-            return;
+            return None;
         }
         let include_project = self.desk.skills.enabled && profile.includes_project(&s.folders);
         let enabled = !profile.steering.is_empty() || include_project;
@@ -191,7 +327,19 @@ impl App {
             }),
             ..Default::default()
         };
-        self.dialog = Dialog::Macro(p, id.clone());
+        Some(id.clone())
+    }
+
+    /// Whether the chat still is the one that the editor was opened for.
+    fn editing(&self, p: Provider, id: &str) -> bool {
+        let s = self.desk.session();
+        self.learning.editor.plan.as_ref().is_some_and(|plan| {
+            self.learning.editor.session == s.id
+                && plan.provider == p
+                && plan.model == id
+                && plan.folders == s.folders
+                && s.order.profiles[p as usize].model == id
+        })
     }
 
     pub(super) fn save_macro(&mut self, ctx: &Context, p: Provider, id: &str) {
@@ -228,19 +376,14 @@ impl App {
     }
 
     pub(super) fn model_macro(&mut self, ui: &mut Ui, ctx: &Context, p: Provider, id: &str) {
-        let folders = &self.desk.session().folders;
-        let Some(plan) = self.learning.editor.plan.as_ref() else {
+        if self.learning.editor.plan.is_none() {
             return;
-        };
-        if self.learning.editor.session != self.desk.session().id
-            || plan.provider != p
-            || plan.model != id
-            || &plan.folders != folders
-            || self.desk.session().order.profiles[p as usize].model != id
-        {
+        }
+        if !self.editing(p, id) {
             self.dialog = Dialog::None;
             return;
         }
+        let folders = &self.desk.session().folders;
         let pending = self
             .desk
             .skills
@@ -265,7 +408,7 @@ impl App {
                                 "Project rules"
                             },
                         ),
-                        (Page::Sleep, "Sleep"),
+                        (Page::Sleep, "Suggest rules"),
                     ];
                     let count = if self.desk.skills.allows_sleep() {
                         3
@@ -285,16 +428,24 @@ impl App {
             self.instructions(ui, ctx, p, id);
             return;
         }
-        if folders.is_empty() && *page != Page::Sleep {
+        let sleep = *page == Page::Sleep;
+        self.learning_panel(ui, ctx, p, id, sleep);
+    }
+
+    fn learning_panel(&mut self, ui: &mut Ui, ctx: &Context, p: Provider, id: &str, sleep: bool) {
+        let folders = &self.desk.session().folders;
+        if folders.is_empty() && !sleep {
             ui.label("Choose a working folder to use project rules.");
             return;
         }
+        let project = self.desk.skills.project(folders);
+        let pending = project.is_some_and(|project| project.pending(p, id));
         for folder in folders {
             ui.add(egui::Label::new(label(folder.display().to_string())).truncate())
                 .on_hover_text(folder.display().to_string());
         }
         ui.add_space(4.);
-        if *page == Page::Sleep {
+        if sleep {
             self.sleep_settings(ui, ctx, pending);
         } else {
             self.review(ui, ctx, p, id);
@@ -389,7 +540,7 @@ impl App {
         ui.add_space(4.);
         self.idle_plan(ui, ctx);
         if self.desk.session().folders.is_empty() {
-            ui.label("Choose a working folder to use Sleep.");
+            ui.label("Choose a working folder to get suggestions.");
             return;
         }
         let ready = !self.learning.running() && !pending;
@@ -484,7 +635,7 @@ impl App {
                     }
                 });
             ui.label(label(if pairs.is_empty() {
-                "No eligible chat pairs since the latest context clear. Sleep needs four distinct turns."
+                "No eligible chat pairs since the latest context clear. Suggestions need four distinct turns."
             } else {
                 "Select at least four distinct turns. Use View to check the full text before sharing."
             }));
@@ -515,7 +666,7 @@ impl App {
             );
         });
         if pending {
-            ui.label(label("Review pending changes before running Sleep again."));
+            ui.label(label("Review pending changes before asking for more."));
         }
         let recurring = form.recurring;
         theme::checkbox(
@@ -536,9 +687,9 @@ impl App {
             .add_enabled(
                 ready && eligible && form.consent,
                 primary(if recurring {
-                    "Enable idle Sleep"
+                    "Suggest when idle"
                 } else {
-                    "Run Sleep now"
+                    "Suggest now"
                 }),
             )
             .clicked()
@@ -548,7 +699,7 @@ impl App {
                 self.desk.skills.idle = Some(plan);
                 if !self.save_now() {
                     self.desk.skills.idle = None;
-                    self.learning.status = "Save failed. Idle Sleep remains off.".into();
+                    self.learning.status = "Save failed. Suggestions when idle stay off.".into();
                 }
             } else {
                 let selected = form.selected.clone();
@@ -558,6 +709,11 @@ impl App {
             }
         }
     }
+}
+
+fn names(folders: &[PathBuf]) -> String {
+    let names: Vec<_> = folders.iter().map(|path| file_name(path)).collect();
+    names.join(", ")
 }
 
 fn mode(plan: &Plan) -> &'static str {

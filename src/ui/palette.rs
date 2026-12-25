@@ -135,7 +135,7 @@ impl App {
                 Target::Window(Dialog::Plugins),
             ),
             (
-                "Settings · Learning, SkillOpt and Sleep",
+                "Settings · Learning, project rules, SkillOpt and Sleep",
                 Target::Window(Dialog::Learning),
             ),
             (

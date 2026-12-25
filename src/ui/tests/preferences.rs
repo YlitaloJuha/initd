@@ -840,6 +840,23 @@ pub(super) fn pictures(
         app.setup.info[0].signed_in = false;
         app.setup.info[1] = Default::default();
         shot(&mut app, "providers-setup")?;
+        app.dialog = Dialog::Learning;
+        shot(&mut app, "learning-off")?;
+        skillopt::storefront(&mut app);
+        shot(&mut app, "learning")?;
+        app.edit_learning(Provider::Codex);
+        app.page = Some(settings::Page::Suggestions);
+        shot(&mut app, "learning-suggestions")?;
+        app.page = Some(settings::Page::Learning);
+        shot(&mut app, "learning-help")?;
+        app.page = None;
+        skillopt::storefront_idle(&mut app);
+        skillopt::storefront_proposal(&mut app);
+        shot(&mut app, "learning-idle")?;
+        app.edit_learning(Provider::Codex);
+        app.page = Some(settings::Page::Rules);
+        shot(&mut app, "learning-rules")?;
+        app.page = None;
         #[cfg(any(windows, target_os = "macos"))]
         {
             app.dialog = Dialog::Notifications;

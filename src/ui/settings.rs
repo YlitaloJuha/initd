@@ -7,12 +7,18 @@ pub(super) enum Page {
     Provider(Provider, bool),
     /// Of one provider when they were opened from its page, and then back to it.
     Notes(Option<Provider>),
+    /// The rules and the suggestions for the folders and the model of the chat.
+    Rules,
+    Suggestions,
+    /// How learning works.
+    Learning,
 }
 
 impl Page {
     pub fn home(self) -> Dialog {
         match self {
             Self::Provider(..) | Self::Notes(_) => Dialog::Setup,
+            Self::Rules | Self::Suggestions | Self::Learning => Dialog::Learning,
         }
     }
 
@@ -20,6 +26,9 @@ impl Page {
         match self {
             Self::Provider(p, _) => p.name().into(),
             Self::Notes(None) => "Release notes".into(),
+            Self::Rules => "Project rules".into(),
+            Self::Suggestions => "Suggest rules".into(),
+            Self::Learning => "How learning works".into(),
             Self::Notes(Some(p)) => format!("{} release notes", p.name()),
         }
     }
@@ -77,6 +86,9 @@ impl App {
                 .show(ui, |ui| match page {
                     Page::Provider(p, models) => self.provider_page(ui, ctx, p, models),
                     Page::Notes(p) => self.release_notes(ui, ctx, p),
+                    Page::Rules => self.learning_page(ui, ctx, false),
+                    Page::Suggestions => self.learning_page(ui, ctx, true),
+                    Page::Learning => self.learning_help(ui),
                 });
         });
         self.sheet = sheet;

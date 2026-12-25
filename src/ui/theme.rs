@@ -703,9 +703,9 @@ pub(super) fn checkbox<'a>(
             w.corner_radius = egui::CornerRadius::same(4);
             w.bg_fill = if *checked { c.select } else { c.bar };
             w.fg_stroke.width = 1.6;
-            if *checked {
-                w.bg_stroke = Stroke::new(1_f32, c.accent);
-            }
+            // An empty box needs an edge that stands out from what is behind it.
+            let edge = if *checked { c.accent } else { c.muted };
+            w.bg_stroke = Stroke::new(1_f32, edge);
         }
         ui.checkbox(checked, text)
     })

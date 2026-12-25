@@ -56,13 +56,13 @@ impl Learning {
             ui.horizontal_wrapped(|ui| {
                 ui.spinner();
                 ui.label(format!(
-                    "Sleep · {} · {}",
+                    "Suggesting rules · {} · {}",
                     job.plan.provider.name(),
                     job.plan.model
                 ));
                 if job.cancel.load(Ordering::Acquire) {
                     ui.label("Stopping…");
-                } else if ui.button("Stop Sleep").clicked() {
+                } else if ui.button("Stop").clicked() {
                     self.stop();
                 }
             });
@@ -110,9 +110,12 @@ impl App {
     ) -> Result<()> {
         ensure!(
             self.desk.skills.allows_sleep(),
-            "Enable SkillOpt and Sleep in Settings first."
+            "Turn on Project rules and Suggest rules in Settings first."
         );
-        ensure!(!self.learning.running(), "Sleep is already running.");
+        ensure!(
+            !self.learning.running(),
+            "Suggestions are already on their way."
+        );
         if automatic {
             ensure!(
                 self.desk.skills.idle.as_ref() == Some(&plan) && self.idle_ready(),
@@ -175,7 +178,7 @@ impl App {
             .replace(jiff::Timestamp::now().as_second());
         if !self.save_now() {
             self.desk.skills.last_run = previous;
-            bail!("Save failed. Sleep did not start.");
+            bail!("Save failed. Nothing was started.");
         }
         self.learning.editor.consent = false;
         self.learning.status.clear();
@@ -219,23 +222,23 @@ impl App {
     fn finish_sleep(&mut self, job: Job, result: Result<sleep::Proposal>) -> Result<String> {
         ensure!(
             !job.cancel.load(Ordering::Acquire),
-            "Sleep stopped. No changes were saved."
+            "Stopped. No changes were saved."
         );
         let proposal = result?;
         let plan = &job.plan;
         ensure!(
             current(&self.desk, plan, &job.selected),
-            "Selected turns changed. Sleep result discarded."
+            "Selected turns changed. Suggestion discarded."
         );
         let project = self.desk.skills.project_mut(&plan.folders);
         ensure!(
             project.versions(plan) == job.versions && !project.pending(plan.provider, &plan.model),
-            "Instructions changed. Sleep result discarded."
+            "Instructions changed. Suggestion discarded."
         );
         for text in [&proposal.learned, &proposal.shared] {
             ensure!(
                 !text.trim_start().starts_with('/') && text.chars().count() <= 4000,
-                "Invalid proposed instructions. Sleep result discarded."
+                "Invalid proposed instructions. Suggestion discarded."
             );
         }
         let origin = format!(
@@ -256,7 +259,7 @@ impl App {
         if learned || shared {
             ensure!(
                 self.save_now(),
-                "Sleep review is in memory only. Save failed."
+                "The suggestion is in memory only. Save failed."
             );
             Ok(format!("{origin} · Ready for review"))
         } else {
@@ -286,7 +289,7 @@ impl App {
             }
             let result = match job.rx.try_recv() {
                 Ok(result) => result,
-                Err(mpsc::TryRecvError::Disconnected) => Err(anyhow::anyhow!("Sleep interrupted.")),
+                Err(mpsc::TryRecvError::Disconnected) => Err(anyhow::anyhow!("Interrupted.")),
                 Err(mpsc::TryRecvError::Empty) => {
                     ctx.request_repaint_after(Duration::from_millis(500));
                     return;
@@ -296,7 +299,7 @@ impl App {
             let outcome = self.finish_sleep(job, result);
             self.learning.status = outcome.unwrap_or_else(|e| format!("{e:#}"));
             self.notice = format!(
-                "Sleep · {}",
+                "Suggest rules · {}",
                 self.learning.status.chars().take(160).collect::<String>()
             );
             self.learning.activity = now;
