@@ -232,7 +232,7 @@ fn appearance_changes_are_live_and_restore_neutral() -> Result<()> {
 #[test]
 fn appearance_switches_and_width_slider_update_the_saved_values() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
-    let size = [1100, 970];
+    let size = [1100, 1070];
     app.dialog = Dialog::Appearance;
     render(&mut app, &ctx, size, 0.);
     let mut out = render(&mut app, &ctx, size, 0.2);

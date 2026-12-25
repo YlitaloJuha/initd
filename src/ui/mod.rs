@@ -19,6 +19,7 @@ mod find;
 mod hints;
 mod history;
 mod mascot;
+mod notices;
 mod onboarding;
 use hints::KeyHint;
 mod paint;
@@ -41,6 +42,7 @@ mod theme;
 mod transcript;
 #[cfg(any(windows, target_os = "macos"))]
 mod webview;
+pub(crate) use notices::Notices;
 #[cfg(target_os = "macos")]
 pub(crate) use webview::deliver_control_tab;
 
@@ -50,7 +52,7 @@ use crate::{
     model::{self, BOTH, Command, Draft, Entry, Pending, Provider, Route, Schedule},
     news, process,
     provider::{self, Installation},
-    store::{Desk, Store},
+    store::{Desk, Notify, Store},
     text,
     workspace::{self, Document, Page, Workspace},
 };
@@ -324,6 +326,8 @@ pub struct App {
     save_at: Option<Instant>,
     tick: i64,
     awake: awake::Awake,
+    /// Made before the window, so that a click cannot come too early.
+    pub(crate) notices: Notices,
     ready_to_close: bool,
     show_history: HashMap<usize, usize>,
     focus_prompt: bool,
@@ -358,6 +362,14 @@ impl App {
         desk.appearance.code_size = desk.appearance.code_size.clamp(10, 22);
         desk.appearance.width = desk.appearance.width.clamp(640, 1160);
         desk.appearance.glow = desk.appearance.glow.min(140);
+        // Settled once. The alert has its own switch from then on.
+        let notify = if desk.appearance.alerts {
+            Notify::Away
+        } else {
+            Notify::Never
+        };
+        desk.appearance.notify_done.get_or_insert(notify);
+        desk.appearance.notify_asks.get_or_insert(notify);
         if desk.appearance.theme != theme::JETBRAINS_GREY
             && desk.appearance.theme >= theme::PRESETS.len() + desk.themes.len()
         {
@@ -408,6 +420,7 @@ impl App {
             save_at: None,
             tick: 0,
             awake: Default::default(),
+            notices: Default::default(),
             ready_to_close: false,
             show_history: HashMap::new(),
             focus_prompt: false,
@@ -1718,6 +1731,7 @@ impl App {
                 ex.code = code::View::default();
             }
         }
+        self.follow_click(ctx);
         let before = self.activity();
         self.dispatch(ctx);
         self.alert(ctx, &before);
@@ -1750,6 +1764,7 @@ impl App {
             // The final snapshot is durable. Freeze edits through Drop so
             // another save cannot rotate the recovery copy away.
             self.ready_to_close = true;
+            self.notices.quit();
             return;
         }
         let behind_dialog = (self.dialog == Dialog::None).then(|| ctx.memory(|m| m.focused()));
@@ -1875,6 +1890,7 @@ impl eframe::App for App {
 impl Drop for App {
     fn drop(&mut self) {
         self.learning.stop();
+        self.notices.quit();
         if self.ready_to_close {
             return;
         }

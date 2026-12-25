@@ -14,6 +14,8 @@ The Rust app allows one instance per data directory. Its default locations are `
 
 When you use code intelligence, `code-usage.json` keeps daily counts by caller and operation, timing totals, last-use and update times, and match and availability counts for the local profile. No code, prompts, project paths, session identifiers or symbol names are included in this file. To reset these totals, quit initd and remove only `code-usage.json` from this profile.
 
+**Notifications** are kept by macOS or Windows until they are cleared. initd clears its own when you open the chat, when you quit and, after a crash, at the next start. They hold a chat's internal number and a fixed text, and the title only with **Show chat names** on. On Windows initd also writes `notification.png` to this folder and registers its name, icon and program for the current user under `HKEY_CURRENT_USER\Software\Classes`, in `AppUserModelId\dev.initd.rust` and `CLSID\{43DA7345-9A5C-4F20-B6BF-7A3D803F7233}`. The uninstaller removes both keys. A portable copy leaves them.
+
 ### Windows profile permissions
 
 When you open initd on Windows, it restricts the profile folder to your Windows account, SYSTEM and local Administrators. New files inherit these permissions. At startup initd also checks the session indexes, lock, recovery exports, history, media and legacy workflow records, including files moved back from a backup. Older files in third-party browser caches and reader installations can have separate permissions. The app does not change the permissions on LocalAppData or your project folders.

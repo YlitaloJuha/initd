@@ -19,6 +19,12 @@ mod usage;
 mod windows_renderer;
 mod workspace;
 
+const ICON: &[u8] = include_bytes!("../assets/initd.iconset/icon_256x256.png");
+
+/// How Windows starts initd for a click on a notification that a crash left
+/// behind. COM adds a word of its own.
+pub const CLICKED: &str = "-ToastActivated";
+
 /// The first use of OpenGL loads its driver, which would otherwise hold up the
 /// window. The system keeps the driver, so the format itself is not needed.
 #[cfg(target_os = "macos")]
@@ -44,6 +50,7 @@ pub fn run() -> eframe::Result {
         let (store, desk) = store::Store::open(store::Store::path()?)?;
         let args = std::env::args_os()
             .skip(1)
+            .filter(|arg| !cfg!(windows) || (arg != CLICKED && arg != "-Embedding"))
             .map(std::path::PathBuf::from)
             .collect::<Vec<_>>();
         let chosen = (!args.is_empty()).then(|| model::folders(&args));
@@ -54,6 +61,7 @@ pub fn run() -> eframe::Result {
         let files = workspace::scan_ahead(folders.to_vec());
         Ok::<_, anyhow::Error>((store, desk, chosen, files))
     });
+    let notices = ui::Notices::listen();
     let options = eframe::NativeOptions {
         #[cfg(windows)]
         renderer: windows_renderer::select(),
@@ -69,18 +77,13 @@ pub fn run() -> eframe::Result {
             .with_fullsize_content_view(true)
             .with_inner_size([1240.0, 800.0])
             .with_min_inner_size([790.0, 570.0])
-            .with_icon(
-                eframe::icon_data::from_png_bytes(include_bytes!(
-                    "../assets/initd.iconset/icon_256x256.png"
-                ))
-                .expect("app icon"),
-            ),
+            .with_icon(eframe::icon_data::from_png_bytes(ICON).expect("app icon")),
         ..Default::default()
     };
     eframe::run_native(
         "initd",
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             ui::configure(&cc.egui_ctx);
             #[cfg(target_os = "macos")]
             ui::deliver_control_tab();
@@ -113,6 +116,8 @@ pub fn run() -> eframe::Result {
             }
             let mut app = ui::App::new(store, desk);
             app.files = Some(files);
+            notices.start(&cc.egui_ctx);
+            app.notices = notices;
             Ok(Box::new(app))
         }),
     )

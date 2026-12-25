@@ -2,6 +2,8 @@
 #ifndef ProductId
   #define ProductId "dev.initd.rust"
   #define Shortcut "initd"
+  ; What Windows calls for a click on a notification. See src/ui/notices/win32.rs.
+  #define Activator "43DA7345-9A5C-4F20-B6BF-7A3D803F7233"
 #else
   #define Shortcut ProductId
 #endif
@@ -40,6 +42,13 @@ Source: "{#AppExe}"; DestDir: "{app}"; DestName: "initd.exe"; Flags: ignoreversi
 
 [Icons]
 Name: "{userprograms}\{#Shortcut}"; Filename: "{app}\initd.exe"; WorkingDir: "{app}"
+
+[Registry]
+; initd writes these itself before its first notification.
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#ProductId}"; Flags: dontcreatekey uninsdeletekey
+#ifdef Activator
+Root: HKCU; Subkey: "Software\Classes\CLSID\{{{#Activator}}"; Flags: dontcreatekey uninsdeletekey
+#endif
 
 [Messages]
 ; Inno Setup children inherit RedirectionGuard, which blocks the junctions

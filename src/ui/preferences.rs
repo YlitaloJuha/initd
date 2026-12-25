@@ -298,6 +298,47 @@ pub(super) fn setting_slider<T: egui::emath::Numeric>(
     .inner
 }
 
+/// A name with a list of choices, as wide as the longest of them.
+pub(super) fn setting_list<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    name: &str,
+    value: &mut T,
+    choices: &[(T, impl AsRef<str>)],
+) -> egui::Response {
+    let current = choices.iter().find(|(c, _)| c == value);
+    let current = current.map_or("", |(_, text)| text.as_ref()).to_owned();
+    let font = FontId::proportional(14.);
+    let widths = choices.iter().map(|(_, text)| {
+        let text = text.as_ref().to_owned();
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text, font.clone(), Color32::WHITE);
+        galley.size().x
+    });
+    let width = widths.fold(0., f32::max) + 56.;
+    ui.horizontal(|ui| {
+        let label = ui.label(name);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ComboBox::from_id_salt(name)
+                .width(width)
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.;
+                    for (choice, text) in choices {
+                        if chrome::menu_choice(ui, text.as_ref(), value == choice).clicked() {
+                            *value = *choice;
+                            ui.close();
+                        }
+                    }
+                })
+                .response
+                .labelled_by(label.id)
+        })
+        .inner
+    })
+    .inner
+}
+
 pub(super) fn setting_switch(ui: &mut Ui, value: &mut bool, name: &str) -> egui::Response {
     let c = colors();
     let width = ui.available_width();
