@@ -32,6 +32,7 @@ mod project_commands;
 mod prompt_preview;
 #[cfg(unix)]
 mod provider_messages;
+mod reorder;
 #[cfg(unix)]
 mod reply_changes;
 #[cfg(unix)]
