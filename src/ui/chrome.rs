@@ -633,19 +633,7 @@ impl App {
                             }
                         } else {
                             if Icon::Settings
-                                .button(
-                                    ui,
-                                    30.,
-                                    matches!(
-                                        self.dialog,
-                                        Dialog::Appearance
-                                            | Dialog::Setup
-                                            | Dialog::Plugins
-                                            | Dialog::Learning
-                                            | Dialog::About
-                                    ),
-                                    "Settings",
-                                )
+                                .button(ui, 30., self.dialog.settings(), "Settings")
                                 .clicked()
                             {
                                 self.dialog = Dialog::Appearance;

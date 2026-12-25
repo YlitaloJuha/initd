@@ -2,8 +2,8 @@
 //! of one plugin with its facts.
 use super::*;
 use egui::{Align, FontId, Layout, Rect, Response, Sense, UiBuilder, vec2};
+use rows::{ROW, ago, boxed, contents, first, from_key, within};
 
-const ROW: f32 = 32.;
 /// Rows at first, and then with each click.
 const FIRST: usize = 10;
 const STEP: usize = 40;
@@ -243,15 +243,7 @@ impl View {
             ui.add_space(4.);
         }
         self.results(ui, ctx, p, act);
-        let width = ui.available_width();
-        Frame::new()
-            .corner_radius(8)
-            .fill(c.bar)
-            .stroke(Stroke::new(1_f32, c.edge))
-            .show(ui, |ui| {
-                ui.set_width(width - 2.);
-                self.rows(ui, ctx, setup, p, more, folds, act);
-            });
+        boxed(ui, |ui| self.rows(ui, ctx, setup, p, more, folds, act));
         ui.add_space(6.);
     }
 
@@ -703,15 +695,7 @@ impl View {
                 warn(ui, gap);
             }
         }
-        let width = ui.available_width();
-        Frame::new()
-            .corner_radius(8)
-            .fill(c.bar)
-            .stroke(Stroke::new(1_f32, c.edge))
-            .show(ui, |ui| {
-                ui.set_width(width - 2.);
-                self.facts(ui, p, row, read, more, act);
-            });
+        boxed(ui, |ui| self.facts(ui, p, row, read, more, act));
     }
 
     fn facts(
@@ -735,7 +719,7 @@ impl View {
                 *act = Some(Act::More((!open).then_some((p, what))));
             }
             if open {
-                contents(ui, lines, what == Fact::Runs);
+                contents(ui, lines, NAMES, what == Fact::Runs);
             }
         };
         if read.loading() {
@@ -848,32 +832,9 @@ fn removable(plugin: &Plugin) -> bool {
     state.is_some_and(|state| !state.builtin && state.fixed.is_none())
 }
 
-/// What the keyboard was on, for someone who uses it.
-fn from_key(ui: &Ui, resp: &Response) -> Option<egui::Id> {
-    let keys = [egui::Key::Enter, egui::Key::Space];
-    // A screen reader clicks without a pointer as well.
-    let pointer =
-        ui.input(|i| i.pointer.any_click() && !keys.iter().any(|key| i.key_pressed(*key)));
-    (!pointer).then_some(resp.id)
-}
-
 fn ask(ui: &Ui, resp: &Response, mut question: Question) -> Act {
     question.back = from_key(ui, resp);
     Act::Ask(question)
-}
-
-fn ago(seconds: i64) -> String {
-    match seconds {
-        ..60 => "just now".into(),
-        60..3600 => format!("{} min ago", seconds / 60),
-        3600..86400 => format!("{} h ago", seconds / 3600),
-        _ => format!("{} ago", model::count((seconds / 86400) as usize, "day")),
-    }
-}
-
-/// Whether nothing stands above in the box, which has an edge of its own.
-fn first(ui: &Ui) -> bool {
-    ui.min_rect().height() < 1.
 }
 
 /// One of the few lines that open or show more.
@@ -995,14 +956,6 @@ fn draw(
         resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     }
     hit
-}
-
-fn within(ui: &mut Ui, slot: Rect) -> Ui {
-    ui.new_child(
-        UiBuilder::new()
-            .max_rect(slot)
-            .layout(Layout::left_to_right(Align::Center)),
-    )
 }
 
 /// The status, the button and the switch at the right end of a line. Returns where they start.
@@ -1149,27 +1102,6 @@ fn fact(ui: &mut Ui, name: &str, value: &str, end: End) -> bool {
             .on_hover_text(page)
             .clicked(),
     }
-}
-
-/// The list below a fact.
-fn contents(ui: &mut Ui, lines: &[String], code: bool) {
-    let margin = egui::Margin {
-        left: NAMES as i8,
-        right: 14,
-        top: 0,
-        bottom: 10,
-    };
-    Frame::new().inner_margin(margin).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 3.;
-        for line in lines {
-            let mut text = RichText::new(line).size(12.).color(colors().muted);
-            if code {
-                text = text.monospace();
-            }
-            ui.add(egui::Label::new(text).selectable(true).wrap());
-        }
-    });
 }
 
 /// `Skills` counts as `skills`, and `MCP servers` as `servers`.

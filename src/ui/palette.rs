@@ -139,8 +139,16 @@ impl App {
                 Target::Window(Dialog::Learning),
             ),
             (
-                "Settings · Appearance, fonts and chat stacks",
+                "Settings · Appearance, themes, fonts and scale",
                 Target::Window(Dialog::Appearance),
+            ),
+            (
+                "Settings · Chat stacks, thumbnails, agent list, replies and saved output",
+                Target::Window(Dialog::Chat),
+            ),
+            (
+                "Settings · Notifications, sound and alerts",
+                Target::Window(Dialog::Notifications),
             ),
             (
                 "About initd · Version, GitHub and licenses",

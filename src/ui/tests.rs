@@ -2607,6 +2607,9 @@ export function total(cart: Cart) {
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("plugins")) {
         return plugins::pictures(&ctx, &mut draw);
     }
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("settings-")) {
+        return preferences::pictures(&ctx, &mut draw);
+    }
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("tabs-")) {
         use crate::store::Scheme;
         let titles = [

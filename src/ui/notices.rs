@@ -218,7 +218,9 @@ impl Notices {
     /// Say why the system shows nothing, if that is so.
     fn trouble(&mut self, ui: &mut Ui) {
         let Some(system) = &self.system else {
-            ui.label(label("Only in the installed app."));
+            rows::line("Notifications")
+                .about("Only in the installed app")
+                .show(ui, |_| {});
             return;
         };
         if self.checked.is_none_or(|t| t.elapsed() > CHECK) {
@@ -228,17 +230,19 @@ impl Notices {
         if !self.reports.off.load(Ordering::Relaxed) {
             return;
         }
-        let system_name = if cfg!(target_os = "macos") {
-            "macOS"
+        let blocked = if cfg!(target_os = "macos") {
+            "Blocked by macOS"
         } else {
-            "Windows"
+            "Blocked by Windows"
         };
-        ui.horizontal_wrapped(|ui| {
-            ui.label(label(format!("Blocked by {system_name}.")));
-            if ui.button("Open system settings").clicked() {
-                system.settings();
-            }
-        });
+        rows::line("Notifications")
+            .about(blocked)
+            .warn(true)
+            .show(ui, |ui| {
+                if ui.button("Open system settings").clicked() {
+                    system.settings();
+                }
+            });
     }
 
     pub(super) fn none(&self) -> bool {
@@ -403,27 +407,26 @@ impl App {
     }
 }
 
-/// The choices in Settings.
+/// When the system tells of a chat, in Settings.
 pub(super) fn settings(ui: &mut Ui, prefs: &mut Appearance, notices: &mut Notices) {
-    ui.add_space(5.);
-    ui.label(RichText::new("Notifications").family(bold()));
-    notices.trouble(ui);
     let choices = [
         (Notify::Never, "Never"),
         (Notify::Away, "While I use another app"),
         (Notify::Others, "Also for other chats in initd"),
     ];
-    for (name, value) in [
-        ("When a chat finishes", &mut prefs.notify_done),
-        ("When a chat needs you", &mut prefs.notify_asks),
-    ] {
-        let mut choice = value.unwrap_or_default();
-        preferences::setting_list(ui, name, &mut choice, &choices);
-        *value = Some(choice);
-    }
-    preferences::setting_switch(ui, &mut prefs.notify_names, "Show chat names")
-        .on_hover_text("They can show on the locked screen.");
-    preferences::setting_switch(ui, &mut prefs.notify_sound, "Play a sound");
+    rows::boxed(ui, |ui| {
+        notices.trouble(ui);
+        for (name, value) in [
+            ("Chat finished", &mut prefs.notify_done),
+            ("Chat needs you", &mut prefs.notify_asks),
+        ] {
+            let mut choice = value.unwrap_or_default();
+            rows::plain(ui, |ui| {
+                preferences::setting_list(ui, name, &mut choice, &choices);
+            });
+            *value = Some(choice);
+        }
+    });
 }
 
 /// Whether the settings let the user hear of anything.

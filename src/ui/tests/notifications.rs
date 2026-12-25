@@ -44,6 +44,12 @@ impl System for Fake {
     }
 }
 
+/// For the pictures of the settings, with or without the system in the way.
+pub(super) fn attach(app: &mut App, blocked: bool) {
+    Fake::attach(app);
+    app.notices.reports.off(blocked);
+}
+
 impl Fake {
     fn attach(app: &mut App) -> Self {
         let fake = Self::default();
@@ -534,13 +540,13 @@ fn a_profile_from_before_the_choices_is_settled_once() -> Result<()> {
         assert_eq!(choices(&app.desk), (Some(choice), Some(choice)));
 
         // The switch of the alert has no say in it after that.
-        app.dialog = Dialog::Appearance;
+        app.dialog = Dialog::Notifications;
         let size = [1100, 1300];
         let out = settled(&mut app, &ctx, size, 1.);
         let name = if cfg!(target_os = "macos") {
-            "Dock alert when a chat finishes or needs you"
+            "Bounce Dock icon"
         } else {
-            "Taskbar alert when a chat finishes or needs you"
+            "Flash taskbar button"
         };
         click(&mut app, &ctx, size, label_pos(&out, name));
         assert_eq!(app.desk.appearance.alerts, !alerts);
@@ -557,19 +563,19 @@ fn a_profile_from_before_the_choices_is_settled_once() -> Result<()> {
 fn settings_change_the_choices_and_say_when_the_system_is_in_the_way() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     let size = [1100, 1300];
-    app.dialog = Dialog::Appearance;
+    app.dialog = Dialog::Notifications;
     // This program has no notifications of its own.
     let out = settled(&mut app, &ctx, size, 0.);
-    label_pos(&out, "Only in the installed app.");
+    label_pos(&out, "Only in the installed app");
     let fake = Fake::attach(&mut app);
     let mut out = settled(&mut app, &ctx, size, 1.);
-    assert!(!shows(&out, "Only in the installed app."));
+    assert!(!shows(&out, "Only in the installed app"));
     assert!(!mentions(&out, "Blocked by"));
     // Not in every frame.
     assert_eq!(fake.take(), [Call::Check]);
     for (name, choice) in [
-        ("When a chat finishes", "Never"),
-        ("When a chat needs you", "Also for other chats in initd"),
+        ("Chat finished", "Never"),
+        ("Chat needs you", "Also for other chats in initd"),
     ] {
         let row = label_pos(&out, name).y;
         let list = texts(&out)
@@ -580,7 +586,7 @@ fn settings_change_the_choices_and_say_when_the_system_is_in_the_way() -> Result
         out = click(&mut app, &ctx, size, label_pos(&out, choice));
         label_pos(&out, choice);
     }
-    for name in ["Show chat names", "Play a sound"] {
+    for name in ["Show chat names", "Sound"] {
         out = click(&mut app, &ctx, size, label_pos(&out, name));
     }
     let prefs = app.desk.appearance;

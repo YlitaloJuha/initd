@@ -193,6 +193,7 @@ pub(super) enum Icon {
     Media,
     Speed,
     Paintbrush,
+    Bell,
     Check,
     Info,
     Lock,
@@ -324,6 +325,23 @@ impl Icon {
             Self::Right => '\u{e06f}',       // chevron-right
             Self::Close => '\u{e1b2}',       // x
             Self::Refresh => '\u{e145}',     // refresh-cw
+            Self::Bell => {
+                let at = |x: f32, y: f32| center + vec2(x, y) * (size / 24.);
+                let stroke = Stroke::new(size / 12., color);
+                let mut line: Vec<_> = (0..=24)
+                    .map(|i| {
+                        let angle = std::f32::consts::PI * (1. + i as f32 / 24.);
+                        at(6. * angle.cos(), -4. + 6. * angle.sin())
+                    })
+                    .collect();
+                // The right side, the rim and the left side.
+                line.extend([at(6.4, -0.5), at(7.4, 2.), at(9., 4.)]);
+                line.extend([at(-9., 4.), at(-7.4, 2.), at(-6.4, -0.5)]);
+                p.add(egui::Shape::closed_line(line, stroke));
+                let clapper = [at(-1.8, 9.), at(-0.8, 9.9), at(0.8, 9.9), at(1.8, 9.)];
+                p.add(egui::Shape::line(clapper.to_vec(), stroke));
+                return;
+            }
             Self::Automation => {
                 // A recurring run, drawn on the same 24-unit grid as Lucide.
                 let at = |x, y| center + vec2(x, y) * (size / 24.);

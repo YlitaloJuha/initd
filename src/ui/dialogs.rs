@@ -26,9 +26,11 @@ impl App {
             Dialog::Palette => self.palette.window().0,
             Dialog::Code => "Code index",
             Dialog::Macro(_, _) => "Model macro",
-            Dialog::Setup
+            Dialog::Appearance
+            | Dialog::Chat
+            | Dialog::Notifications
+            | Dialog::Setup
             | Dialog::Plugins
-            | Dialog::Appearance
             | Dialog::Learning
             | Dialog::About => "Settings",
             Dialog::Connect(Provider::Claude) => "Set up Claude Code",
@@ -58,10 +60,7 @@ impl App {
         if matches!(dialog, Dialog::Schedule | Dialog::Remove(_)) {
             area = area.anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(46., -36.));
         }
-        let settings = matches!(
-            dialog,
-            Dialog::Appearance | Dialog::Setup | Dialog::Plugins | Dialog::Learning | Dialog::About
-        );
+        let settings = dialog.settings();
         // The native macOS window controls sit over the tab strip and don't
         // scale with the app. Keep the whole settings frame below them.
         let mut settings_bounds = ctx.content_rect().shrink(12.);
@@ -299,6 +298,8 @@ impl App {
         );
         let items = [
             (Dialog::Appearance, Icon::Paintbrush, "Appearance"),
+            (Dialog::Chat, Icon::Chat, "Chat"),
+            (Dialog::Notifications, Icon::Bell, "Notifications"),
             (Dialog::Setup, Icon::Package, "Providers"),
             (Dialog::Plugins, Icon::Plug, "Plugins"),
             (Dialog::Learning, Icon::Sparkle, "Learning"),
@@ -362,11 +363,6 @@ impl App {
             .button(&mut controls, 30., false, "Close settings")
             .clicked();
         main.min.y = header.bottom() + 1.;
-        let appearance = self.dialog == Dialog::Appearance;
-        let bottom = main.bottom();
-        if appearance {
-            main.max.y -= 46.;
-        }
         let mut body = ui.new_child(UiBuilder::new().max_rect(main));
         body.set_clip_rect(main.intersect(ui.clip_rect()));
         let page = self.dialog.clone();
@@ -381,39 +377,14 @@ impl App {
             .show(&mut body, |ui| {
                 let content = ui.available_rect_before_wrap().shrink2(vec2(inset, 0.));
                 ui.scope_builder(UiBuilder::new().max_rect(content), |ui| {
-                    let pad = 12.;
-                    if appearance {
-                        ui.spacing_mut().item_spacing.y = if main.height() < 620. {
-                            2.
-                        } else if main.height() < 660. {
-                            3.
-                        } else {
-                            4.
-                        };
-                    } else {
-                        ui.spacing_mut().item_spacing.x = 10.;
-                    }
+                    let pad = 14.;
+                    ui.spacing_mut().item_spacing.x = 10.;
                     ui.add_space(pad);
                     ui.set_width(content.width());
                     self.dialog_content(ui, ctx, &page);
                     ui.add_space(pad);
                 });
             });
-        if appearance {
-            let footer = Rect::from_min_max(main.left_bottom(), egui::pos2(main.right(), bottom))
-                .shrink2(vec2(inset, 0.));
-            ui.painter()
-                .hline(footer.x_range(), footer.top(), Stroke::new(1_f32, c.edge));
-            let mut actions = ui.new_child(
-                UiBuilder::new()
-                    .max_rect(footer)
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-            );
-            if actions.button("Restore defaults").clicked() {
-                self.desk.appearance = Default::default();
-                self.changed(ctx);
-            }
-        }
         close
     }
 
@@ -433,6 +404,8 @@ impl App {
             Dialog::Connect(p) => self.connect_dialog(ui, ctx, *p),
             Dialog::Learning => self.learning_settings(ui, ctx),
             Dialog::Appearance => self.appearance(ui, ctx),
+            Dialog::Chat => self.chat_settings(ui, ctx),
+            Dialog::Notifications => self.notification_settings(ui, ctx),
             Dialog::About => about::show(self, ui, ctx),
             Dialog::Stats => self.usage(ui, ctx),
             Dialog::Commit => self.commit_details(ui, ctx),
@@ -877,79 +850,6 @@ impl App {
                     edit.request_focus();
                 }
             }
-        }
-    }
-
-    fn appearance(&mut self, ui: &mut Ui, ctx: &Context) {
-        let before = self.desk.appearance;
-        let changed = self.theme_choices(ui);
-        let prefs = &mut self.desk.appearance;
-        ui.add_space(4.);
-        // Fixed steps: a slider would rescale under the pointer.
-        preferences::setting_list(
-            ui,
-            "Interface scale",
-            &mut prefs.scale,
-            &SCALES.map(|scale| (scale, format!("{scale}%"))),
-        )
-        .on_hover_text(format!(
-            "{} larger · {} smaller · {} resets",
-            shortcut("+"),
-            shortcut("−"),
-            shortcut("0")
-        ));
-        preferences::setting_slider(ui, "Chat text", &mut prefs.chat_size, 11..=24, 1., " px");
-        preferences::setting_slider(
-            ui,
-            "Code and editor",
-            &mut prefs.code_size,
-            10..=22,
-            1.,
-            " px",
-        );
-        preferences::setting_slider(ui, "Chat width", &mut prefs.width, 640..=1160, 20., " px");
-        preferences::setting_slider(
-            ui,
-            "Scroll speed",
-            &mut prefs.scroll,
-            super::SCROLL_SPEEDS,
-            25.,
-            "%",
-        )
-        .on_hover_text("Mouse wheel and trackpad, everywhere in initd");
-        ui.add_space(5.);
-        ui.label(RichText::new("In chat").family(bold()));
-        preferences::setting_switch(ui, &mut prefs.thumbnails, "Show thumbnail stack");
-        preferences::setting_switch(ui, &mut prefs.agents, "Show agent list");
-        preferences::setting_switch(ui, &mut prefs.reply_suggestions, "Suggest next reply · uses provider tokens")
-            .on_hover_text("After a reply, ask the provider for a short draft. Both providers may use an extra request. Press Tab to edit it before sending.");
-        preferences::setting_switch(ui, &mut prefs.keep_details, "Save tool output and reasoning summaries")
-            .on_hover_text("New replies only. Tool output can contain sensitive data. Saved locally without encryption.");
-        if cfg!(any(windows, target_os = "macos")) {
-            preferences::setting_switch(
-                ui,
-                &mut prefs.keep_awake,
-                "Keep the computer awake while agents work",
-            )
-            .on_hover_text(
-                "The screen can still turn off. Closing the lid still puts the computer to sleep.",
-            );
-        }
-        if cfg!(any(windows, target_os = "macos")) {
-            notices::settings(ui, prefs, &mut self.notices);
-        }
-        preferences::setting_switch(
-            ui,
-            &mut prefs.alerts,
-            if cfg!(target_os = "macos") {
-                "Dock alert when a chat finishes or needs you"
-            } else {
-                "Taskbar alert when a chat finishes or needs you"
-            },
-        )
-        .on_hover_text("Only while you work in another app.");
-        if changed || before != *prefs {
-            self.changed(ctx);
         }
     }
 

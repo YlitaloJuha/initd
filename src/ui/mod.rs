@@ -29,6 +29,7 @@ mod preferences;
 mod prompt_preview;
 mod provider_status;
 mod rank;
+mod rows;
 mod session_labels;
 mod session_tabs;
 mod sheet;
@@ -127,6 +128,8 @@ enum Dialog {
     Macro(Provider, String),
     PromptPreview,
     Appearance,
+    Chat,
+    Notifications,
     Learning,
     Plugins,
     About,
@@ -150,6 +153,21 @@ enum Dialog {
     Unsafe(Provider, String),
     Closing,
     Remove(usize),
+}
+impl Dialog {
+    /// Whether it is one of the pages in the settings window.
+    fn settings(&self) -> bool {
+        matches!(
+            self,
+            Self::Appearance
+                | Self::Chat
+                | Self::Notifications
+                | Self::Setup
+                | Self::Plugins
+                | Self::Learning
+                | Self::About
+        )
+    }
 }
 #[derive(Default)]
 struct GithubView {

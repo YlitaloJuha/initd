@@ -130,7 +130,15 @@ fn settings_navigation_stays_put_and_providers_includes_updates() -> Result<()> 
     }
     let origin = label_pos(&out, "Settings");
     assert!(close.x - origin.x > 1100.);
-    for name in ["Providers", "Plugins", "Learning", "About", "Appearance"] {
+    for name in [
+        "Chat",
+        "Notifications",
+        "Providers",
+        "Plugins",
+        "Learning",
+        "About",
+        "Appearance",
+    ] {
         out = click(&mut app, &ctx, size, label_pos(&out, name));
         assert_eq!(settings_close_pos(&out), close);
         assert_eq!(label_pos(&out, "Settings"), origin);
@@ -223,8 +231,16 @@ fn appearance_changes_are_live_and_restore_neutral() -> Result<()> {
     assert_eq!(colors().control, Color32::from_rgb(24, 125, 108));
     let out = click(&mut app, &ctx, size, label_pos(&out, "Dark"));
     assert_eq!(colors().control, Color32::from_rgb(63, 217, 174));
+    // The pages beside it keep their choices.
+    app.desk.appearance.agents = false;
+    app.desk.appearance.notify_names = true;
     click(&mut app, &ctx, size, label_pos(&out, "Restore defaults"));
-    assert!(app.desk.appearance == crate::store::Appearance::default());
+    let kept = crate::store::Appearance {
+        agents: false,
+        notify_names: true,
+        ..Default::default()
+    };
+    assert!(app.desk.appearance == kept);
     assert!(!colors().light);
     Ok(())
 }
@@ -237,17 +253,20 @@ fn appearance_switches_and_width_slider_update_the_saved_values() -> Result<()> 
     render(&mut app, &ctx, size, 0.);
     let mut out = render(&mut app, &ctx, size, 0.2);
     for name in [
-        "Reduce motion",
-        "Show thumbnail stack",
-        "Show agent list",
-        "Save tool output and reasoning summaries",
-        if cfg!(target_os = "macos") {
-            "Dock alert when a chat finishes or needs you"
-        } else {
-            "Taskbar alert when a chat finishes or needs you"
-        },
+        "Chat",
+        "Thumbnails",
+        "Agent list",
+        "Save tool output",
         #[cfg(any(windows, target_os = "macos"))]
-        "Keep the computer awake while agents work",
+        "Stay awake while agents work",
+        "Notifications",
+        if cfg!(target_os = "macos") {
+            "Bounce Dock icon"
+        } else {
+            "Flash taskbar button"
+        },
+        "Appearance",
+        "Reduce motion",
     ] {
         out = click(&mut app, &ctx, size, label_pos(&out, name));
     }
@@ -452,7 +471,7 @@ fn action_buttons_follow_the_current_scheme() -> Result<()> {
 }
 
 #[test]
-fn appearance_rows_align_and_the_footer_stays_visible() -> Result<()> {
+fn appearance_rows_align_and_fit_most_windows() -> Result<()> {
     for scheme in [Scheme::Light, Scheme::Dark] {
         let (_dir, mut app, ctx) = app()?;
         app.dialog = Dialog::Appearance;
@@ -471,20 +490,15 @@ fn appearance_rows_align_and_the_footer_stays_visible() -> Result<()> {
                 let t = texts(&out).find(|t| t.galley.text() == text);
                 t.unwrap().pos.x
             };
-            let restore = label_pos(&out, "Restore defaults");
-            assert!(restore.y < size[1] as f32 - 24.);
+            for name in ["Mode", "Frame glow", "Reduce motion", "Interface scale"] {
+                assert!((left(name) - left("Mode")).abs() < 1., "{name}");
+            }
             if size[1] >= 713 {
-                for name in [
-                    "Frame glow",
-                    "Chat text",
-                    "Code and editor",
-                    "Chat width",
-                    "Scroll speed",
-                ] {
-                    assert!((left(name) - left("Interface scale")).abs() < 1., "{name}");
+                for name in ["Chat text", "Code", "Chat width", "Scroll speed"] {
+                    assert!((left(name) - left("Mode")).abs() < 1., "{name}");
                 }
-                let last = label_pos(&out, "Save tool output and reasoning summaries");
-                assert!(restore.y - last.y >= 30.);
+                let restore = label_pos(&out, "Restore defaults");
+                assert!(restore.y < size[1] as f32 - 24.);
             }
         }
     }
@@ -498,6 +512,8 @@ fn settings_frame_clears_the_tab_strip_and_uses_one_heading_column() -> Result<(
         app.desk.appearance.scale = scale;
         for (page, name) in [
             (Dialog::Appearance, "Appearance"),
+            (Dialog::Chat, "Chat"),
+            (Dialog::Notifications, "Notifications"),
             (Dialog::Setup, "Providers"),
             (Dialog::Learning, "Learning"),
             (Dialog::About, "About"),
@@ -516,8 +532,12 @@ fn settings_frame_clears_the_tab_strip_and_uses_one_heading_column() -> Result<(
                 bounds.bottom() <= ctx.content_rect().bottom() - 10.,
                 "{bounds:?}"
             );
-            let title = label_pos(&out, name);
-            assert!((title.y - label_pos(&out, "Settings").y).abs() < 1.);
+            let line = label_pos(&out, "Settings").y;
+            let heading = texts(&out).any(|t| {
+                let y = t.pos.y + t.galley.size().y / 2.;
+                t.galley.text() == name && (y - line).abs() < 1.
+            });
+            assert!(heading, "{name}");
         }
     }
     Ok(())
@@ -589,6 +609,40 @@ fn neutral_controls_and_focus_stay_achromatic_in_both_schemes() -> Result<()> {
         let pair = theme::theme_at(0, &[]);
         neutral(theme::rgb(pair.light));
         neutral(theme::rgb(pair.dark));
+    }
+    Ok(())
+}
+
+/// Every page of the settings, with what opens over some of them.
+pub(super) fn pictures(
+    ctx: &Context,
+    mut draw: impl FnMut(&mut App, &str, [u32; 2]) -> Result<()>,
+) -> Result<()> {
+    let (size, small) = ([1100, 720], [790, 570]);
+    for (scheme, end) in [(Scheme::Dark, ""), (Scheme::Light, "-light")] {
+        let (_dir, mut app, _) = app()?;
+        app.desk.appearance.scheme = scheme;
+        app.changed(ctx);
+        let mut shot = |app: &mut App, name: &str| {
+            draw(app, &format!("settings-{name}{end}"), size)?;
+            draw(app, &format!("settings-{name}{end}-small"), small)
+        };
+        for (name, page) in [
+            ("appearance", Dialog::Appearance),
+            ("chat", Dialog::Chat),
+            ("notifications", Dialog::Notifications),
+        ] {
+            app.dialog = page;
+            #[cfg(any(windows, target_os = "macos"))]
+            notifications::attach(&mut app, false);
+            shot(&mut app, name)?;
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            app.dialog = Dialog::Notifications;
+            notifications::attach(&mut app, true);
+            shot(&mut app, "notifications-blocked")?;
+        }
     }
     Ok(())
 }
