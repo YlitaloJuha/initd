@@ -101,7 +101,23 @@ pub(crate) struct Plan {
     root: PathBuf,
     way: Way,
 }
+/// The commit of a branch at one place. A page about it counts for no other.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Spot {
+    root: PathBuf,
+    way: Way,
+    name: String,
+    head: String,
+}
 impl Plan {
+    pub fn spot(&self) -> Spot {
+        Spot {
+            root: self.root.clone(),
+            way: self.way.clone(),
+            name: self.name.clone(),
+            head: self.head.clone(),
+        }
+    }
     /// Whether everything that the person agreed to is the same.
     fn same(&self, other: &Self) -> bool {
         let place = |p: &Self| {

@@ -556,6 +556,8 @@ pub(crate) enum Ready {
 /// What is known about pull requests for a branch that is on its server.
 #[derive(Clone, Debug)]
 pub(crate) struct Page {
+    /// What it is about.
+    spot: push::Spot,
     /// The name of the host. Empty for a server that is a folder.
     pub host: String,
     /// None when the person has to say it.
@@ -596,6 +598,7 @@ pub(crate) fn look(look: &Look, stop: &AtomicBool) -> Result<Page> {
     ensure!(offered(), "This build has no pull requests yet.");
     let plan = &look.plan;
     let mut page = Page {
+        spot: plan.spot(),
         host: String::new(),
         kind: None,
         guess: false,
@@ -922,6 +925,7 @@ fn form_with(order: &Order, check: Option<Check>) -> Result<Done> {
         order.page.start.is_none(),
         "Say first where the pages of this host are."
     );
+    ensure!(order.page.spot == order.plan.spot(), ELSEWHERE);
     // An address stays in the history of the browser, so its text is checked too.
     if kind.takes_text()
         && let Some(found) = held(order, check)
@@ -935,6 +939,8 @@ fn form_with(order: &Order, check: Option<Check>) -> Result<Done> {
     );
     Ok(Done::Form(address, cut))
 }
+
+const ELSEWHERE: &str = "The remote or branch has changed. Look again first.";
 
 /// Browsers and servers cut a longer one.
 const LONGEST: usize = 6000;
@@ -1010,6 +1016,7 @@ fn create_with(order: &Order, check: Option<Check>, stop: &AtomicBool) -> Result
         .as_ref()
         .context("The tool of this host is not ready.")?;
     let noun = api.kind.noun();
+    ensure!(page.spot == plan.spot(), ELSEWHERE);
     ensure!(!order.title.trim().is_empty(), "Write a title first.");
     ensure!(
         !order.base.trim().is_empty(),

@@ -668,6 +668,24 @@ mod with_tools {
             )]
         );
 
+        // The page is about one repository, and the branch goes to another one now.
+        shop.git(&[
+            "remote",
+            "set-url",
+            "origin",
+            "git@github.com:acme/other.git",
+        ])?;
+        let moved = Order {
+            plan: shop.plan()?,
+            ..order.clone()
+        };
+        for error in [create(&moved, &NO), form(&moved)] {
+            let error = error.unwrap_err().to_string();
+            assert!(error.contains("has changed"), "{error}");
+        }
+        let old = "git@github.com:mira/shop-fork.git";
+        shop.git(&["remote", "set-url", "origin", old])?;
+
         // Nothing is sent for what the person did not see.
         shop.commit("One more")?;
         let error = create(&order, &NO).unwrap_err().to_string();

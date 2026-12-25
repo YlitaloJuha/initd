@@ -3,7 +3,7 @@
 use super::*;
 use crate::workspace::{
     host::{self, Done, Found, KINDS, Kind, Look, Order, Page, Ready, State},
-    push::{self, Plan},
+    push::{self, Plan, Spot},
 };
 use std::sync::{
     Arc,
@@ -59,7 +59,7 @@ pub(super) struct Section {
     page: Option<Reply<Page>>,
     asking: Option<(Task<Page>, Arc<AtomicBool>)>,
     /// The branch and commit that the page is about.
-    about: (String, String),
+    about: Option<Spot>,
     form: Form,
     /// The start of the pages, as the person types it.
     start: String,
@@ -69,7 +69,7 @@ pub(super) struct Section {
     /// What went wrong, and why.
     said: Option<(String, String)>,
     /// The branch and commit that `said` and `held` are about.
-    told: (String, String),
+    told: Option<Spot>,
 }
 
 impl Section {
@@ -77,7 +77,7 @@ impl Section {
         if let Some((_, stop)) = self.asking.take() {
             stop.store(true, Ordering::Release);
             // Nobody saw an answer, so ask again next time.
-            self.about = Default::default();
+            self.about = None;
         }
     }
     /// The next look asks the host again. What went wrong stays, because the person may not have
@@ -85,7 +85,7 @@ impl Section {
     pub fn again(&mut self) {
         if !self.making {
             self.leave();
-            self.about = Default::default();
+            self.about = None;
         }
     }
     /// Whether the host is told to create one now.
@@ -99,7 +99,7 @@ impl Section {
     }
     pub fn ask(&mut self, ctx: &Context, look: Look) {
         self.leave();
-        self.about = (look.plan.name.clone(), look.plan.head.clone());
+        self.about = Some(look.plan.spot());
         if self.told != self.about {
             self.held = None;
             self.said = None;
@@ -120,7 +120,7 @@ impl Section {
             }
             self.page = Some(page);
         }
-        if self.about != (plan.name.clone(), plan.head.clone()) {
+        if self.about != Some(plan.spot()) {
             self.page = None;
             return Some(Ask::Look);
         }
@@ -509,12 +509,9 @@ impl App {
     pub(in crate::ui) fn requested(&mut self, root: PathBuf, order: &Order, result: Reply<Done>) {
         let shown = self.dialog == Dialog::Push && self.pushing.as_ref() == Some(&root);
         let push = self.pushes.entry(root.clone()).or_default();
-        let about = (order.plan.name.clone(), order.plan.head.clone());
+        let about = Some(order.plan.spot());
         // Open, but it may be about to find another branch there.
-        let shown = shown
-            && push
-                .plan()
-                .is_some_and(|plan| (&plan.name, &plan.head) == (&about.0, &about.1));
+        let shown = shown && push.plan().map(Plan::spot) == about;
         let section = &mut push.request;
         section.making = false;
         let kind = order.page.kind.unwrap_or(Kind::Other);

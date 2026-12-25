@@ -193,6 +193,22 @@ fn an_answer_is_told_after_the_view_is_closed_and_the_window_waits_for_it() -> R
 }
 
 #[test]
+fn another_remote_with_the_same_commit_gets_its_own_look() -> Result<()> {
+    let (dir, shop, mut app, ctx) = pushed(GITHUB)?;
+    gh(&mut app, dir.path(), vec![(THERE, 0, json!([]))])?;
+    app.open_push(&ctx, shop.clone());
+    wait_for(&mut app, &ctx, "Create pull request");
+    let other = "git@github.com:acme/other.git";
+    fixture_git(&shop, &["remote", "set-url", "origin", other])?;
+    // As after a push: only the server is asked again.
+    app.pushes.get_mut(&shop).unwrap().look_again(&ctx, &shop);
+    let out = wait_for(&mut app, &ctx, "Open on GitHub");
+    label_pos(&out, "github.com:acme/other");
+    assert!(!shows(&out, "Create pull request") && !mentions(&out, "acme/shop"));
+    Ok(())
+}
+
+#[test]
 fn a_lost_answer_is_looked_up_before_the_next_try() -> Result<()> {
     let (dir, shop, mut app, ctx) = pushed(GITHUB)?;
     let answers = vec![
