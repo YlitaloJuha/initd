@@ -9,6 +9,9 @@ impl App {
         if dialog != Dialog::Palette {
             self.palette.stop();
         }
+        if dialog != Dialog::Plugins {
+            self.plugins.close();
+        }
         let name = match &dialog {
             Dialog::Worktrees => self.trees.heading().0,
             Dialog::None => return,
@@ -20,7 +23,11 @@ impl App {
             Dialog::Palette => self.palette.window().0,
             Dialog::Code => "Code index",
             Dialog::Macro(_, _) => "Model macro",
-            Dialog::Setup | Dialog::Appearance | Dialog::Learning | Dialog::About => "Settings",
+            Dialog::Setup
+            | Dialog::Plugins
+            | Dialog::Appearance
+            | Dialog::Learning
+            | Dialog::About => "Settings",
             Dialog::Connect(Provider::Claude) => "Set up Claude Code",
             Dialog::Connect(Provider::Codex) => "Set up Codex",
             Dialog::Stats => "Usage",
@@ -50,7 +57,7 @@ impl App {
         }
         let settings = matches!(
             dialog,
-            Dialog::Appearance | Dialog::Setup | Dialog::Learning | Dialog::About
+            Dialog::Appearance | Dialog::Setup | Dialog::Plugins | Dialog::Learning | Dialog::About
         );
         // The native macOS window controls sit over the tab strip and don't
         // scale with the app. Keep the whole settings frame below them.
@@ -263,6 +270,7 @@ impl App {
         let items = [
             (Dialog::Appearance, Icon::Paintbrush, "Appearance"),
             (Dialog::Setup, Icon::Package, "Providers"),
+            (Dialog::Plugins, Icon::Plug, "Plugins"),
             (Dialog::Learning, Icon::Sparkle, "Learning"),
             (Dialog::About, Icon::Info, "About"),
         ];
@@ -332,6 +340,11 @@ impl App {
         let mut body = ui.new_child(UiBuilder::new().max_rect(main));
         body.set_clip_rect(main.intersect(ui.clip_rect()));
         let page = self.dialog.clone();
+        if page == Dialog::Plugins {
+            let area = main.shrink2(vec2(inset, 12.));
+            self.plugins_body(&mut body, ctx, area);
+            return close;
+        }
         ScrollArea::vertical()
             .id_salt(("settings body", std::mem::discriminant(&page)))
             .auto_shrink([false, false])
@@ -386,6 +399,7 @@ impl App {
             Dialog::Code => self.code_panel(ui, ctx),
             Dialog::Macro(p, id) => self.model_macro(ui, ctx, *p, id),
             Dialog::Setup => self.providers(ui, ctx),
+            Dialog::Plugins => unreachable!(),
             Dialog::Connect(p) => self.connect_dialog(ui, ctx, *p),
             Dialog::Learning => self.learning_settings(ui, ctx),
             Dialog::Appearance => self.appearance(ui, ctx),
@@ -458,7 +472,7 @@ impl App {
                                 "Tools and settings",
                                 &[
                                     ("/skills", "Browse skills for the selected provider"),
-                                    ("/plugins", "Show the provider’s terminal instructions"),
+                                    ("/plugins", "Manage Claude and Codex plugins"),
                                     ("/settings", "Open settings"),
                                     ("/usage", "Show token and cost statistics"),
                                     ("/usage-limits", "Show subscription limits"),
@@ -501,18 +515,11 @@ impl App {
                         icon.draw(ui.painter(), rect.center(), 18., ink);
                         ui.label(title(p.name()));
                     });
-                    if matches!(command.as_str(), "/plugin" | "/plugins") {
-                        let slash = if p == Provider::Claude {
-                            "/plugin"
-                        } else {
-                            "/plugins"
-                        };
-                        ui.label(format!("Run {} in your terminal and type {slash} to use the menu where supported.",p.cli()));
-                        copy(ui, ctx, &format!("{} plugin list", p.cli()));
-                    } else {
-                        ui.label(format!("Run {} in a terminal and use {command} there if your version supports it.",p.cli()));
-                        copy(ui, ctx, p.cli());
-                    }
+                    ui.label(format!(
+                        "Run {} in a terminal and use {command} there if your version supports it.",
+                        p.cli()
+                    ));
+                    copy(ui, ctx, p.cli());
                 }
             }
             Dialog::Unsafe(p, mode) => {

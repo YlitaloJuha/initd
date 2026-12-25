@@ -17,6 +17,7 @@ const COMMON: &[(&str, &str)] = &[
     ("/resume", "Sessions"),
     ("/config", "Providers"),
     ("/login", "Providers"),
+    ("/plugins", "Manage plugins"),
     ("/stats", "View usage"),
     ("/quit", "Close tab"),
     ("/model", "Choose a model"),
@@ -272,7 +273,7 @@ impl Suggestions {
                 if t.route == Route::Single(Provider::Codex) {
                     add("/mention", "Reference a file");
                 }
-                for name in ["/mcp", "/plugins", "/status", "/plan", "/logout", "/theme"] {
+                for name in ["/mcp", "/status", "/plan", "/logout", "/theme"] {
                     add(name, "Terminal")
                 }
             }

@@ -640,6 +640,7 @@ impl App {
                                         self.dialog,
                                         Dialog::Appearance
                                             | Dialog::Setup
+                                            | Dialog::Plugins
                                             | Dialog::Learning
                                             | Dialog::About
                                     ),

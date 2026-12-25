@@ -130,7 +130,7 @@ fn settings_navigation_stays_put_and_providers_includes_updates() -> Result<()> 
     }
     let origin = label_pos(&out, "Settings");
     assert!(close.x - origin.x > 1100.);
-    for name in ["Providers", "Learning", "About", "Appearance"] {
+    for name in ["Providers", "Plugins", "Learning", "About", "Appearance"] {
         out = click(&mut app, &ctx, size, label_pos(&out, name));
         assert_eq!(settings_close_pos(&out), close);
         assert_eq!(label_pos(&out, "Settings"), origin);

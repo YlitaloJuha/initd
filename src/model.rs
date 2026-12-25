@@ -1120,6 +1120,7 @@ pub enum Command {
     Same,
     Settings,
     Providers,
+    Plugins,
     Stats,
     Limits,
     Sessions,
@@ -1146,6 +1147,7 @@ pub fn command(text: &str, route: Route) -> Command {
         "/sessions" | "/resume" => Command::Sessions,
         "/settings" => Command::Settings,
         "/config" | "/login" => Command::Providers,
+        "/plugin" | "/plugins" => Command::Plugins,
         "/help" | "/" => Command::Help,
         "/usage" | "/stats" => Command::Stats,
         "/usage-limits" => Command::Limits,
@@ -1155,11 +1157,9 @@ pub fn command(text: &str, route: Route) -> Command {
         "/effort" => set(Setting::Effort),
         "/fast" => set(Setting::Fast),
         // Only the provider's own terminal interface can show these.
-        "/plugin" | "/plugins" | "/skills" | "/mcp" | "/theme" | "/keys" | "/statusline"
-        | "/permissions" | "/persistent" | "/agents" | "/status" | "/plan" | "/compact"
-        | "/hooks" | "/logout" | "/doctor" | "/ide" | "/vim" | "/terminal-setup" | "/rewind" => {
-            Command::Terminal(first)
-        }
+        "/skills" | "/mcp" | "/theme" | "/keys" | "/statusline" | "/permissions"
+        | "/persistent" | "/agents" | "/status" | "/plan" | "/compact" | "/hooks" | "/logout"
+        | "/doctor" | "/ide" | "/vim" | "/terminal-setup" | "/rewind" => Command::Terminal(first),
         _ if route == Route::Single(Provider::Claude) => Command::Prompt,
         _ => Command::Unsupported,
     }
@@ -1760,8 +1760,11 @@ mod tests {
             Route::Single(Provider::Codex),
             Route::Single(Provider::Claude),
         ] {
-            for cmd in ["/plugin", "/plugins", " /PLUGINS list", "/persistent"] {
+            for cmd in ["/mcp", " /MCP list", "/persistent"] {
                 assert!(matches!(command(cmd, route), Command::Terminal(_)))
+            }
+            for cmd in ["/plugin", "/plugins", " /PLUGINS list"] {
+                assert_eq!(command(cmd, route), Command::Plugins);
             }
             assert_eq!(command("explain /plugins", route), Command::Prompt);
             assert_eq!(command("/home/me/a.rs", route), Command::Prompt);

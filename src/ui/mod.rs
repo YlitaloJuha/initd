@@ -23,6 +23,7 @@ mod onboarding;
 use hints::KeyHint;
 mod paint;
 mod panels;
+mod plugins;
 mod preferences;
 mod prompt_preview;
 mod provider_status;
@@ -94,6 +95,7 @@ enum Message {
     Texture(PathBuf, bool, Reply<image::RgbaImage>),
     Committed(workspace::commit::Order, Reply<Option<String>>),
     Restored(String, bool, Reply<workspace::turns::Outcome>),
+    Plugins(Provider, plugins::Event),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -121,6 +123,7 @@ enum Dialog {
     PromptPreview,
     Appearance,
     Learning,
+    Plugins,
     About,
     Stack,
     Setup,
@@ -310,6 +313,7 @@ pub struct App {
     schedule: ScheduleForm,
     macro_form: MacroForm,
     learning: skillopt::Learning,
+    plugins: plugins::View,
     session_editor: session_labels::Editor,
     dialog: Dialog,
     documents: documents::Documents,
@@ -395,6 +399,7 @@ impl App {
             },
             macro_form: Default::default(),
             learning: Default::default(),
+            plugins: Default::default(),
             schedule: ScheduleForm::default(),
             session_editor: Default::default(),
             dialog: Dialog::None,
@@ -707,6 +712,7 @@ impl App {
         while let Ok(m) = self.rx.try_recv() {
             match m {
                 Message::Trees(result) => self.tree_result(ctx, result),
+                Message::Plugins(p, event) => self.plugin_event(ctx, p, event),
                 Message::Committed(order, result) => self.committed(ctx, order, result),
                 Message::Restored(id, redo, result) => self.restored(ctx, &id, redo, result),
                 Message::Imported(p, result) => self.stats.finish_import(p, result),
@@ -1163,6 +1169,7 @@ impl App {
                 match action {
                     Command::Settings => self.dialog = Dialog::Appearance,
                     Command::Providers => self.dialog = Dialog::Setup,
+                    Command::Plugins => self.dialog = Dialog::Plugins,
                     Command::Stats | Command::Limits => {
                         self.stats.section = if action == Command::Limits {
                             stats::Section::Limits
@@ -1796,6 +1803,7 @@ impl App {
             && self.explorer.values().all(|ex| ex.saving.is_empty())
             && !self.paint.busy()
             && !self.setup.updating.contains(&true)
+            && !self.plugins.changing()
             && !self
                 .setup
                 .connections
