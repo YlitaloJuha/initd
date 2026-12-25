@@ -816,7 +816,9 @@ impl App {
                 Message::Landed(root, plan, landed, last) => {
                     self.landed(ctx, root, plan, landed, last)
                 }
-                Message::Requested(root, order, result) => self.requested(root, &order, result),
+                Message::Requested(root, order, result) => {
+                    self.requested(ctx, root, &order, result)
+                }
                 Message::Restored(id, redo, result) => self.restored(ctx, &id, redo, result),
                 Message::Imported(p, result) => self.stats.finish_import(p, result),
                 Message::Quota(result) => self.stats.finish_quota(result),

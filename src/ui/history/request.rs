@@ -92,7 +92,7 @@ impl Section {
             self.about = None;
         }
     }
-    /// Whether the host is told to create one now.
+    /// Whether the host is told to create one now, or the text for its form is checked.
     pub fn making(&self) -> bool {
         self.making
     }
@@ -388,7 +388,11 @@ impl Section {
         ui.horizontal(|ui| {
             ui.with_layout(side, |ui| {
                 let missing = if self.making {
-                    Some("The host is asked now.")
+                    Some(if tool {
+                        "The host is asked now."
+                    } else {
+                        "The text is checked now."
+                    })
                 } else if form.base.trim().is_empty() {
                     Some("Say first into which branch it goes.")
                 } else if tool && form.title.trim().is_empty() {
@@ -422,7 +426,11 @@ impl Section {
                 }
                 let text = if self.making {
                     Flick::busy(ui);
-                    "Asking the host…"
+                    if tool {
+                        "Asking the host…"
+                    } else {
+                        "Checking for keys…"
+                    }
                 } else {
                     ""
                 };
@@ -490,35 +498,41 @@ impl App {
             }
             Ask::Browse(address) => ctx.open_url(egui::OpenUrl::new_tab(address)),
             Ask::Fine(id) => self.not_secret(id),
-            Ask::Form(mut order) => {
-                order.fine = Fine::load(&self.store.dir);
-                let section = &mut push.request;
-                match host::form(&order) {
-                    Ok(Done::Form(address, cut)) => {
-                        let long = "Too long for the address. Copy the description.";
-                        section.said = cut.then(|| (long.into(), String::new()));
-                        ctx.open_url(egui::OpenUrl::new_tab(address));
-                    }
-                    Ok(Done::Held(found)) => section.held = Some(found),
-                    Ok(_) => {}
-                    Err(e) => section.said = Some((format!("{e:#}"), String::new())),
-                }
-            }
-            Ask::Create(mut order) => {
-                order.fine = Fine::load(&self.store.dir);
-                push.request.making = true;
+            Ask::Form(order) => self.make(ctx, root, order, host::form),
+            Ask::Create(order) => {
                 push.request.held = None;
-                push.request.said = None;
-                self.background(ctx, move || {
-                    let never = AtomicBool::new(false);
-                    let result = host::create(&order, &never).map_err(|e| format!("{e:#}"));
-                    Message::Requested(root, order, result)
+                self.make(ctx, root, order, |order| {
+                    host::create(order, &AtomicBool::new(false))
                 });
             }
         }
     }
 
-    pub(in crate::ui) fn requested(&mut self, root: PathBuf, order: &Order, result: Reply<Done>) {
+    /// The check of a long text takes a while, also before it goes to the browser.
+    fn make(
+        &mut self,
+        ctx: &Context,
+        root: PathBuf,
+        mut order: Box<Order>,
+        make: fn(&Order) -> anyhow::Result<Done>,
+    ) {
+        order.fine = Fine::load(&self.store.dir);
+        let section = &mut self.pushes.entry(root.clone()).or_default().request;
+        section.making = true;
+        section.said = None;
+        self.background(ctx, move || {
+            let result = make(&order).map_err(|e| format!("{e:#}"));
+            Message::Requested(root, order, result)
+        });
+    }
+
+    pub(in crate::ui) fn requested(
+        &mut self,
+        ctx: &Context,
+        root: PathBuf,
+        order: &Order,
+        result: Reply<Done>,
+    ) {
         let shown = self.dialog == Dialog::Push && self.pushing.as_ref() == Some(&root);
         let push = self.pushes.entry(root.clone()).or_default();
         let about = Some(order.plan.spot());
@@ -526,6 +540,16 @@ impl App {
         let shown = shown && push.plan().map(Plan::spot) == about;
         let section = &mut push.request;
         section.making = false;
+        // Another branch can be shown there by now.
+        let ours = section.about == about;
+        if let Ok(Done::Form(address, cut)) = result {
+            if cut && ours {
+                let long = "Too long for the address. Copy the description.";
+                section.said = Some((long.into(), String::new()));
+            }
+            ctx.open_url(egui::OpenUrl::new_tab(address));
+            return;
+        }
         let kind = order.page.kind.unwrap_or(Kind::Other);
         let noun = kind.noun();
         let (title, why) = match &result {
@@ -549,8 +573,6 @@ impl App {
             Ok(Done::Form(..)) => return,
             Err(why) => (format!("No {noun} was created."), why.clone()),
         };
-        // Another branch can be shown there by now.
-        let ours = section.about == about;
         if !shown || !ours {
             let why = why.lines().next().unwrap_or_default();
             self.notice = format!("{} of {}: {title} {why}", order.plan.name, file_name(&root));

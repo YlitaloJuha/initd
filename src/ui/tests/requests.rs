@@ -70,9 +70,16 @@ fn opens(app: &mut App, ctx: &Context, name: &str) -> Option<String> {
     let t = ctx.input(|i| i.time);
     let press = frame(app, ctx, SIZE, t + 0.1, vec![primary(at, true)]);
     let up = frame(app, ctx, SIZE, t + 0.2, vec![primary(at, false)]);
-    let all = [press, up]
-        .into_iter()
-        .flat_map(|out| out.platform_output.commands);
+    let mut all = vec![press, up];
+    // The text is checked first.
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while !app.ready_to_exit() {
+        assert!(Instant::now() < deadline, "Timed out");
+        thread::sleep(Duration::from_millis(5));
+        let t = ctx.input(|i| i.time);
+        all.push(render(app, ctx, SIZE, t + 0.04));
+    }
+    let all = all.into_iter().flat_map(|out| out.platform_output.commands);
     let mut links = all.filter_map(|command| match command {
         egui::OutputCommand::OpenUrl(open) => Some(open.url),
         _ => None,
@@ -445,7 +452,7 @@ fn no_key_gets_into_an_address_for_the_browser_unasked() -> Result<()> {
             assert!(!all.any(|c| matches!(c, egui::OutputCommand::OpenUrl(_))));
         }
     }
-    label_pos(&now(&mut app, &ctx, SIZE), "title   GitHub token");
+    wait_for(&mut app, &ctx, "title   GitHub token");
     ctx.input_mut(|i| i.time += 1.);
     let link = opens(&mut app, &ctx, "Open anyway").unwrap();
     assert!(link.contains(&key), "{link}");
@@ -453,6 +460,27 @@ fn no_key_gets_into_an_address_for_the_browser_unasked() -> Result<()> {
     press(&mut app, &ctx, SIZE, "Not a secret");
     let link = opens(&mut app, &ctx, "Open on GitHub").unwrap();
     assert!(link.contains(&key), "{link}");
+    Ok(())
+}
+
+#[test]
+fn a_text_for_the_browser_is_checked_without_holding_up_the_window() -> Result<()> {
+    let (_dir, shop, mut app, ctx) = pushed(GITHUB)?;
+    app.tools = Some(Tools::default());
+    app.open_push(&ctx, shop);
+    wait_for(&mut app, &ctx, "Open on GitHub");
+    fill(&mut app, &ctx, "Description", &" word".repeat(2000));
+    let at = place(&mut app, &ctx, SIZE, "Open on GitHub");
+    let t = ctx.input(|i| i.time);
+    frame(&mut app, &ctx, SIZE, t + 0.1, vec![primary(at, true)]);
+    let out = frame(&mut app, &ctx, SIZE, t + 0.2, vec![primary(at, false)]);
+    // The click only starts it.
+    assert!(!app.ready_to_exit());
+    assert!(out.platform_output.commands.is_empty());
+    let long = "Too long for the address. Copy the description.";
+    wait_for(&mut app, &ctx, long);
+    let link = opens(&mut app, &ctx, "Open on GitHub").unwrap();
+    assert!(!link.contains("word"), "{link}");
     Ok(())
 }
 
@@ -497,6 +525,7 @@ pub(super) fn shots(draw: provider_messages::Draw) -> Result<()> {
             fill(&mut app, &ctx, "Title", &format!(" {key}"));
             fill(&mut app, &ctx, "Description", &format!("\n{key}"));
             press(&mut app, &ctx, SIZE, "Open on GitHub");
+            wait_for(&mut app, &ctx, "title   GitHub token");
             draw(&mut app, "held-")?;
 
             let long = "feature/checkout-shows-every-price-in-the-currency-of-the-customer-and-rounds-it-once";
