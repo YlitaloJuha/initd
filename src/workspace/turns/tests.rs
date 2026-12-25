@@ -1,7 +1,7 @@
 //! Undoing in real repositories in which something is unusual, or happens at a bad moment.
 use super::*;
 use crate::{model::normalise, workspace::fixture_git};
-use std::sync::atomic::Ordering;
+use std::{os::unix::fs::MetadataExt, sync::atomic::Ordering};
 
 struct Project {
     _dir: tempfile::TempDir,
@@ -140,10 +140,15 @@ fn a_moved_file_stays_while_its_old_place_is_taken() -> Result<()> {
     let plan = restore(&p.store, &id, false, &[], None)?.done;
     assert_eq!(plan.len(), 2);
     p.sh("chmod 555 locked")?;
+    let file = p.root.join("list.md").metadata()?.ino();
     let outcome = restore(&p.store, &id, false, &[], Some(&plan.into_iter().collect()))?;
     p.sh("chmod 755 locked")?;
     assert_eq!((outcome.done.len(), outcome.left.len()), (0, 2));
-    assert_eq!(p.files()["list.md"], "Mine too\n");
+    assert_eq!(
+        p.root.join("list.md").metadata()?.ino(),
+        file,
+        "it was not touched"
+    );
     // Nothing of it was undone, so it can be tried again.
     assert!(p.undo(&id, false)?.is_empty());
     assert_eq!(p.files()["locked/list.md"], "Mine too\n");
@@ -201,7 +206,7 @@ fn an_undo_that_is_cut_short_can_be_taken_back_and_repeated() -> Result<()> {
     }
     let p = Project::new("for n in $(seq 60); do echo Base > $n; done; mkdir 0; echo 1 > 0/one")?;
     let before = p.files();
-    let id = p.reply("for n in $(seq 60); do echo Agent > $n; done; rm -r 0; echo 2 > 0")?;
+    let id = p.reply("for n in $(seq 60); do echo Agent > $n; done; rm -r 0")?;
     let after = p.files();
     let mut again = Command::new(std::env::current_exe()?);
     again.args([thread::current().name().unwrap(), "--exact"]);
@@ -220,6 +225,7 @@ fn an_undo_that_is_cut_short_can_be_taken_back_and_repeated() -> Result<()> {
     for (redo, wanted) in [(true, after), (false, before)] {
         assert!(p.undo(&id, redo)?.is_empty());
         assert_eq!(p.files(), wanted);
+        assert!(p.root.join("0").exists() != redo);
         assert!(!busy(&open(&p.store, &id)?));
     }
     Ok(())

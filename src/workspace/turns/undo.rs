@@ -75,15 +75,32 @@ pub(crate) fn restore(
         let count = repo.files.len();
         let files = (first..).zip(&mut repo.files);
         let mut files: Vec<_> = files.filter(|(n, _)| picked.contains(n)).collect();
-        // Removing files first makes room where a file was a folder or had another case.
-        files.sort_by_key(|(_, file)| file.sides(redo).1.is_some());
+        // A file that the reply moved goes back before it leaves its new place, unless that is in
+        // the way. It can be where a folder was, or have the same name in another case.
+        let blocked = |file: &File| {
+            let at = |name: &Path| place.root.join(name).symlink_metadata();
+            let name = Path::new(&file.path);
+            at(name).is_ok() || above(name).any(|f| at(f).is_ok_and(|m| !m.is_dir()))
+        };
+        files.sort_by_cached_key(|(_, file)| match file.sides(redo) {
+            (_, None) => 1,
+            (None, _) if blocked(file) => 2,
+            _ => 0,
+        });
         let (mut removed, mut stuck) = (vec![], HashMap::new());
         for (n, file) in files {
-            let result = place.put(file, redo);
-            match (result, file.sides(redo)) {
-                (Ok(()), (_, Some(_))) => outcome.done.push(n),
-                (Ok(()), (_, None)) => removed.push((n, file)),
-                (Err(e), (_, to)) => {
+            let (from, to) = file.sides(redo);
+            let moved = from
+                .as_ref()
+                .is_some_and(|from| stuck.contains_key(&from.oid));
+            if to.is_none() && moved {
+                removed.push((n, file));
+                continue;
+            }
+            match place.put(file, redo) {
+                Ok(()) if to.is_none() => removed.push((n, file)),
+                Ok(()) => outcome.done.push(n),
+                Err(e) => {
                     if let Some(to) = to {
                         stuck.insert(to.oid.clone(), file.path.clone());
                     }
@@ -92,7 +109,7 @@ pub(crate) fn restore(
                 }
             }
         }
-        // A reply can also move a file. That stays while its old place cannot be filled.
+        // It stays, or comes back, when its old place cannot be filled.
         for (n, file) in removed {
             let from = file.sides(redo).0.as_ref();
             let old = from.and_then(|from| stuck.get(&from.oid));
