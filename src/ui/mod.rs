@@ -379,6 +379,9 @@ pub struct App {
     closed: Vec<(usize, Option<PathBuf>)>,
     /// A press of the mouse button for back, or else forward, and its place.
     side_button: Option<(bool, egui::Pos2)>,
+    /// The pointer is on a tab, where a drag must not move the window.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    on_tab: bool,
     suggestions: suggest::Suggestions,
     hide_editor: bool,
     hide_chat: bool,
@@ -473,6 +476,7 @@ impl App {
             dialog_return_focus: None,
             closed: vec![],
             side_button: None,
+            on_tab: false,
             suggestions: Default::default(),
             hide_editor: false,
             hide_chat: false,
@@ -1932,7 +1936,8 @@ pub(super) fn scroll_speed(input: &mut egui::RawInput, percent: u16) {
 }
 
 impl eframe::App for App {
-    fn raw_input_hook(&mut self, _ctx: &Context, raw_input: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &Context, raw_input: &mut egui::RawInput) {
+        motion::reorder::escape(ctx, raw_input);
         scroll_speed(raw_input, self.desk.appearance.scroll);
         // Taken out here, or a press would move the caret of the text below it.
         use egui::PointerButton::{Extra1, Extra2};
@@ -1967,6 +1972,8 @@ impl eframe::App for App {
             }
         }
         self.render(ctx);
+        #[cfg(target_os = "macos")]
+        webview::window_moves(self.dock.native_parent, !self.on_tab);
         let awake = self.stay_awake();
         self.awake.set(awake);
     }

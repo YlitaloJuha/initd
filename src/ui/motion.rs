@@ -5,6 +5,7 @@
 
 #[cfg(test)]
 mod guard;
+pub(super) mod reorder;
 
 use super::*;
 use egui::Id;
