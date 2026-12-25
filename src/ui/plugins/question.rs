@@ -209,7 +209,7 @@ impl View {
             }
             let facts = ScrollArea::vertical()
                 .id_salt(("plugin question", command.is_some(), change as u8))
-                .max_height((room * 0.4).clamp(70., 260.))
+                .max_height((room * 0.4).clamp(70., 300.))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     if let Some((command, _)) = command {
@@ -222,6 +222,12 @@ impl View {
                             ui.add_space(4.);
                         }
                         self.item(ui, question, item, several);
+                    }
+                    if change == Change::Update {
+                        if several {
+                            ui.add_space(4.);
+                        }
+                        fact(ui, "Files", "Scripts and other files can still differ");
                     }
                 });
             // A long command must not hide its end below the edge.
@@ -278,8 +284,16 @@ impl View {
         if !matches!(change, Change::Install | Change::TurnOn | Change::Update) {
             return;
         }
-        if several {
-            ui.label(RichText::new(plugin.title()).font(egui::FontId::new(13., bold())));
+        // With more than one, the versions stand beside the name to keep the list short.
+        let head = |ui: &mut Ui, versions: &str| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().interact_size.y = 0.;
+                ui.label(RichText::new(plugin.title()).font(egui::FontId::new(13., bold())));
+                ui.label(RichText::new(versions).size(13.));
+            });
+        };
+        if several && change != Change::Update {
+            head(ui, "");
         }
         if change == Change::Update {
             let side = &self.sides[item.provider as usize];
@@ -287,28 +301,32 @@ impl View {
                 None | Some("") => "The installed one",
                 Some(from) => from,
             };
-            match side.offers.get(&plugin.id).and_then(|o| o.new.as_ref()) {
-                Some(New::Version(to)) => fact(ui, "Version", &format!("{from} → {to}")),
-                Some(New::Files) => {
-                    fact(ui, "Version", "Newer files, no version");
-                }
-                _ => {
+            let versions = match side.offers.get(&plugin.id).and_then(|o| o.new.as_ref()) {
+                Some(New::Version(to)) => format!("{from} → {to}"),
+                Some(New::Files) => "Newer files, no version".into(),
+                _ => String::new(),
+            };
+            if several {
+                head(ui, &versions);
+            }
+            match versions.as_str() {
+                "" => {
                     ui.colored_label(
                         warn,
                         "Not known if there is something new. Claude Code checks and installs it.",
                     );
                 }
+                versions if !several => fact(ui, "Version", versions),
+                _ => {}
             }
         }
         if change != Change::TurnOn {
-            let by = match plugin.publisher.as_str() {
-                "" => "Publisher not stated",
-                by => by,
-            };
-            let from = format!("{} · {by} · {}", plugin.id, plugin.source.describe());
+            let from = format!("{} · {}", plugin.id, plugin.source.describe());
             let both = question.items.iter().any(|i| i.provider != item.provider);
             let name = if both { item.provider.name() } else { "From" };
             fact(ui, name, &from);
+            // Anyone can write any name here, so it is not beside the source.
+            fact(ui, "By", page::by(plugin));
         }
         match &item.read.look {
             Look::Unread | Look::Loading => {

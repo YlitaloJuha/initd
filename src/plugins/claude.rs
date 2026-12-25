@@ -2,6 +2,7 @@
 use super::*;
 use crate::{process::Pipe, provider::claude::STREAM};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     sync::atomic::Ordering::Acquire,
     time::{Duration, Instant},
@@ -18,6 +19,16 @@ fn list(cli: &Cli, args: &[&str], seconds: u64, cancel: &AtomicBool) -> Result<V
     let bytes = process::read_output(cli.command().args(args), seconds, LIST, none, cancel)
         .context("Claude Code could not list its plugins. An older version may need an update")?;
     read(&bytes).context("Claude Code sent a list that initd cannot read")
+}
+
+/// A version in short. One that was cut still differs from another with the same start.
+fn version(text: &str) -> String {
+    let (short, whole) = (clean(text, 40), clean(text, usize::MAX));
+    if short == whole {
+        return short;
+    }
+    let hash = format!("{:x}", Sha256::digest(whole));
+    format!("{short} ({})", &hash[..8])
 }
 
 /// JSON from many authors. Half an emoji in one description must not cost the whole list.
@@ -47,17 +58,16 @@ fn rows(found: &[Value]) -> Vec<Plugin> {
             None
         };
         // The version of the folder counts where the plugin is read from there.
-        let version = text(row, "folderVersion");
-        let version = match version {
+        let own = match text(row, "folderVersion") {
             "" => text(row, "version"),
-            version => version,
+            own => own,
         };
         let plugin = Plugin {
             id: id.into(),
             title: clean(text(row, "displayName"), 80),
             about: clean(text(row, "summary"), 600),
             live: row["readFromFolder"].is_string(),
-            version: clean(if version == "unknown" { "" } else { version }, 40),
+            version: version(if own == "unknown" { "" } else { own }),
             state: Some(State {
                 enabled: row["enabled"].as_bool().unwrap_or_default(),
                 builtin: id.ends_with("@builtin"),
@@ -149,7 +159,7 @@ fn available(found: &Value, markets: &[Market]) -> Vec<Plugin> {
         plugins.push(Plugin {
             id: id.into(),
             about: clean(text(row, "description"), 600),
-            version: clean(text(row, "version"), 40),
+            version: version(text(row, "version")),
             source: source(&row["source"], folder(text(row, "marketplaceName"))),
             ..Default::default()
         });
@@ -174,7 +184,7 @@ fn available(found: &Value, markets: &[Market]) -> Vec<Plugin> {
             let plugin = &mut plugins[i];
             plugin.along = along(row, &market.name);
             if plugin.version.is_empty() {
-                plugin.version = clean(text(row, "version"), 40);
+                plugin.version = version(text(row, "version"));
             }
             plugin.title = clean(text(row, "displayName"), 80);
             plugin.website = page(text(row, "homepage")).unwrap_or_default();
@@ -269,6 +279,9 @@ fn source(value: &Value, market: Option<&Path>) -> Source {
     }
 }
 
+/// Characters of a line that a plugin runs.
+const MOST_SHOWN: usize = 400;
+
 /// More than any plugin names today. Each one can take a download.
 const MOST_NEEDED: usize = 12;
 
@@ -343,7 +356,7 @@ fn newer(
         return Some(New::Unknown);
     };
     let own = match (manifest(&dir), dir.join(MANIFEST).symlink_metadata()) {
-        (Some(manifest), _) => clean(text(&manifest, "version"), 40),
+        (Some(manifest), _) => version(text(&manifest, "version")),
         (None, Ok(_)) => return Some(New::Unknown),
         (None, Err(_)) => String::new(),
     };
@@ -390,13 +403,103 @@ pub(super) fn news(
             news.push((part.kind.clone(), format!("{} in all", part.count)));
         }
     }
-    let added = new
-        .permissions
-        .iter()
-        .filter(|line| !old.permissions.contains(line));
-    news.extend(added.map(|line| (super::does(line).into(), line.clone())));
+    let added = new.lines.iter().filter(|line| !old.lines.contains(line));
+    news.extend(added.map(|line| (super::does(line).into(), apart(line, &old.lines))));
+    // The report names the servers only, and the same name can start something else.
+    for (name, set) in &new.servers {
+        let before = old.servers.iter().filter(|(other, _)| other == name);
+        let before: Vec<_> = before.map(|(_, set)| set).collect();
+        if before.is_empty() || before.contains(&set) {
+            continue;
+        }
+        let line = starts(set);
+        let line = if line.is_empty() || before.iter().any(|old| starts(old) == line) {
+            apart(
+                &set.to_string(),
+                &before.iter().map(|old| old.to_string()).collect::<Vec<_>>(),
+            )
+        } else {
+            apart(
+                &line,
+                &before.iter().map(|old| starts(old)).collect::<Vec<_>>(),
+            )
+        };
+        news.push(("Changed server".into(), format!("{name}: {line}")));
+    }
     new.news = Some(news);
     Ok(new)
+}
+
+/// What a server runs, or its address.
+fn starts(set: &Value) -> String {
+    let first = set["command"].as_str().or(set["url"].as_str());
+    let args = set["args"].as_array().into_iter().flatten();
+    let args = args.map(|arg| arg.as_str().map_or_else(|| arg.to_string(), str::to_owned));
+    let words: Vec<_> = first.map(str::to_owned).into_iter().chain(args).collect();
+    words.join(" ")
+}
+
+/// A new line in short. If an old one looks the same in short, it shows the place where they part.
+fn apart(line: &str, old: &[String]) -> String {
+    let short = clean(line, MOST_SHOWN);
+    let Some(old) = old.iter().find(|old| clean(old, MOST_SHOWN) == short) else {
+        return short;
+    };
+    let same = line.chars().zip(old.chars()).take_while(|(a, b)| a == b);
+    let rest: String = line.chars().skip(same.count().saturating_sub(40)).collect();
+    let start: String = line.chars().take(60).collect();
+    format!("{} … {}", clean(&start, 60), clean(&rest, MOST_SHOWN - 60))
+}
+
+/// The servers that a plugin sets up, from the places where Claude Code looks.
+fn servers_in(folder: &Path, gaps: &mut Vec<String>) -> Vec<(String, Value)> {
+    fn add(
+        value: &Value,
+        key: &str,
+        folder: Option<&Path>,
+        found: &mut Vec<(String, Value)>,
+    ) -> Option<()> {
+        match value {
+            Value::Null => {}
+            Value::Array(all) => {
+                for value in all {
+                    add(value, key, folder, found)?;
+                }
+            }
+            // A file of the plugin. One that names another file is not followed.
+            Value::String(path) => {
+                let file = folder?.join(source::within(path).ok()?);
+                add(
+                    &read(&source::small(&file, 1024 * 1024)?).ok()?,
+                    key,
+                    None,
+                    found,
+                )?;
+            }
+            Value::Object(map) => {
+                let map = map.get(key).map_or(Some(map), Value::as_object)?;
+                let servers = map
+                    .iter()
+                    .map(|(name, set)| (clean(name, 100), set.clone()));
+                found.extend(servers);
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+    let manifest = manifest(folder).unwrap_or_default();
+    let mut found = vec![];
+    let mut whole = true;
+    for (file, key) in [(".mcp.json", "mcpServers"), (".lsp.json", "lspServers")] {
+        if folder.join(file).symlink_metadata().is_ok() {
+            whole &= add(&file.into(), key, Some(folder), &mut found).is_some();
+        }
+        whole &= add(&manifest[key], key, Some(folder), &mut found).is_some();
+    }
+    if !whole {
+        gaps.push("The settings of its servers could not all be read.".into());
+    }
+    found
 }
 
 /// `Skills` inside a line, and `MCP servers` as it is.
@@ -467,6 +570,9 @@ fn look(info: &Installation, plugin: &Plugin, again: bool, cancel: &AtomicBool) 
     .context("Claude Code could not list what the plugin adds")?;
     let mut details = parts(&String::from_utf8_lossy(&bytes));
     details.marks = marks;
+    if let Some(folder) = &folder {
+        details.servers = servers_in(folder, &mut details.gaps);
+    }
     let wanted = named(plugin, folder.as_deref(), again, &mut details.gaps);
     if !wanted.is_empty() {
         needed(&cli, info, plugin, wanted, &files, cancel, &mut details)?;
@@ -652,7 +758,8 @@ fn parts(report: &str) -> Details {
                 None => odd = true,
             }
         } else if heading == "Permissions" && inner != "Nothing pre-approved" {
-            details.permissions.push(clean(inner, 400));
+            details.permissions.push(clean(inner, MOST_SHOWN));
+            details.lines.push(inner.into());
         } else if let Some(rest) = inner.strip_prefix("Always-on:") {
             always = rest.trim().split("  ").next().unwrap_or_default().into();
         } else if heading.starts_with("Per-component") {

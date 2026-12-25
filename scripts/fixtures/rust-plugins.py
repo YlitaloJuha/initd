@@ -84,6 +84,8 @@ def claude_plugin(args):
                      version=stored("versions").get(id, "1.0.0"),
                      **(dict(readFromFolder=str(HERE), folderVersion="3.0.0") if id.startswith("live@") else {}),
                      installPath=str(HERE / "market" / id.partition("@")[0])) for id, on in state.items()]
+        if "--available" in args and (HERE / "nolist").exists():
+            return sys.exit("no list")
         if "--available" not in args:
             # An answer that is on its way while something changes.
             if (HERE / "slow").exists():
@@ -116,6 +118,12 @@ def claude_plugin(args):
             json.dumps(dict(name="helper", dependencies=[dict(name="deeper")])))
         (folder / ".claude-plugin/marketplace.json").write_text(json.dumps(dict(plugins=manifest())))
         print(json.dumps([dict(name="directory", installLocation=str(folder))]))
+    elif args[:1] == ["details"] and (HERE / "hooks").exists():
+        # One line for the installed version and one for the new one.
+        old, new = json.loads((HERE / "hooks").read_text())
+        print(f"{args[1]} 1.0.0\n\nComponent inventory\n  Hooks (1)  Stop  (harness-only)\n"
+              "  MCP servers (1)  notes  (resolved at runtime)\n\nPermissions\n"
+              f"  Hook Stop: {new if '--plugin-dir' in sys.argv else old}\n")
     elif args[:1] == ["details"]:
         new = "--plugin-dir" in sys.argv and args[1] in stored("fresh")
         if new and (HERE / "nothing-new").exists():

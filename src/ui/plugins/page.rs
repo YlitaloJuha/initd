@@ -11,6 +11,8 @@ const STEP: usize = 40;
 const NAMES: f32 = 84.;
 pub(super) const OUTSIDE: &str = "Also applies outside initd.";
 const CONNECTORS: &str = "https://claude.ai/settings/connectors";
+/// An answer of the marketplaces that is older says little about today.
+const DAY: i64 = 86400;
 /// More of them than this fold into one line.
 const FEW: usize = 3;
 
@@ -184,10 +186,15 @@ impl View {
             .filter(|plugin| !builtin(plugin) && !plugin.live)
             .peekable();
         let current = |plugin: &Plugin| side.offer(plugin).is_some_and(|offer| offer.new.is_none());
-        if side.checked > 0 && p == Provider::Claude && own.peek().is_some() && own.all(current) {
-            "Up to date".into()
+        if side.checked == 0 || p == Provider::Codex || own.peek().is_none() || !own.all(current) {
+            return String::new();
+        }
+        let since = jiff::Timestamp::now().as_second() - side.checked;
+        // There can be something new since then.
+        if side.refused || since > DAY {
+            format!("Checked {}", ago(since))
         } else {
-            String::new()
+            "Up to date".into()
         }
     }
 
@@ -650,7 +657,8 @@ impl View {
         icon.draw(ui.painter(), r.left_center() + vec2(9., 0.), 15., ink);
         let mut right = self.right(p, plugin);
         let unknown = side.offer(plugin).map(|offer| &offer.new) == Some(&Some(New::Unknown));
-        if unknown && right.button.is_none() {
+        let check = unknown && right.button.is_none();
+        if check {
             right.button = Some(("Check for update…".into(), false));
         }
         let (edge, hit) = controls(ui, r, plugin.title(), p, &right, ready);
@@ -669,7 +677,7 @@ impl View {
             c.muted,
         );
         if let Some((hit, resp)) = hit {
-            if hit == Hit::Button && unknown && side.waiting(plugin).is_none() {
+            if hit == Hit::Button && check {
                 *act = Some(ask(ui, &resp, Question::update(p, side, &[plugin])));
             } else {
                 self.hit(ui, setup, p, row, hit, &resp, act);
@@ -803,7 +811,7 @@ impl View {
     }
 }
 
-fn by(plugin: &Plugin) -> &str {
+pub(super) fn by(plugin: &Plugin) -> &str {
     match plugin.publisher.as_str() {
         "" => "Not stated",
         by => by,

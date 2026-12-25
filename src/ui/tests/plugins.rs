@@ -136,7 +136,7 @@ fn nothing_changes_before_the_second_click() -> Result<()> {
     let out = look(&mut app, &ctx);
     // What it adds is there before anyone installs it, and the names on request.
     label_pos(&out, "1 skill, 1 server");
-    label_pos(&out, "OpenAI");
+    label_pos(&out, "OpenAI’s catalogue");
     assert!(!shows(&out, "Skills · draft"));
     let out = press(&mut app, &ctx, "Adds · 1 skill, 1 server");
     label_pos(&out, "Skills · draft");
@@ -148,7 +148,8 @@ fn nothing_changes_before_the_second_click() -> Result<()> {
     let out = press(&mut app, &ctx, "Install · Mail · Codex");
     label_pos(&out, "Install Mail for Codex?");
     label_pos(&out, "1 skill, 1 server");
-    label_pos(&out, "mail@curated · Example · OpenAI");
+    label_pos(&out, "mail@curated · OpenAI’s catalogue");
+    label_pos(&out, "Example");
     assert!(mentions(&out, "can run code on this computer"));
     label_pos(&out, "Also applies outside initd.");
     let out = press(&mut app, &ctx, "Cancel");
@@ -290,13 +291,13 @@ fn one_question_installs_the_same_plugin_for_both() -> Result<()> {
     let out = press(&mut app, &ctx, "Install · Notes · Claude");
     label_pos(&out, "Install Notes for Claude?");
     label_pos(&out, "Hook Stop: ./save.sh");
-    let why = "Both link to github.com/example/notes. Compare the publishers first.";
+    let why = "Both say their website is github.com/example/notes, which nobody checks. Compare the publishers first.";
     assert!(!mentions(&out, why));
     let out = press(&mut app, &ctx, "Also for Codex");
     label_pos(&out, "Install Notes for both?");
     label_pos(&out, why);
-    assert!(mentions(&out, "notes@directory · Example · "));
-    assert!(mentions(&out, "notes@curated · Example · OpenAI"));
+    assert!(mentions(&out, "notes@directory · "));
+    assert!(mentions(&out, "notes@curated · OpenAI’s catalogue"));
     // It can be taken out again.
     let out = press(&mut app, &ctx, "Also for Codex");
     assert!(shows(&out, "Install Notes for Claude?") && !mentions(&out, "notes@curated"));
@@ -385,6 +386,8 @@ fn an_update_is_offered_after_a_check_and_says_what_is_new() -> Result<()> {
     label_pos(&out, "1.0.0 → 1.1.0");
     label_pos(&out, "New hooks");
     label_pos(&out, "Hook SessionStart: ./sync.sh");
+    let files = "Scripts and other files can still differ";
+    label_pos(&out, files);
     // What was there before is not new.
     assert!(!shows(&out, "Hook Stop: ./save.sh"));
     assert!(f.calls(Provider::Claude).is_empty());
@@ -410,6 +413,94 @@ fn an_update_without_new_parts_says_so() -> Result<()> {
     assert!(mentions(&out, "No new parts or commands"));
     let out = press(&mut app, &ctx, "Update");
     assert!(starts(&out, "Notes · Claude · Off"));
+    Ok(())
+}
+
+#[test]
+fn an_update_without_a_version_is_gone_once_it_is_installed() -> Result<()> {
+    let (f, _dir, mut app, ctx) = opened(|dir| {
+        state(dir, &[("plain@directory", true)]);
+        for file in ["versions", "later"] {
+            let id = if file == "later" {
+                "plain"
+            } else {
+                "plain@directory"
+            };
+            std::fs::write(dir.join(file), format!(r#"{{"{id}":"unknown"}}"#)).unwrap();
+        }
+        for name in ["plain", "other"] {
+            std::fs::create_dir_all(dir.join("market").join(name)).unwrap();
+        }
+        std::fs::write(dir.join("market/other/new"), "").unwrap();
+        let row = r#"[{"name":"plain","description":"","source":"./other"}]"#;
+        std::fs::write(dir.join("extra"), row).unwrap();
+    })?;
+    label_pos(&press(&mut app, &ctx, "Check for updates"), "1 update");
+    let ask = "Update plain in Claude?";
+    let out = turn(&mut app, &ctx, "Update · plain · Claude", ask, "Update");
+    assert_eq!(f.calls(Provider::Claude).lines().count(), 1);
+    label_pos(&out, "Up to date");
+    assert!(!starts(&out, "Update"));
+    std::fs::write(f.path().join("market/plain/new"), "")?;
+    label_pos(&press(&mut app, &ctx, "Check for updates"), "Up to date");
+    Ok(())
+}
+
+#[test]
+fn up_to_date_needs_a_recent_answer_of_the_marketplaces() -> Result<()> {
+    let (f, _dir, mut app, ctx) = opened(|dir| state(dir, &[("notes@directory", true)]))?;
+    label_pos(&press(&mut app, &ctx, "Check for updates"), "Up to date");
+    // There is something new, and the marketplaces do not answer.
+    std::fs::write(f.path().join("offline"), "")?;
+    std::fs::remove_file(f.path().join("refreshed"))?;
+    std::fs::write(f.path().join("fresh"), r#"{"notes":"1.1.0"}"#)?;
+    let out = press(&mut app, &ctx, "Check for updates");
+    assert!(mentions(&out, "could not ask every marketplace"));
+    assert!(!shows(&out, "Up to date"));
+    label_pos(&out, "Checked just now");
+    // An old answer counts no more either.
+    let file = app.store.dir.join("plugins-claude.json");
+    let mut list: serde_json::Value = serde_json::from_slice(&std::fs::read(&file)?)?;
+    list["checked"] = (list["checked"].as_i64().unwrap() - 30 * 86400).into();
+    std::fs::write(&file, list.to_string())?;
+    app.plugins = Default::default();
+    look(&mut app, &ctx);
+    wait_while(&mut app, &ctx, |app| app.plugins.busy());
+    let out = look(&mut app, &ctx);
+    assert!(!shows(&out, "Up to date"));
+    label_pos(&out, "Checked 30 days ago");
+    // What was found stays when the list fails later.
+    std::fs::remove_file(f.path().join("offline"))?;
+    label_pos(&press(&mut app, &ctx, "Check for updates"), "1 update");
+    std::fs::write(f.path().join("nolist"), "")?;
+    let out = press(&mut app, &ctx, "Check for updates");
+    assert!(mentions(&out, "could not list its plugins"));
+    label_pos(&out, "1 update");
+    assert!(starts(&out, "Update to 1.1.0"));
+    Ok(())
+}
+
+#[test]
+fn the_button_does_what_it_says_when_a_server_waits() -> Result<()> {
+    for on in [false, true] {
+        let (_f, _dir, mut app, ctx) = opened(|dir| state(dir, &[("builder@directory", on)]))?;
+        press(&mut app, &ctx, "Check for updates");
+        let server = crate::plugins::Server {
+            name: "plugin:builder:builder".into(),
+            plugin: Some("builder".into()),
+        };
+        let event = crate::ui::plugins::Event::Servers(Ok(vec![server]));
+        app.plugin_event(&ctx, Provider::Claude, event);
+        let row = if on { "On · Sign-in needed" } else { "Off" };
+        let out = press(&mut app, &ctx, &format!("builder · Claude · {row}"));
+        let button = "Check for update · builder · Claude";
+        assert_eq!(named(&out, button), !on);
+        assert_eq!(named(&out, "Sign in · builder · Claude"), on);
+        if !on {
+            press(&mut app, &ctx, button);
+            assert!(app.plugins.asking());
+        }
+    }
     Ok(())
 }
 
@@ -587,15 +678,50 @@ fn the_keyboard_brings_a_row_beyond_the_edge_into_view() -> Result<()> {
 }
 
 #[test]
+fn the_keyboard_goes_on_in_the_question_about_a_command() -> Result<()> {
+    let (_f, _dir, mut app, ctx) = opened(|_| ())?;
+    app.plugins.browse(true);
+    let focused = |out: &egui::FullOutput| {
+        let update = out.platform_output.accesskit_update.as_ref().unwrap();
+        let mut nodes = update.nodes.iter();
+        let node = nodes.find(|(id, _)| *id == update.focus);
+        node.and_then(|(_, node)| node.label().map(str::to_owned))
+    };
+    let go = |app: &mut App, events: Vec<egui::Event>| {
+        let now = ctx.input(|i| i.time);
+        frame(app, &ctx, SIZE, now + 0.1, events);
+        wait_while(app, &ctx, |app| app.plugins.busy());
+        look(app, &ctx)
+    };
+    let to = |app: &mut App, name: &str| {
+        for _ in 0..60 {
+            if focused(&go(app, vec![key(Key::Tab)])).as_deref() == Some(name) {
+                return;
+            }
+        }
+        panic!("Tab does not reach {name}");
+    };
+    to(&mut app, "Install · builder · Claude");
+    let out = go(&mut app, vec![key(Key::Enter)]);
+    assert_eq!(focused(&out).as_deref(), Some("Cancel"));
+    to(&mut app, "Install");
+    let out = go(&mut app, vec![key(Key::Enter)]);
+    label_pos(&out, "Run a command to install builder?");
+    assert_eq!(focused(&out).as_deref(), Some("Cancel"));
+    let out = go(&mut app, vec![key(Key::Enter)]);
+    assert!(!app.plugins.asking());
+    assert_eq!(focused(&out).as_deref(), Some("Install · builder · Claude"));
+    Ok(())
+}
+
+#[test]
 fn a_marketplace_command_is_shown_and_needs_its_own_yes() -> Result<()> {
     let (f, _dir, mut app, ctx) = opened(|_| ())?;
     press(&mut app, &ctx, "Browse");
     let out = press(&mut app, &ctx, "Install · builder · Claude");
     // The title can be anything, and this is the name that counts.
-    assert!(mentions(
-        &out,
-        "builder@directory · Publisher not stated · Runs make it"
-    ));
+    assert!(mentions(&out, "builder@directory · Runs make it"));
+    label_pos(&out, "Not stated");
     assert!(mentions(
         &out,
         "known only after its command has installed it"

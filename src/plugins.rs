@@ -53,7 +53,7 @@ impl Source {
     pub fn describe(&self) -> String {
         let text = match self {
             Self::Unknown => "Not stated".into(),
-            Self::Remote => "OpenAI".into(),
+            Self::Remote => "OpenAI’s catalogue".into(),
             Self::Folder(path) => path.display().to_string(),
             Self::Git { url, path, commit } => {
                 let mut text = self.repository().unwrap_or_else(|| url.clone());
@@ -211,6 +211,10 @@ pub(crate) struct Details {
     pub parts: Vec<Part>,
     /// Commands that its hooks run and tools it may use without asking.
     pub permissions: Vec<String>,
+    /// The same in full, to compare them.
+    pub lines: Vec<String>,
+    /// The settings of its servers by name, if its files are on this computer.
+    pub servers: Vec<(String, serde_json::Value)>,
     /// Tokens in every session, and then by part when one is used.
     pub cost: Option<(String, Vec<(String, String)>)>,
     pub links: Vec<(&'static str, String)>,
@@ -605,7 +609,7 @@ fn evidence(claude: &Plugin, codex: &Plugin) -> Option<Evidence> {
     }
     let claim = |place: String| Evidence {
         proven: false,
-        text: format!("Both link to {place}"),
+        text: format!("Both say their website is {place}, which nobody checks"),
     };
     if let Some(ours) = site(claude)
         && theirs.iter().flatten().any(|other| *other == ours)

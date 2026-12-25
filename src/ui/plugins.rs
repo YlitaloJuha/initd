@@ -29,7 +29,7 @@ pub(super) enum Event {
     /// Something that did not keep the rest from going on.
     Trouble(String),
     Servers(Reply<Vec<Server>>),
-    Details(u64, Reply<Details>),
+    Details(u64, Reply<Arc<Details>>),
     Changed(Change, Reply<(Outcome, Vec<Plugin>)>),
     SignInPage(String),
     SignedIn(Reply<()>),
@@ -58,6 +58,8 @@ struct Side {
     saved: i64,
     /// When the marketplaces were asked, and when this list came.
     checked: i64,
+    /// Whether asking them again has failed since.
+    refused: bool,
     listed: Option<Instant>,
     servers: Vec<Server>,
     asking_servers: bool,
@@ -249,6 +251,8 @@ pub(super) struct View {
     working: Arc<()>,
     /// Ends the search for updates when the page closes.
     stop: Arc<AtomicBool>,
+    /// Where the keyboard was before the question that a change came from.
+    asker: Option<egui::Id>,
     /// The last notice of this page, which a second one joins.
     told: String,
     /// Counts the changes of the lists, so that rows are only sorted when something changed.
@@ -560,6 +564,7 @@ impl App {
         side.opened = true;
         side.loading = true;
         side.comparing = true;
+        side.refused &= !again;
         side.errors.clear();
         // Something to show before the first answer.
         side.mark();
@@ -583,6 +588,7 @@ impl App {
             let installed = here.clone().unwrap_or_default();
             let mut offered = vec![];
             let mut found = false;
+            let mut listed = here.is_ok();
             if empty {
                 let saved = crate::plugins::saved(&dir, p);
                 if let Some(list) = &saved {
@@ -603,14 +609,20 @@ impl App {
                 Err(String::new())
             } else {
                 let list = crate::plugins::catalogue(p, &info, &dir, refreshed);
-                if let Ok(list) = &list {
-                    offered = own(list);
+                match &list {
+                    Ok(list) => offered = own(list),
+                    Err(_) => listed &= found,
                 }
                 list.map_err(|e| told(&e))
             }));
-            let offers = crate::plugins::offers(p, &installed, &offered, &known, &stop);
+            let offers = if listed {
+                let offers = crate::plugins::offers(p, &installed, &offered, &known, &stop);
+                offers.map_err(|e| told(&e))
+            } else {
+                Err(String::new())
+            };
             drop(working);
-            send(Event::Offers(offers.map_err(|e| told(&e))));
+            send(Event::Offers(offers));
         });
         self.load_servers(p, ctx);
     }
@@ -668,7 +680,7 @@ impl App {
                 None => crate::plugins::details(p, info, &about, &ended),
             };
             drop(working);
-            Event::Details(asked, result.map_err(|e| told(&e)))
+            Event::Details(asked, result.map(Arc::new).map_err(|e| told(&e)))
         });
         Reading {
             plugin,
@@ -809,6 +821,7 @@ impl App {
             return;
         };
         question.closed(ctx);
+        self.plugins.asker = question.back;
         let mut asked = [false; 2];
         for item in question.items {
             let i = item.provider as usize;
@@ -916,7 +929,9 @@ impl App {
                 let now = side.installed.iter().find(|p| p.id == *id);
                 if change == Change::Update
                     && let (Some(offer), Some(now)) = (side.offers.get_mut(id), now)
-                    && offer.new == Some(New::Version(now.version.clone()))
+                    && [New::Version(now.version.clone()), New::Files]
+                        .iter()
+                        .any(|new| offer.new.as_ref() == Some(new))
                 {
                     // It is what the marketplace had, so there is nothing newer.
                     (offer.from, offer.new) = (now.version.clone(), None);
@@ -961,7 +976,9 @@ impl App {
                     from: item.from.clone(),
                     ..Item::new(p, read)
                 };
-                view.question = Some(Question::new(change, vec![item]));
+                let mut question = Question::new(change, vec![item]);
+                question.back = view.asker;
+                view.question = Some(question);
                 None
             }
         }
@@ -997,7 +1014,10 @@ impl App {
                 }
             }
             Event::Installed(_, Err(error)) => fail(side, error),
-            Event::Trouble(error) => fail(side, error),
+            Event::Trouble(error) => {
+                side.refused = true;
+                fail(side, error);
+            }
             Event::Catalogue(result) => {
                 side.loading = false;
                 match result {
@@ -1010,12 +1030,15 @@ impl App {
                             side.mark();
                         }
                     }
-                    Err(error) => fail(side, error),
+                    Err(error) => {
+                        side.refused |= !error.is_empty();
+                        fail(side, error);
+                    }
                 }
             }
             Event::Offers(result) => {
                 side.comparing = false;
-                // It fails only when the page is closed meanwhile.
+                // Without a list to compare with, what was found before still counts.
                 if let Ok(offers) = result {
                     side.offers = offers;
                 }
@@ -1033,7 +1056,7 @@ impl App {
             }
             Event::Details(asked, result) => {
                 let look = match result {
-                    Ok(details) => Look::Ready(details.into()),
+                    Ok(details) => Look::Ready(details),
                     Err(error) => Look::Failed(error),
                 };
                 let mut open = view.open.iter_mut().flat_map(|open| &mut open.blocks);
@@ -1502,7 +1525,7 @@ pub(super) mod demo {
             .unwrap();
         let read = Reading::here(row.clone(), Look::Ready(database().into()));
         let mut question = Question::new(Change::Install, vec![Item::new(Provider::Claude, read)]);
-        let why = "Both link to github.com/tables/database";
+        let why = "Both say their website is github.com/tables/database, which nobody checks";
         question.other = Some(("database@openai-curated".into(), why.into()));
         view.question = Some(question);
     }
