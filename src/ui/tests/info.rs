@@ -69,6 +69,7 @@ fn shop() -> Result<(tempfile::TempDir, PathBuf, App, Context)> {
 /// Rendered by `previews` with INITD_SHOTS=info-….
 pub(super) fn shots(draw: Draw) -> Result<()> {
     use crate::store::Scheme::{Dark, Light};
+    let more = [("sentry", Link::Connected), ("notion", Link::Connected)];
     const WIDE: [u32; 2] = [1100, 760];
     for (name, scheme, size) in [
         ("closed", Dark, WIDE),
@@ -82,6 +83,10 @@ pub(super) fn shots(draw: Draw) -> Result<()> {
         let (_dir, shop, mut app, _) = self::shop()?;
         app.desk.appearance.scheme = scheme;
         let s = app.desk.session_mut();
+        s.connectors[1]
+            .as_mut()
+            .unwrap()
+            .extend(list(&more).unwrap());
         match name {
             "first" => {
                 s.history.clear();
@@ -94,6 +99,10 @@ pub(super) fn shots(draw: Draw) -> Result<()> {
                     ("docs", Link::Connected),
                 ]);
                 s.connectors[1] = list(&[("github", Link::Connected), ("linear", Link::Failed)]);
+                s.connectors[1]
+                    .as_mut()
+                    .unwrap()
+                    .extend(list(&more).unwrap());
             }
             "closed" => {
                 // Without the mentions another row is beside the button.
@@ -249,32 +258,35 @@ fn connectors_show_whose_they_are_and_what_they_need() -> Result<()> {
     app.desk.session_mut().connectors = [None, None];
     let out = open(&mut app, &ctx);
     // The chat has replies, but no conversation to go on with.
-    label_pos(&out, "Shown after the first message.");
+    label_pos(&out, "Shown after the first message");
     app.desk.session_mut().threads[0].id = Some("thread".into());
-    label_pos(&now(&mut app, &ctx, SIZE), "Shown after the next message.");
+    label_pos(&now(&mut app, &ctx, SIZE), "Shown after the next message");
 
     let s = app.desk.session_mut();
     s.connectors[0] = list(&[
         ("github", Link::Connected),
         ("plugin:notes:notes", Link::Connected),
         ("plugin:notes:search", Link::Off),
-        ("drive", Link::SignIn),
+        ("claude.ai drive", Link::SignIn),
     ]);
     let out = now(&mut app, &ctx, SIZE);
-    label_pos(&out, "Codex: shown after its first message.");
+    assert!(!mentions(&out, "Shown after"));
     let s = app.desk.session_mut();
     s.connectors[1] = list(&[("github", Link::Failed), ("notes", Link::Connected)]);
     let out = now(&mut app, &ctx, SIZE);
-    assert!(!mentions(&out, "shown after"));
-    let rows = named(&out);
-    let mut rows: Vec<_> = rows
-        .iter()
-        .filter(|(name, _)| name.contains(" · C"))
-        .collect();
-    rows.sort_by(|a, b| a.1.y0.total_cmp(&b.1.y0));
-    let rows: Vec<_> = rows.iter().map(|(name, _)| name.as_str()).collect();
+    assert!(!mentions(&out, "Shown after"));
+    let rows = |out: &egui::FullOutput| -> Vec<String> {
+        let mut rows = named(out);
+        rows.retain(|(name, _)| name.contains(" · C"));
+        rows.sort_by(|a, b| a.1.y0.total_cmp(&b.1.y0));
+        rows.into_iter().map(|(name, _)| name).collect()
+    };
+    // Those with a problem come first, and the rest waits behind a click.
+    let few = rows(&out);
+    let out = press(&mut app, &ctx, SIZE, "Show more, connectors");
+    assert_eq!(few, rows(&out)[..3]);
     assert_eq!(
-        rows,
+        rows(&out),
         [
             "drive · Claude · Sign-in needed. Open Plugins",
             "github · Codex · Failed to start. Open Plugins",
@@ -283,7 +295,7 @@ fn connectors_show_whose_they_are_and_what_they_need() -> Result<()> {
             "notes · search · Claude · Turned off",
         ]
     );
-    press(&mut app, &ctx, SIZE, rows[0]);
+    press(&mut app, &ctx, SIZE, &few[0]);
     assert!(app.dialog == Dialog::Plugins);
     app.dialog = Dialog::None;
     open(&mut app, &ctx);
@@ -302,28 +314,27 @@ fn connectors_show_whose_they_are_and_what_they_need() -> Result<()> {
 #[test]
 fn files_open_in_initd_but_never_those_with_keys() -> Result<()> {
     let (_dir, shop, mut app, ctx) = shop()?;
-    let extra = ["a.md", "b.md"].map(|name| shop.join(name));
+    fs::create_dir(shop.join("notes"))?;
+    let extra = ["a.md", "b.md", "notes/a.md"].map(|name| shop.join(name));
     for file in &extra {
         fs::write(file, "Tea\n")?;
     }
-    let mut entry = Entry::output("Codex", "Two notes.");
+    let mut entry = Entry::output("Codex", "Three notes.");
     entry.files = extra.to_vec();
     app.desk.session_mut().history.push(entry);
     press(&mut app, &ctx, SIZE, OPEN);
-    let out = wait_for(&mut app, &ctx, "Show 3 more");
+    let out = wait_for(&mut app, &ctx, "Show more");
     // Neither the one that was deleted nor those of earlier replies are among the first.
     for (name, shown) in [
         ("a.md", true),
         ("cart.test.ts", false),
         ("README.md", false),
     ] {
-        assert_eq!(
-            shows(&out, name) || mentions(&out, &format!("{name}src")),
-            shown,
-            "{name}"
-        );
+        assert_eq!(shows(&out, name), shown, "{name}");
     }
-    let out = press(&mut app, &ctx, SIZE, "Show 3 more, files");
+    // Only files with the same name say where they are.
+    assert!(shows(&out, "a.mdnotes") && shows(&out, "checkout.ts"));
+    let out = press(&mut app, &ctx, SIZE, "Show more, files");
     assert!(!mentions(&out, "cart.test.ts"));
     label_pos(&out, "README.md");
     assert!(has(&out, ".env. Usually holds keys or passwords"));
@@ -372,7 +383,6 @@ fn changes_lead_to_review_and_commit() -> Result<()> {
     app.refresh(&ctx, 0);
     wait_while(&mut app, &ctx, |app| app.explorer[&0].loading);
     press(&mut app, &ctx, SIZE, OPEN);
-    wait_for(&mut app, &ctx, "1 file");
     wait_for(&mut app, &ctx, "+1");
     press(&mut app, &ctx, SIZE, "Review");
     assert!(app.dialog == Dialog::None && app.tab == Tab::Changes && app.sidebar);

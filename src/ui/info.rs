@@ -15,8 +15,6 @@ use egui::{
 
 const WIDTH: f32 = 348.;
 const ROW: f32 = 26.;
-/// What a section shows before **Show more**.
-const FEW: usize = 5;
 /// Less room than this above the message box is not enough to read anything.
 const LEAST: f32 = 132.;
 const PAUSE: Duration = Duration::from_secs(5);
@@ -88,8 +86,8 @@ struct Changed {
 struct View<'a> {
     places: Vec<Place>,
     connectors: Vec<(String, Link, [bool; 2])>,
-    /// What is not known yet, in a few words.
-    unknown: Option<String>,
+    /// Said while nothing is known.
+    unknown: Option<&'static str>,
     files: Vec<(&'a glance::File, String, String)>,
     changes: Vec<Changed>,
 }
@@ -129,12 +127,14 @@ fn merged(lists: &[Option<Vec<Connector>>; 2]) -> Vec<(String, Link, [bool; 2])>
     let mut all: Vec<(String, Link, [bool; 2])> = vec![];
     for (p, list) in lists.iter().enumerate() {
         for (name, link) in list.iter().flatten() {
+            // The mark of Claude says this already.
+            let name = name.strip_prefix("claude.ai ").unwrap_or(name);
             // Claude calls the server of a plugin `plugin:name:server`.
             let own = name.strip_prefix("plugin:").and_then(|n| n.split_once(':'));
             let name = match own {
                 Some((plugin, server)) if plugin == server => plugin.into(),
                 Some((plugin, server)) => format!("{plugin} · {server}"),
-                None => name.clone(),
+                None => name.to_owned(),
             };
             match all.iter_mut().find(|(n, l, _)| *n == name && l == link) {
                 Some(row) => row.2[p] = true,
@@ -146,18 +146,23 @@ fn merged(lists: &[Option<Vec<Connector>>; 2]) -> Vec<(String, Link, [bool; 2])>
     all
 }
 
-/// What stands beside the name, what is said about it, and the colour of its dot.
+/// What stands beside the name when it matters, what is said about it, and the colour of its dot.
 fn state(link: Link) -> (&'static str, &'static str, Color32) {
     let c = colors();
     match link {
         Link::SignIn => ("Sign-in needed", "Sign-in needed", c.warn),
         Link::Failed => ("Failed", "Failed to start", c.red),
-        Link::Starting => ("Starting", "Starting when it was last heard of", c.faint),
+        Link::Starting => ("", "Starting when it was last heard of", c.faint),
         Link::Connected => ("", "Connected", c.good),
-        Link::Loaded => ("Plugin", "Plugin", c.good),
+        Link::Loaded => ("", "Plugin", c.good),
         Link::Off => ("Off", "Turned off", c.faint),
-        Link::Unclear => ("Status not known", "Status not known", c.faint),
+        Link::Unclear => ("", "Status not known", c.faint),
     }
+}
+
+/// Whether it takes the person to put it right.
+fn needs(link: Link) -> bool {
+    matches!(link, Link::SignIn | Link::Failed)
 }
 
 enum Mark<'a> {
@@ -212,7 +217,8 @@ fn paint(
     let format = |size, ink| TextFormat::simple(FontId::proportional(size), ink);
     job.append(name, 0., format(13., colors().fg));
     if !detail.0.is_empty() {
-        job.append(detail.0, 8., format(12., detail.1));
+        let gap = if name.is_empty() { 0. } else { 8. };
+        job.append(detail.0, gap, format(12., detail.1));
     }
     let text = area.with_min_x(area.left() + 30.);
     chrome::fitted(p, text.with_max_x(area.right() - 6.), job, colors().fg);
@@ -237,25 +243,23 @@ fn quiet(ui: &mut Ui, text: &str) {
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
 }
 
-/// The rows of a section, and one that shows the others.
+/// The first `few` rows of a section, and one that shows the others.
 fn rows<T>(
     ui: &mut Ui,
     full: &mut bool,
     items: &[T],
+    few: usize,
     what: &str,
     mut draw: impl FnMut(&mut Ui, &T),
 ) {
     // One more row takes no more room than saying that there is one.
-    let some = if items.len() == FEW + 1 { FEW + 1 } else { FEW };
+    let some = if items.len() == few + 1 { few + 1 } else { few };
     let shown = if *full { items.len() } else { some };
     items.iter().take(shown).for_each(|item| draw(ui, item));
     if items.len() > some {
-        let text = match *full {
-            true => "Show fewer".to_owned(),
-            false => format!("Show {} more", items.len() - some),
-        };
+        let text = if *full { "Show less" } else { "Show more" };
         let (icon, ink) = (if *full { Icon::Up } else { Icon::Down }, colors().muted);
-        let more = row(ui, Mark::Icon(icon, ink), "", (&text, ink), 0., true);
+        let more = row(ui, Mark::Icon(icon, ink), "", (text, ink), 0., true);
         if art::named(more, &format!("{text}, {what}")).clicked() {
             *full = !*full;
         }
@@ -277,8 +281,8 @@ fn fade<R>(ui: &Ui, list: &egui::scroll_area::ScrollAreaOutput<R>) {
     }
 }
 
-/// +12 −4 from the right edge to the left, and where it begins.
-fn sums(p: &egui::Painter, right: egui::Pos2, lines: Option<(usize, usize)>) -> f32 {
+/// +12 −4 from the right edge to the left.
+fn sums(p: &egui::Painter, right: egui::Pos2, lines: Option<(usize, usize)>) {
     let (added, removed) = lines.unwrap_or_default();
     let mut at = right;
     for (sign, n, ink) in [("−", removed, colors().red), ("+", added, colors().good)] {
@@ -289,7 +293,6 @@ fn sums(p: &egui::Painter, right: egui::Pos2, lines: Option<(usize, usize)>) -> 
             at.x = text.left() - 6.;
         }
     }
-    at.x
 }
 
 fn said(lines: Option<(usize, usize)>) -> String {
@@ -312,7 +315,7 @@ impl View<'_> {
         let [places, connectors, files, changes] = info;
         if !self.places.is_empty() {
             next(ui);
-            rows(ui, places, &self.places, "folders", |ui, place| {
+            rows(ui, places, &self.places, 3, "folders", |ui, place| {
                 if place.show(ui) {
                     act = Some(Act::Folder(place.root.clone()));
                 }
@@ -320,6 +323,8 @@ impl View<'_> {
         }
         if !self.connectors.is_empty() || self.unknown.is_some() {
             next(ui);
+            let broken = |(_, link, _): &&(String, Link, _)| needs(*link);
+            let broken = self.connectors.iter().filter(broken).count();
             heading(ui, "Connectors", |ui| {
                 let manage = ui.link(label("Manage").color(colors().accent));
                 let hint = "Sign in and manage plugins in Settings";
@@ -331,6 +336,8 @@ impl View<'_> {
                 ui,
                 connectors,
                 &self.connectors,
+                // Those that need something come first, and all of them if they are not many.
+                broken.clamp(3, 5),
                 "connectors",
                 |ui, item| {
                     if connector(ui, item) {
@@ -338,19 +345,18 @@ impl View<'_> {
                     }
                 },
             );
-            if let Some(text) = &self.unknown {
+            if let Some(text) = self.unknown {
                 quiet(ui, text);
             }
         }
         if !self.files.is_empty() {
             next(ui);
-            heading(ui, "Files from this chat", |ui| {
-                ui.label(label(self.files.len().to_string()));
-            });
+            heading(ui, "Files from this chat", |_| {});
             rows(
                 ui,
                 files,
                 &self.files,
+                5,
                 "files",
                 |ui, (file, name, folder)| {
                     let mark = match file.keys {
@@ -365,9 +371,7 @@ impl View<'_> {
                         resp.widget_info(|| {
                             egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &text)
                         });
-                        resp.on_hover_text(format!(
-                        "{path}\nUsually holds keys or passwords, so it does not open from here."
-                    ));
+                        resp.on_hover_text(format!("{path}\nUsually holds keys or passwords"));
                     } else if art::named(resp, &path).clicked() {
                         act = Some(Act::Open(file.path.clone()));
                     }
@@ -380,21 +384,16 @@ impl View<'_> {
             heading(ui, "Changes", |ui| {
                 if let [only] = &self.changes[..] {
                     let right = ui.max_rect().right_center();
-                    let left = sums(ui.painter(), right, only.lines);
-                    ui.add_space(right.x - left);
-                    ui.label(label(model::count(only.files, "file")))
-                        .on_hover_text(format!("Since the last commit{}", said(only.lines)));
+                    sums(ui.painter(), right, only.lines);
                 }
             });
-            rows(ui, changes, &self.changes, "repositories", |ui, repo| {
+            rows(ui, changes, &self.changes, 2, "repositories", |ui, repo| {
                 if !one {
-                    let files = model::count(repo.files, "file");
                     let mark = Mark::Icon(Icon::Folder, colors().muted);
-                    let detail = (files.as_str(), colors().muted);
-                    let resp = row(ui, mark, &repo.name, detail, 96., false);
+                    let resp = row(ui, mark, &repo.name, ("", colors().muted), 96., false);
                     let right = resp.rect.right_center() - vec2(8., 0.);
                     sums(ui.painter(), right, repo.lines);
-                    let text = format!("{} · {files}{}", repo.name, said(repo.lines));
+                    let text = format!("{}{}", repo.name, said(repo.lines));
                     let kind = egui::WidgetType::Label;
                     resp.widget_info(|| egui::WidgetInfo::labeled(kind, true, &text));
                 }
@@ -444,7 +443,7 @@ fn actions(ui: &mut Ui, repo: Option<&str>) -> Option<bool> {
 /// Returns whether to open Plugins, where it can be put right.
 fn connector(ui: &mut Ui, (name, link, has): &(String, Link, [bool; 2])) -> bool {
     let (text, hint, ink) = state(*link);
-    let broken = matches!(link, Link::SignIn | Link::Failed);
+    let broken = needs(*link);
     let detail = if broken { ink } else { colors().muted };
     let resp = row(ui, Mark::Dot(ink), name, (text, detail), 52., broken);
     let mut at = resp.rect.right_center() - vec2(38., 0.);
@@ -774,33 +773,32 @@ impl App {
             }
             (file, name, tidy(&folder.to_string_lossy(), 200))
         });
+        let mut files: Vec<_> = files.collect();
+        // The folder only matters where two files have the same name.
+        let names: Vec<_> = files.iter().map(|(_, name, _)| name.clone()).collect();
+        for (_, name, folder) in &mut files {
+            if names.iter().filter(|other| *other == name).count() == 1 {
+                folder.clear();
+            }
+        }
         View {
             places: places.collect(),
             connectors: merged(&s.connectors),
             unknown: self.unknown_connectors(),
-            files: files.collect(),
+            files,
             changes: changes.filter(|repo| repo.files > 0).collect(),
         }
     }
 
-    /// Says which provider has not listed its connectors. Both do so when a turn starts.
-    fn unknown_connectors(&self) -> Option<String> {
+    /// Providers list their connectors when a turn starts.
+    fn unknown_connectors(&self) -> Option<&'static str> {
         let s = self.desk.session();
-        let unknown = |p: &Provider| s.connectors[*p as usize].is_none();
-        let used = |p: Provider| {
-            let threads = [&s.threads, &s.freehand_threads];
-            threads.iter().any(|t| t[p as usize].id.is_some())
-        };
-        let when = |used: bool| if used { "next" } else { "first" };
-        if BOTH.iter().all(unknown) {
-            let when = when(BOTH.into_iter().any(used));
-            return Some(format!("Shown after the {when} message."));
-        }
-        let p = BOTH.into_iter().find(unknown)?;
-        // One that the person does not use is no news, and neither is an empty list.
-        let other = s.connectors[model::other(p) as usize].as_ref()?;
-        (self.setup.info[p as usize].signed_in && !other.is_empty())
-            .then(|| format!("{}: shown after its {} message.", p.name(), when(used(p))))
+        let mut threads = s.threads.iter().chain(&s.freehand_threads);
+        let unknown = s.connectors.iter().all(Option::is_none);
+        unknown.then(|| match threads.any(|t| t.id.is_some()) {
+            true => "Shown after the next message",
+            false => "Shown after the first message",
+        })
     }
 
     /// Shows a folder of the chat in the sidebar.
