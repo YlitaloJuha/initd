@@ -538,10 +538,13 @@ pub(crate) fn shell_env(
     names: &[&'static str],
 ) -> Vec<(&'static str, std::ffi::OsString)> {
     use std::os::unix::ffi::OsStringExt;
-    // No $NAME here. With `set -u` in a startup file one that is not set ends the shell, and PATH
-    // would be lost with it. After `exec` nothing else in those files can fail either.
-    let print = "printf '\\0initd-env\\0'; exec /usr/bin/env -0";
-    let text = output(detached(shell).args(["-ilc", print]), 10, 4 * 1024 * 1024);
+    // The person's shell only starts another one. With `set -u` in a startup file a name that is
+    // not set would end it, and PATH would be lost. After `exec` nothing else there can fail
+    // either. `env -0` would do, but macOS has it only since 12.3.
+    let values = names.iter().map(|name| format!(" \"{name}=${{{name}-}}\""));
+    let values: String = values.collect();
+    let print = format!("exec /bin/sh -c 'printf \"%s\\0\" \"\" initd-env{values}'");
+    let text = output(detached(shell).args(["-ilc", &print]), 10, 4 * 1024 * 1024);
     let text = text.unwrap_or_default();
     let all = text.split(|b| *b == 0).skip_while(|e| *e != b"initd-env");
     let all: Vec<_> = all.skip(1).collect();
