@@ -18,6 +18,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 ignore = "0.4"
 pulldown-cmark = { version = "0.13", default-features = false }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
+regex = { version = "1", default-features = false, features = ["std", "perf"] }
 ruzstd = "0.9.1"
 semver = "1"
 serde = { version = "1", features = ["derive"] }

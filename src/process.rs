@@ -430,12 +430,13 @@ pub(crate) fn read_output(
 /// command ends. Only then is there an exit code. Returning stops the command.
 pub(crate) fn stream<T: Send + 'static>(
     cmd: &mut Command,
+    input: Stdio,
     until: Instant,
     cancel: &std::sync::atomic::AtomicBool,
     mut read: impl FnMut(&mut dyn BufRead) -> Option<T> + Send + 'static,
     mut take: impl FnMut(T) -> bool,
 ) -> Result<Option<i32>> {
-    let mut group = Group::start(cmd.stdin(Stdio::null()))?;
+    let mut group = Group::start(cmd.stdin(input))?;
     let mut out = BufReader::new(group.child.stdout.take().unwrap());
     capture(group.child.stderr.take().unwrap(), 0);
     let (tx, rx) = mpsc::sync_channel(64);
@@ -955,7 +956,7 @@ mod tests {
             cmd.args(["-c", "echo $$; exec /bin/sleep 30"]);
             let line = |out: &mut dyn BufRead| out.lines().next()?.ok()?.parse().ok();
             let until = Instant::now() + Duration::from_secs(seconds);
-            let result = stream(&mut cmd, until, &stop, line, |n| {
+            let result = stream(&mut cmd, Stdio::null(), until, &stop, line, |n| {
                 pid = n;
                 more()
             });

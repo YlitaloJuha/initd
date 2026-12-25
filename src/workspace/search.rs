@@ -70,7 +70,14 @@ impl Search<'_> {
         mut each: impl FnMut(&mut Self, T) -> bool,
     ) -> Result<Option<i32>> {
         let (until, cancel) = (self.until, self.cancel);
-        process::stream(cmd, until, cancel, read, |item| each(self, item))
+        process::stream(
+            cmd,
+            std::process::Stdio::null(),
+            until,
+            cancel,
+            read,
+            |item| each(self, item),
+        )
     }
 
     /// Whether Git could search this folder.

@@ -1,5 +1,6 @@
 pub(crate) mod commit;
 pub mod history;
+pub(crate) mod leaks;
 mod own_git;
 pub(crate) mod projects;
 pub(crate) mod push;

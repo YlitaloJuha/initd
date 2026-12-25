@@ -135,11 +135,29 @@ To commit, choose **Review and commit…** above the changed files. Tick the fil
 
 Your Git hooks and signing run as they do in a terminal, except that nothing can ask a question there. Use a graphical prompt for your signing key. You can close the view while the commit runs, or choose **Stop**. If it fails, the message stays and the view shows what Git or the hook reported, or the end of a very long report. The message and the ticks are kept until you quit initd.
 
+### Keys and passwords
+
+Before a commit and before a push, initd looks for keys and passwords in what you are about to commit or push. If it finds something, nothing is committed or pushed yet. You see the file, the line and the kind, such as **GitHub token**. For a push you also see the commit.
+
+- Take the value out of the file and commit again. For a push, change the commit that added it, because a later commit that removes it does not take it out of the history.
+- **Not a secret** is for a value that is only an example. initd does not ask about that value again, in any project.
+- **Commit anyway** or **Push anyway** goes on with what is on the list. If something new turns up, it asks again.
+
+A Git hook can add something while the commit is made. Then the commit exists, and a warning stays in the view so that you can take it out before you push.
+
+If a key was pushed before, replace it where it was made. Taking it out of the files is not enough.
+
+This is a help and not a guarantee:
+
+- initd knows the usual formats of 21 kinds of keys, passwords in web addresses, and values that look random beside a word such as `password` or `token`. In a file such as `.env` any value beside such a word counts, except placeholders. A new file such as `.env`, `.netrc`, `id_rsa` or `*.p12` counts by its name.
+- Only added lines and the commit message are read. A merge counts only for what is in none of the branches it joins.
+- Files in Git LFS and in submodules are not read, and neither are archives.
+- **Not checked for keys and passwords** means that Git could not show initd a commit, for example because a partial clone does not have one of its files. initd does not download it. Run `git show` with the ID of the commit in a terminal, then press **Ask the server again** and push. You can also push anyway.
+- What an agent commits is checked when you push it with initd. What an agent or a terminal pushes is not checked.
+
 ### Push
 
-Releases do not have this yet. It is in builds you [make yourself](building.md) with `sh scripts/build.sh debug`, until initd can check the commits for keys and passwords first.
-
-Choose **Push…** under **Git changes**, or after a commit in **Review changes**. initd asks the server what it has and lists the commits that are new there. **Push 3 commits** sends exactly those to the branch in the heading, with your own Git, so it works with GitHub, GitLab, Bitbucket, Gitea, Forgejo, Azure DevOps and any other Git server. It never sends tags, never replaces commits on the server and never opens a pull request by itself. If something is new since you looked, you see it and press again.
+Choose **Push…** under **Git changes**, or after a commit in **Review changes**. initd asks the server what it has and lists the commits that are new there. **Push 3 commits** sends exactly those to the branch in the heading, with your own Git, so it works with GitHub, GitLab, Bitbucket, Gitea, Forgejo, Azure DevOps and any other Git server. It never sends tags, never replaces commits on the server and never opens a pull request by itself. The new commits are [checked for keys and passwords](#keys-and-passwords) first. If something is new since you looked, you see it and press again.
 
 - Git's settings say which remote is used. When they do not, or when the branch follows one of another name, you choose. The choice is for that branch only.
 - The server's default branch needs a tick at **Push straight to main** first, again for every push.

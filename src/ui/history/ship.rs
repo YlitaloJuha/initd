@@ -1,5 +1,6 @@
 //! Pushing the branch of a checkout: what would be sent, and what became of it.
-use super::*;
+use super::{leaks::Mark, *};
+use crate::secrets::{Fine, Id};
 use crate::workspace::push::{self, Done, Found, Look, Order, Plan, State, There, Want};
 use std::{
     collections::VecDeque,
@@ -18,6 +19,7 @@ const MOVED: &str = "Someone changed the branch on the server meanwhile. initd c
 enum Ask {
     Refresh,
     Push(Box<Order>),
+    Fine(Id),
 }
 
 struct Said {
@@ -75,6 +77,9 @@ impl Push {
             stop.store(true, Ordering::Release);
         }
     }
+    pub(super) fn forget(&mut self, id: Id) {
+        self.held.take_if(|found| !found.forget(id));
+    }
     fn ask(&mut self, ctx: &Context, root: &Path) {
         self.leave();
         // Nobody has seen the answer yet, so nobody agreed to it.
@@ -130,6 +135,10 @@ impl Push {
                 .on_hover_text(address);
         }
         ui.separator();
+        if ask.is_some() {
+            // Files that were missing can be here now, so the next press checks again.
+            self.held = None;
+        }
         // It counts only for the commits and the place that were checked.
         let held = match &self.look {
             Some(Ok(Look::Ready(plan))) => self.held.as_ref().filter(|f| f.is_for(plan)),
@@ -255,8 +264,16 @@ impl Push {
         }
         if let Some(found) = held {
             ui.add_space(4.);
-            ui.colored_label(colors().warn, "This looks like a key or password");
-            report(ui, ("push held", root), &found.lines.join("\n"), most);
+            if !found.report.leaks.is_empty() {
+                ui.colored_label(
+                    colors().warn,
+                    "Not pushed. This looks like a key or password",
+                );
+            }
+            let mark = leaks::show(ui, ("push held", root), &found.report, true, most);
+            if let Some(Mark::Fine(id)) = mark {
+                ask = Some(Ask::Fine(id));
+            }
         }
         if let Some(said) = &self.said {
             ui.add_space(4.);
@@ -325,12 +342,14 @@ impl Push {
                 let button = ui
                     .add_enabled(missing.is_none(), button)
                     .on_disabled_hover_text(missing.unwrap_or_default());
-                if button.clicked() {
+                // The check can answer before the second click of a double-click.
+                if button.clicked() && !(held.is_some() && repeated(ui)) {
                     ask = Some(Ask::Push(Box::new(Order {
                         root: root.to_owned(),
                         plan: (**plan).clone(),
                         straight: self.straight,
                         anyway: held.cloned(),
+                        fine: Fine::default(),
                     })));
                 }
                 let (text, ink) = if let Some(stopping) = stopping {
@@ -420,7 +439,8 @@ impl App {
                 push.held = None;
                 push.ask(ctx, &root);
             }
-            Some(Ask::Push(order)) => {
+            Some(Ask::Push(mut order)) => {
+                order.fine = Fine::load(&self.store.dir);
                 let stop = Arc::new(AtomicBool::new(false));
                 push.stop = Some(stop.clone());
                 push.said = None;
@@ -431,6 +451,7 @@ impl App {
                     Message::Pushed(order, result)
                 });
             }
+            Some(Ask::Fine(id)) => self.not_secret(id),
             None => {}
         }
     }

@@ -3,6 +3,7 @@ mod commit;
 mod files;
 mod graph;
 mod inspection;
+mod leaks;
 mod reply;
 mod review;
 mod ship;

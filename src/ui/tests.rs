@@ -19,6 +19,7 @@ mod find_text;
 mod jump;
 mod keys;
 mod layout;
+mod leaks;
 mod live_chat;
 mod onboarding;
 mod preferences;
@@ -2677,6 +2678,9 @@ export function total(cart: Cart) {
     #[cfg(unix)]
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("commits-")) {
         return commit_files::shots(&mut draw);
+    }
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("leaks-")) {
+        return leaks::shots(&mut draw);
     }
     #[cfg(unix)]
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("push-")) {

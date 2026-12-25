@@ -10,6 +10,7 @@ mod model;
 mod news;
 mod process;
 mod provider;
+mod secrets;
 pub mod sleep;
 mod store;
 mod text;

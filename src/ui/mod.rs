@@ -92,7 +92,7 @@ enum Message {
     Saved(usize, PathBuf, Reply<Document>),
     UpdatedDocs(usize, u64, Vec<(PathBuf, Reply<Document>)>),
     Texture(PathBuf, bool, Reply<image::RgbaImage>),
-    Committed(workspace::commit::Order, Reply<Option<String>>),
+    Committed(workspace::commit::Order, Reply<workspace::commit::Done>),
     Pushed(Box<workspace::push::Order>, Reply<workspace::push::Done>),
     /// Whether an earlier push is on the server now, and whether that was the last look.
     Landed(PathBuf, workspace::push::Plan, workspace::push::There, bool),

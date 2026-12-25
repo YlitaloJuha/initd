@@ -1,4 +1,5 @@
 """Commit and push made-up keys in a temporary repository. Each must be stopped."""
+import json
 import os
 from pathlib import Path
 import shutil
@@ -6,41 +7,9 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-# In parts, so that this file passes the check itself.
-MIX = "Zq7Rk2Wm9Xc4Vb8Nj3Lp6Tf1Hd5Gs0Ya"
-HEX = "3f9a1c7e5b2d8046" * 4
-SECRETS = {
-    "AWS access key ID": "ASIA" + "QWERTYUIOPASDFGH",
-    "AWS secret key": 'aws_secret_access_key = "' + MIX + 'Kq3Wz8Pm"',
-    "Anthropic key": "sk-ant-" + "api03-" + MIX,
-    "OpenAI key": "sk-" + "proj-" + MIX,
-    "GitHub token": "ghp_" + MIX + "Ab12",
-    "GitLab token": "glpat-" + MIX[:20],
-    "Slack token": "xoxb-" + "123456789012-" + MIX,
-    "Discord webhook": "https://discord.com/api/" + "webhooks/123456789012345678/" + MIX,
-    "Google key": "AIza" + MIX + "abc",
-    "Azure key": "AccountKey=" + MIX * 2,
-    "Stripe key": "sk_live_" + MIX,
-    "npm token": "npm_" + MIX + "Ab12",
-    "PyPI token": "pypi-" + MIX * 2,
-    "crates.io token": "cio" + MIX,
-    "Hugging Face token": "hf_" + MIX,
-    "SendGrid key": "SG." + MIX[:22] + "." + MIX,
-    "Telegram token": "1234567890:" + "AA" + MIX + "a",
-    "DigitalOcean token": "dop_v1_" + HEX,
-    "Shopify token": "shpat_" + HEX[:32],
-    "signed token (JWT)": "eyJ" + MIX + ".eyJ" + MIX + "." + MIX,
-    "private key": "-----BEGIN OPENSSH " + "PRIVATE KEY-----\n" + MIX * 2 + "\n",
-    "password in an address": "postgres://admin:" + "hunter2@db.company.com/live",
-    "password or token": 'let api_key: &str = "' + MIX + '";',
-}
-FINE = """
-AKIAIOSFODNN7EXAMPLE is the sample of AWS. ghp_abc and sk-proj-fakekey are too short.
------BEGIN RSA PRIVATE KEY----- alone holds nothing.
-https://user:pass@host/a and https://me:hunter2@example.com and https://me:${TOKEN}@git.company.com
-password = "correct horse battery staple"; token = "token-name-in-the-settings"; secret: "${{secrets.DEPLOY_KEY_2}}"
-51f802dde1f5c8b0567696fe2fb85b74d1159c7c sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=
-"""
+SAMPLES = json.loads((ROOT / "scripts/key-samples.json").read_text(encoding="utf-8"))
+SECRETS = {kind: "".join(parts) for kind, parts in SAMPLES["found"].items()}
+FINE = "\n".join(SAMPLES["fine"]) + "\n"
 
 
 def main():

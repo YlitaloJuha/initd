@@ -65,6 +65,7 @@ fn only_a_build_that_may_push_shows_the_way_to_it() -> Result<()> {
         straight: true,
         anyway: Some(push::Found::made_up(&plan)),
         plan: *plan,
+        fine: Default::default(),
     };
     assert_eq!(push::push(&order, &false.into()).is_ok(), offered);
     assert_eq!(tip(&server, "main").is_some(), offered);
@@ -82,7 +83,7 @@ fn a_branch_is_pushed_only_by_the_button_and_never_unasked_to_main() -> Result<(
         "The server is empty. This becomes its first branch.",
     );
     label_pos(&out, "../server");
-    label_pos(&out, "Not checked for keys and passwords");
+    assert!(!shows(&out, "Not checked for keys and passwords"));
     label_pos(&out, "5 changed files stay here, not committed.");
     assert_eq!(tip(&server, "main"), None);
     press(&mut app, &ctx, SIZE, &format!("Push {all} commits"));
@@ -206,12 +207,13 @@ fn a_tick_and_a_find_are_only_for_what_was_on_the_screen() -> Result<()> {
             plan: *plan,
             straight: true,
             anyway: None,
+            fine: Default::default(),
         };
         app.pushed(&ctx, Box::new(order), Ok(push::Done::Held(found)));
         Ok(())
     };
     found(&mut app)?;
-    label_pos(&now(&mut app, &ctx, SIZE), "1a2b3c4 .env:1 a key");
+    label_pos(&now(&mut app, &ctx, SIZE), "1a2b3c4   .env:1   a key");
     press(&mut app, &ctx, SIZE, "Close dialog");
     app.open_push(&ctx, shop.clone());
     wait_for(&mut app, &ctx, "Push anyway");

@@ -12,5 +12,6 @@ Reports about the editor, installers, provider integrations, automations, browse
 
 - Review the project and provider permissions before starting an agent. Inspect commands, file access and browser requests before approving them.
 - Git worktrees separate checked-out files. They share repository metadata and do not sandbox commands. Review scheduled prompts and folders before enabling unattended work.
+- initd looks for keys and passwords before you commit or push with it. It knows common formats only and does not see what an agent or a terminal pushes. Replace a key that was pushed, even if you removed it later.
 - Local history and attachments are unencrypted. Review screenshots and tool output before sharing. Provider requests are subject to the selected provider’s data policies.
 - Use the [official releases](https://github.com/YlitaloJuha/initd/releases) and compare installer SHA-256 values with the published checksums. A checksum alone cannot verify the publisher. Keep operating system protections enabled.

@@ -2,10 +2,14 @@
 //! What is new is asked from the server, because the last fetch may be weeks old.
 use super::{
     changes, history,
+    leaks::{self, Report},
     own_git::{self, Env, OwnGit, known_as},
     process, trees,
 };
-use crate::provider::interaction::visible;
+use crate::{
+    provider::interaction::visible,
+    secrets::{Fine, Id},
+};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::HashMap,
@@ -15,11 +19,11 @@ use std::{
 };
 
 /// Reads the commits that are about to leave this computer and names each key or password in
-/// them with its commit, file and line.
-type Check = fn(&Path, &[String], &AtomicBool) -> Result<Vec<String>>;
+/// them with its commit, file and line, and what it could not read.
+type Check = fn(&Path, &[String], &Fine, &AtomicBool) -> Result<Report>;
 
-/// The secrets plan puts its reader here. Until then no release offers a push.
-const CHECK: Option<Check> = None;
+/// Without it no release offers a push.
+const CHECK: Option<Check> = Some(leaks::commits);
 pub(crate) const CHECKED: bool = CHECK.is_some();
 
 /// Whether this build may push at all.
@@ -192,9 +196,14 @@ fn shown(remote: &str, listed: bool) -> String {
 #[derive(Clone, Debug)]
 pub(crate) struct Found {
     plan: Box<Plan>,
-    pub lines: Vec<String>,
+    pub report: Report,
 }
 impl Found {
+    /// Returns whether there is still something to look at.
+    pub fn forget(&mut self, id: Id) -> bool {
+        self.report.forget(id);
+        !self.report.clear()
+    }
     pub fn is_for(&self, plan: &Plan) -> bool {
         self.plan.same(plan)
     }
@@ -202,7 +211,7 @@ impl Found {
     pub fn made_up(plan: &Plan) -> Self {
         Self {
             plan: Box::new(plan.clone()),
-            lines: vec!["1a2b3c4 .env:1 a key".into()],
+            report: leaks::made_up(),
         }
     }
 }
@@ -215,6 +224,7 @@ pub(crate) struct Order {
     pub straight: bool,
     /// Push although the check found this.
     pub anyway: Option<Found>,
+    pub fine: Fine,
 }
 
 #[derive(Debug)]
@@ -469,10 +479,10 @@ fn push_with(order: &Order, env: Env, check: Option<Check>, stop: &AtomicBool) -
     );
     let agreed = order.anyway.as_ref().is_some_and(|f| f.is_for(plan));
     if let Some(check) = check.filter(|_| !agreed) {
-        let lines = check(root, &plan.ids(), stop)?;
-        if !lines.is_empty() {
+        let report = check(root, &plan.ids(), &order.fine, stop)?;
+        if !report.clear() {
             let plan = Box::new(plan.clone());
-            return Ok(Done::Held(Found { plan, lines }));
+            return Ok(Done::Held(Found { plan, report }));
         }
     }
     ensure!(!stop.load(Ordering::Acquire), "Stopped.");
@@ -632,6 +642,7 @@ mod tests {
                 plan,
                 straight: true,
                 anyway: None,
+                fine: Fine::default(),
             }
         }
         fn push(&self, plan: Plan) -> Result<Done> {
@@ -795,9 +806,9 @@ mod tests {
         assert_eq!(shop.on_server("main"), before);
 
         // The remote gets another address while the commits are checked.
-        let check: Check = |root, _, _| {
+        let check: Check = |root, _, _, _| {
             fixture_git(root, &["remote", "set-url", "origin", "../fork"])?;
-            Ok(vec![])
+            Ok(Report::default())
         };
         order.straight = true;
         let done = push_with(&order, own_git::shell(), Some(check), &false.into())?;
@@ -1017,19 +1028,19 @@ mod tests {
         // Every commit goes through the check, also one that a later one took back.
         let commits = plan.commits.iter().map(|c| c.0.clone()).collect::<Vec<_>>();
         static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
-        let check: Check = |_, commits, _| {
+        let check: Check = |_, commits, _, _| {
             *SEEN.lock().unwrap() = commits.to_vec();
-            Ok(vec!["1a2b3c4 .env:1 a key".into()])
+            Ok(leaks::made_up())
         };
         let mut order = shop.order(*plan);
         let go = |order: &Order| push_with(order, own_git::shell(), Some(check), &false.into());
         let Done::Held(found) = go(&order)? else {
             panic!("the check found a key");
         };
-        assert_eq!(found.lines.len(), 1);
+        assert_eq!(found.report.leaks.len(), 1);
         assert_eq!(*SEEN.lock().unwrap(), commits);
         assert_eq!(shop.on_server("fix"), None);
-        let failed: Check = |_, _, _| bail!("The check failed.");
+        let failed: Check = |_, _, _, _| bail!("The check failed.");
         assert!(push_with(&order, own_git::shell(), Some(failed), &false.into()).is_err());
         assert_eq!(shop.on_server("fix"), None);
         // "Push anyway" is for those commits. One more is checked like any other.
