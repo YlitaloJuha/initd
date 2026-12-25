@@ -281,3 +281,14 @@ fn old_copies_are_not_deleted_while_something_needs_them() -> Result<()> {
     assert!(!lock.exists());
     Ok(())
 }
+
+#[test]
+fn a_folder_comes_back_where_the_reply_put_a_link() -> Result<()> {
+    let p = Project::new("mkdir data; echo Base > data/x")?;
+    let before = p.files();
+    let id = p.reply("rm -r data; mkdir ../other; echo Other > ../other/x; ln -s ../other data")?;
+    assert!(p.undo(&id, false)?.is_empty());
+    assert_eq!(p.files(), before);
+    assert_eq!(fs::read_to_string(p.root.join("../other/x"))?, "Other\n");
+    Ok(())
+}

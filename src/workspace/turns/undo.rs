@@ -252,17 +252,20 @@ impl Place<'_> {
                 .as_ref()
                 .is_some_and(|g| gone(g) || self.made.contains(name))
         };
+        let path = self.root.join(name);
+        let mut found = there(&path);
         for name in above(name) {
             let Some(meta) = there(&self.root.join(name))? else {
                 break;
             };
-            ensure!(
-                meta.is_dir() || freed(name),
-                "Its folder was replaced since."
-            );
+            if !meta.is_dir() {
+                ensure!(freed(name), "Its folder was replaced since.");
+                // Where a link leads is not the file.
+                found = Ok(None);
+                break;
+            }
         }
-        let path = self.root.join(name);
-        match (there(&path)?, from, to) {
+        match (found?, from, to) {
             (None, None, _) => Ok(true),
             (None, _, None) => Ok(false),
             (None, ..) => bail!("It was deleted since."),
