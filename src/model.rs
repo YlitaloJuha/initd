@@ -847,7 +847,11 @@ impl Session {
     // Freeze the same excerpt for preview and enqueue. Never relay tools,
     // agent logs, reasoning, attachments, or text before a clear boundary.
     pub fn chat_draft(&self, order: &Order) -> Draft {
-        let mut draft = self.draft.clone();
+        self.addressed_draft(self.draft.clone(), order)
+    }
+
+    /// The same for a text that is not in the message box.
+    pub fn addressed_draft(&self, mut draft: Draft, order: &Order) -> Draft {
         let to = order.primary();
         draft.peer = None;
         if let Some(peer) = crate::coordination::invited(&draft.text, to)

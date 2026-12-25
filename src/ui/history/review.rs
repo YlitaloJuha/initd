@@ -1,9 +1,10 @@
 //! Uncommitted changes in one repository. They follow each refresh of the
 //! working folder.
-use super::comments::{self, Go, Notes};
+use super::comments::Notes;
 use super::commit::{Ask, Draft};
 use super::diff::Page;
 use super::files::{Files, Listing};
+use super::outbox::Offer;
 use super::*;
 use crate::review::{self, Source, Subject};
 
@@ -40,7 +41,7 @@ impl Review {
         draft: &mut Draft,
         unsaved: &[PathBuf],
         off: Option<&str>,
-        notes: &mut Notes,
+        (notes, offer): (&mut Notes, &Offer),
     ) -> Option<Ask> {
         let repo = ex.workspace.repos.iter().find(|r| r.root == self.root);
         let Some(repo) = repo else {
@@ -102,11 +103,7 @@ impl Review {
             let edited: Vec<_> = edited.map(|(_, f)| f.as_str()).collect();
             let order = draft.show(ui, repo, &partly, &edited, off);
             ui.separator();
-            if comments::written(notes.list).next().is_some() {
-                let open: Vec<_> = ex.workspace.repos.iter().map(|r| &*r.root).collect();
-                go = comments::bar(ui, notes, &open);
-                ui.separator();
-            }
+            go = offer.show(ui, notes);
             let rest = egui::UiBuilder::new()
                 .max_rect(ui.available_rect_before_wrap())
                 .layout(egui::Layout::top_down(egui::Align::Min));
@@ -146,13 +143,9 @@ impl Review {
             });
             order
         });
-        match go {
-            Some(Go::Jump(id)) => return Some(Ask::Jump(id)),
-            Some(Go::Delete(id)) => {
-                notes.list.retain(|c| c.id != id);
-                notes.changed = true;
-            }
-            None => {}
+        let go = go.or_else(|| offer.pressed(notes));
+        if let Some(go) = go {
+            return Some(Ask::Comments(go));
         }
         order.inner.map(Ask::Commit).or(refresh)
     }

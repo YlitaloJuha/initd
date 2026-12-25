@@ -93,6 +93,8 @@ enum Message {
     UpdatedDocs(usize, u64, Vec<(PathBuf, Reply<Document>)>),
     Texture(PathBuf, bool, Reply<image::RgbaImage>),
     Committed(workspace::commit::Order, Reply<Option<String>>),
+    /// Where the lines of comments are, just before they are sent.
+    Looked(Reply<Vec<crate::review::Found>>),
     Restored(String, bool, Reply<workspace::turns::Outcome>),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -303,6 +305,7 @@ pub struct App {
     /// The repositories where files of a reply are being put back.
     undoing: Option<Vec<PathBuf>>,
     drafts: HashMap<PathBuf, history::Draft>,
+    outbox: history::Outbox,
     explorer: HashMap<usize, Explorer>,
     tab: Tab,
     sidebar: bool,
@@ -386,6 +389,7 @@ impl App {
             past: None,
             undoing: None,
             drafts: Default::default(),
+            outbox: Default::default(),
             explorer: HashMap::new(),
             tab: Tab::Files,
             sidebar: true,
@@ -708,6 +712,7 @@ impl App {
             match m {
                 Message::Trees(result) => self.tree_result(ctx, result),
                 Message::Committed(order, result) => self.committed(ctx, order, result),
+                Message::Looked(result) => self.looked(ctx, result),
                 Message::Restored(id, redo, result) => self.restored(ctx, &id, redo, result),
                 Message::Imported(p, result) => self.stats.finish_import(p, result),
                 Message::Quota(result) => self.stats.finish_quota(result),
@@ -1185,7 +1190,7 @@ impl App {
             draft: s.chat_draft(&order),
             order,
         };
-        self.send(pending, enqueue)?;
+        self.send(self.desk.active, pending, enqueue)?;
         self.desk.session_mut().draft = Draft::default();
         self.focus_prompt = true;
         self.notice.clear();
@@ -1194,11 +1199,11 @@ impl App {
         Ok(())
     }
 
-    /// Starts a finished prompt in the open chat, or adds it to the queue. Messages and comments
+    /// Starts a finished prompt in a chat, or adds it to the queue. Messages and comments
     /// on changes both come through here, so this is the place to check them for secrets. An
     /// error leaves everything as it was.
-    fn send(&mut self, pending: Pending, enqueue: bool) -> Result<()> {
-        let s = self.desk.session();
+    fn send(&mut self, i: usize, pending: Pending, enqueue: bool) -> Result<()> {
+        let s = &self.desk.sessions[i];
         if !pending.order.clear {
             Prepared::from(&pending, s, &self.setup.info)?;
             if let Some(guest) = pending.guest() {
@@ -1209,11 +1214,8 @@ impl App {
                 Prepared::from(&guest, s, &self.setup.info)?;
             }
         }
-        let idle = !self.jobs.contains_key(&self.desk.active)
-            && s.queue.is_empty()
-            && !s.interrupted
-            && !s.paused;
-        if !enqueue && self.prompt_must_wait() {
+        let idle = !self.jobs.contains_key(&i) && s.queue.is_empty() && !s.interrupted && !s.paused;
+        if !enqueue && self.must_wait(i) {
             let queue = shortcut("Enter");
             bail!(if s.paused {
                 format!(
@@ -1223,7 +1225,7 @@ impl App {
                 format!("A turn is running. Press {queue} to queue this prompt.")
             });
         }
-        let s = self.desk.session_mut();
+        let s = &mut self.desk.sessions[i];
         if enqueue {
             s.push(pending)?;
             // On an idle chat the prompt waits for Send now or Enter.
@@ -1310,7 +1312,10 @@ impl App {
     /// Whether Enter would leave the prompt waiting. Then only Ctrl+Enter
     /// adds it, so nothing is queued without the user choosing to.
     pub(super) fn prompt_must_wait(&self) -> bool {
-        self.jobs.contains_key(&self.desk.active) || self.desk.session().must_wait()
+        self.must_wait(self.desk.active)
+    }
+    fn must_wait(&self, i: usize) -> bool {
+        self.jobs.contains_key(&i) || self.desk.sessions[i].must_wait()
     }
     fn prepare(&self, i: usize, pending: &Pending) -> Result<Prepared> {
         let s = &self.desk.sessions[i];

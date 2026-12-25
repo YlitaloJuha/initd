@@ -210,7 +210,13 @@ impl Desk {
     // Snapshot once for preview, queue and automation. The empty ID is the
     // provider's CLI default, separate from any explicitly selected model.
     pub fn chat_order(&self, s: &Session) -> crate::model::Order {
+        self.order_on(s, s.order.route)
+    }
+
+    /// The same for a prompt to another provider than the one of the chat.
+    pub fn order_on(&self, s: &Session, route: Route) -> crate::model::Order {
         let mut order = self.skills.order(s);
+        order.route = route;
         for p in crate::model::BOTH {
             let i = p as usize;
             let profile = &mut order.profiles[i];

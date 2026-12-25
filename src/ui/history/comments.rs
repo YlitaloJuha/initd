@@ -1,4 +1,5 @@
 //! Comments on the lines of a diff, from the box between the lines to the list of all of them.
+use super::outbox::Go;
 use super::*;
 use crate::review::{self, Comment, Place, Subject};
 use egui::{Key, Modifiers};
@@ -7,6 +8,8 @@ use egui::{Key, Modifiers};
 pub(super) struct Notes<'a> {
     pub(super) list: &'a mut Vec<Comment>,
     pub(super) changed: bool,
+    /// By the person, not because the file changed.
+    pub(super) edited: bool,
     /// Nothing can be edited while the files are looked at before sending.
     pub(super) locked: bool,
     /// The keys for the send button were pressed.
@@ -41,6 +44,7 @@ impl<'a> Notes<'a> {
         Self {
             list,
             changed: false,
+            edited: false,
             locked: false,
             send: false,
         }
@@ -134,7 +138,7 @@ impl<'a> Notes<'a> {
                 if focus {
                     resp.request_focus();
                 }
-                self.changed |= resp.changed();
+                self.edited |= resp.changed();
             });
             let full = c.trim(room);
             if full || c.text.len() + 4 > review::TEXT.min(room) {
@@ -144,12 +148,6 @@ impl<'a> Notes<'a> {
         });
         exit
     }
-}
-
-/// What the list of all comments asks for.
-pub(super) enum Go {
-    Jump(u64),
-    Delete(u64),
 }
 
 /// Such as “3 comments in 2 repositories”.
@@ -164,8 +162,14 @@ pub(super) fn total(list: &[Comment]) -> String {
     }
 }
 
-/// How many comments there are, with a list of them. `open` are the repositories of the chat.
-pub(super) fn all(ui: &mut Ui, list: &[Comment], open: &[&Path], locked: bool) -> Option<Go> {
+/// Whether a comment is on something in these folders. Others cannot be sent.
+pub(super) fn within(folders: &[PathBuf], c: &Comment) -> bool {
+    folders.iter().any(|f| trees::overlap(f, &c.subject.root))
+}
+
+/// How many comments there are, with a list of them. `folders` are those of the chat.
+pub(super) fn all(ui: &mut Ui, notes: &Notes, folders: &[PathBuf]) -> Option<Go> {
+    let list = &*notes.list;
     let font = FontId::proportional(13.);
     let button = chrome::control(ui, Some(Icon::Chat), &total(list), colors().fg, true, font);
     let mut go = None;
@@ -183,7 +187,8 @@ pub(super) fn all(ui: &mut Ui, list: &[Comment], open: &[&Path], locked: bool) -
             }
             ScrollArea::vertical().max_height(320.).show(ui, |ui| {
                 for root in &roots {
-                    let here = open.contains(root);
+                    let own = || written(list).filter(|c| c.subject.root == *root);
+                    let here = own().any(|c| within(folders, c));
                     if roots.len() > 1 || !here {
                         let gone = if here {
                             ""
@@ -194,32 +199,8 @@ pub(super) fn all(ui: &mut Ui, list: &[Comment], open: &[&Path], locked: bool) -
                         ui.label(label(format!("  {}{gone}", file_name(root))))
                             .on_hover_text(root.display().to_string());
                     }
-                    for c in written(list).filter(|c| c.subject.root == *root) {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 0.;
-                            let found = chrome::Found {
-                                lead: format!("{}, {}", c.subject.file, c.lines.name()),
-                                text: c.text.split_whitespace().collect::<Vec<_>>().join(" "),
-                                hit: 0..0,
-                            };
-                            let row = vec2(ui.available_width() - 28., 30.);
-                            let row = ui.allocate_ui(row, |ui| {
-                                ui.add_enabled_ui(here, |ui| {
-                                    chrome::found_row(ui, None, &found, None, false)
-                                })
-                            });
-                            if row.inner.inner.clicked() {
-                                go = Some(Go::Jump(c.id));
-                                ui.close();
-                            }
-                            let hint = format!("Delete the comment on {}", found.lead);
-                            let delete = ui.add_enabled_ui(!locked, |ui| {
-                                Icon::Close.button(ui, 24., false, &hint)
-                            });
-                            if delete.inner.clicked() {
-                                go = Some(Go::Delete(c.id));
-                            }
-                        });
+                    for c in own() {
+                        go = row(ui, c, here, notes.locked).or(go.take());
                     }
                 }
             });
@@ -227,19 +208,39 @@ pub(super) fn all(ui: &mut Ui, list: &[Comment], open: &[&Path], locked: bool) -
     go
 }
 
-/// The row below the lines, with what can be done with all comments.
-pub(super) fn bar(ui: &mut Ui, notes: &Notes, open: &[&Path]) -> Option<Go> {
-    let row = vec2(ui.available_width(), 28.);
-    let across = egui::Layout::left_to_right(egui::Align::Center);
-    let bar = ui.allocate_ui_with_layout(row, across, |ui| {
-        let go = all(ui, notes.list, open, notes.locked);
-        if notes.full() {
-            let text = "There is no room for more comments. Send these first.";
-            ui.add(egui::Label::new(label(text).color(colors().warn)).truncate());
+fn row(ui: &mut Ui, c: &Comment, here: bool, locked: bool) -> Option<Go> {
+    let mut go = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.;
+        let changed = if c.place == Place::Changed {
+            " (changed)"
+        } else {
+            ""
+        };
+        let found = chrome::Found {
+            lead: format!("{}, {}{changed}", c.subject.file, c.lines.name()),
+            text: c.text.split_whitespace().collect::<Vec<_>>().join(" "),
+            hit: 0..0,
+        };
+        let size = vec2(ui.available_width() - 28., 30.);
+        let row = ui.allocate_ui(size, |ui| {
+            ui.add_enabled_ui(here, |ui| chrome::found_row(ui, None, &found, None, false))
+        });
+        if row.inner.inner.clicked() {
+            go = Some(Go::Jump(c.id));
+            ui.close();
         }
-        go
+        let hint = format!(
+            "Delete the comment on {}, {}",
+            c.subject.file,
+            c.lines.name()
+        );
+        let delete = ui.add_enabled_ui(!locked, |ui| Icon::Close.button(ui, 24., false, &hint));
+        if delete.inner.clicked() {
+            go = Some(Go::Delete(c.id));
+        }
     });
-    bar.inner
+    go
 }
 
 impl App {
@@ -249,58 +250,13 @@ impl App {
         let Some(c) = comments.find(|c| c.id == id).cloned() else {
             return;
         };
-        if self
-            .review
-            .as_ref()
-            .is_none_or(|r| r.root != c.subject.root)
-        {
-            self.review_file(&c.subject.root.join(&c.subject.file));
+        let root = &c.subject.root;
+        if self.dialog != Dialog::Review || self.review.as_ref().is_none_or(|r| r.root != *root) {
+            self.review_file(&root.join(&c.subject.file));
         }
-        if let Some(review) = &mut self.review {
-            review.files.jump(&c);
+        match &mut self.review {
+            Some(review) => review.files.jump(&c),
+            None => self.notice = format!("{} is no longer open.", file_name(root)),
         }
     }
-
-    /// The line above the message box while comments wait to be sent.
-    pub(in crate::ui) fn unsent(&self, ui: &mut Ui) -> Option<Unsent> {
-        let i = self.desk.active;
-        let list = &self.desk.sessions[i].comments;
-        written(list).next()?;
-        let text = format!("{} not sent", total(list));
-        let repos = self.explorer.get(&i).map(|ex| &ex.workspace.repos);
-        let open = |c: &&Comment| {
-            let mut repos = repos.into_iter().flatten();
-            repos.any(|repo| repo.root == c.subject.root)
-        };
-        let first = written(list).find(open);
-        let line = ui.horizontal(|ui| {
-            let button = if first.is_some() {
-                ui.button("Show comments")
-            } else {
-                let hint = "Their folder is not in this chat any more.";
-                ui.button("Delete comments").on_hover_text(hint)
-            };
-            ui.add(egui::Label::new(label(&text)).truncate())
-                .on_hover_text(text);
-            let ask = first.map_or(Unsent::Delete, |c| Unsent::Show(c.id));
-            button.clicked().then_some(ask)
-        });
-        line.inner
-    }
-
-    pub(in crate::ui) fn answer_unsent(&mut self, ctx: &Context, ask: &Unsent) {
-        match ask {
-            Unsent::Show(id) => self.show_comment(*id),
-            Unsent::Delete => {
-                self.desk.session_mut().comments.clear();
-                self.changed(ctx);
-            }
-        }
-    }
-}
-
-/// What the line above the message box asks for.
-pub(in crate::ui) enum Unsent {
-    Show(u64),
-    Delete,
 }

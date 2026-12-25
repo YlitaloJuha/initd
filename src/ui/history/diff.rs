@@ -638,7 +638,7 @@ impl Diff {
         }
         if let Some(index) = gone {
             notes.list.remove(index);
-            notes.changed = true;
+            notes.edited = true;
         }
     }
 }

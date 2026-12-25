@@ -33,6 +33,8 @@ mod reply_changes;
 #[cfg(unix)]
 mod saving;
 mod search;
+#[cfg(unix)]
+mod send_comments;
 mod session_projects;
 #[cfg(any(windows, target_os = "macos"))]
 mod side_panel;

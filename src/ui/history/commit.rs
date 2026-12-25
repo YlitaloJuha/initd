@@ -1,5 +1,5 @@
 //! Choosing changed files and committing them.
-use super::{comments::Notes, files::Files, *};
+use super::{comments::Notes, files::Files, outbox::Go, *};
 use crate::workspace::commit::{self, Order, Stamp};
 use std::{
     collections::BTreeSet,
@@ -12,8 +12,7 @@ use std::{
 pub(super) enum Ask {
     Refresh,
     Commit(Order),
-    /// To this comment, in whatever repository.
-    Jump(u64),
+    Comments(Go),
 }
 
 /// A commit being prepared for one repository. It outlives the dialog.
@@ -194,6 +193,7 @@ impl App {
         if let Some(review) = &self.review {
             let draft = self.drafts.entry(review.root.clone()).or_default();
             draft.keep(&review.changes);
+            self.outbox.opened();
             self.dialog = Dialog::Review;
         }
     }
@@ -208,16 +208,23 @@ impl App {
         let undoing = "Off while files are put back in this folder.";
         let off = self.worker(root);
         let off = off.or_else(|| self.undoing(root).then(|| undoing.into()));
+        let offer = self.offer(ctx);
         let draft = self.drafts.entry(review.root.clone()).or_default();
         let ex = &self.explorer[&i];
         let mut notes = Notes::new(&mut self.desk.sessions[i].comments);
-        let ask = review.show(ui, ex, draft, &unsaved, off.as_deref(), &mut notes);
-        let changed = notes.changed;
+        notes.locked = offer.looking;
+        let ask = review.show(
+            ui,
+            ex,
+            draft,
+            &unsaved,
+            off.as_deref(),
+            (&mut notes, &offer),
+        );
+        let (changed, edited) = (notes.changed, notes.edited);
+        let mut go = None;
         match ask {
-            Some(Ask::Jump(id)) => {
-                self.review = Some(review);
-                return self.show_comment(id);
-            }
+            Some(Ask::Comments(ask)) => go = Some(ask),
             Some(Ask::Refresh) => self.refresh(ctx, i),
             Some(Ask::Commit(order)) => {
                 let stop = Arc::new(AtomicBool::new(false));
@@ -230,10 +237,16 @@ impl App {
             }
             None => {}
         }
-        if changed {
+        self.review = Some(review);
+        if edited {
+            self.outbox.forget();
+        }
+        if changed || edited {
             self.changed(ctx);
         }
-        self.review = Some(review);
+        if let Some(go) = go {
+            self.comments(ctx, go);
+        }
     }
 
     pub(super) fn unsaved(&self) -> Vec<PathBuf> {

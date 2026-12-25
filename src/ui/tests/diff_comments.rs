@@ -179,8 +179,8 @@ fn several_lines_are_chosen_by_dragging_or_with_shift() -> Result<()> {
     assert!(labels(&out).contains(&"Comment on lines 4 to 7".into()));
     send_events(&mut app, &ctx, typed("Why four?"));
 
-    comment(&mut app, &ctx, "+// line 9", "One");
-    let at = beside(&mut app, &ctx, "+// line 12");
+    comment(&mut app, &ctx, "+// line 8", "One");
+    let at = beside(&mut app, &ctx, "+// line 10");
     let t = ctx.input(|i| i.time);
     click_at(&mut app, &ctx, at, t + 0.1, Modifiers::SHIFT);
     now(&mut app, &ctx, SIZE);
@@ -189,7 +189,7 @@ fn several_lines_are_chosen_by_dragging_or_with_shift() -> Result<()> {
         .iter()
         .map(|c| c.lines.new.unwrap())
         .collect();
-    assert_eq!(ranges, [(4, 7), (10, 10), (10, 13)]);
+    assert_eq!(ranges, [(4, 7), (9, 9), (9, 11)]);
     Ok(())
 }
 

@@ -84,7 +84,8 @@ pub(crate) fn editing_queue(ctx: &Context, s: &mut Session) -> bool {
     editing
 }
 
-pub(super) fn edited(ctx: &Context, s: &Session) -> bool {
+/// Whether a waiting prompt is being edited, which holds the queue.
+pub(crate) fn edited(ctx: &Context, s: &Session) -> bool {
     ctx.data(|d| d.get_temp::<Option<Edit>>(id(s)).is_some())
 }
 
