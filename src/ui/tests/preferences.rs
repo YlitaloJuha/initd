@@ -319,14 +319,21 @@ fn about_shows_the_version_owner_and_credits_at_minimum_size() -> Result<()> {
     for text in [
         concat!("Version ", env!("CARGO_PKG_VERSION")),
         "© 2026 Juha Ylitalo",
-        "initd on GitHub",
-        "Licenses and notices",
-        "JetBrains Mono license",
-        "Inter license",
-        "Lucide icon licenses",
+        "GitHub",
     ] {
         label_pos(&out, text);
     }
+    click(&mut app, &ctx, size, label_pos(&out, "Licenses"));
+    settled(&mut app, &ctx, size, 1.);
+    let out = settled(&mut app, &ctx, size, 1.5);
+    for text in ["initd", "JetBrains Mono", "Lucide"] {
+        label_pos(&out, text);
+    }
+    assert!(!mentions(&out, "SIL OPEN FONT LICENSE"));
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Inter"));
+    assert!(mentions(&out, "SIL OPEN FONT LICENSE"));
+    app.leave_page(&ctx);
+    let out = settled(&mut app, &ctx, size, 2.5);
     let out = click(&mut app, &ctx, size, label_pos(&out, "Providers"));
     assert!(app.dialog == Dialog::Setup);
     click(&mut app, &ctx, size, settings_close_pos(&out));
@@ -355,11 +362,7 @@ fn about_update_results_keep_the_check_button_and_credits_in_place() -> Result<(
             app.initd_check_failed = failed;
             app.desk.news.app.latest = latest.map(str::to_owned);
             let out = render(&mut app, &ctx, size, 0.3 + i as f64 * 0.2);
-            for name in [
-                "Check for updates now",
-                "Licenses and notices",
-                "JetBrains Mono license",
-            ] {
+            for name in ["Check for updates", "Check daily", "Licenses"] {
                 assert_eq!(
                     label_pos(&out, name),
                     label_pos(&baseline, name),
@@ -383,8 +386,8 @@ fn initd_update_controls_share_one_opt_in() -> Result<()> {
     assert!(app.desk.news.app.daily);
     app.dialog = Dialog::About;
     let out = settled(&mut app, &ctx, size, 0.6);
-    label_pos(&out, "Check for updates now");
-    click(&mut app, &ctx, size, label_pos(&out, toggle));
+    label_pos(&out, "Check for updates");
+    click(&mut app, &ctx, size, label_pos(&out, "Check daily"));
     assert!(!app.desk.news.app.daily);
     assert!(!app.desk.news.watch);
     app.tx
@@ -392,7 +395,7 @@ fn initd_update_controls_share_one_opt_in() -> Result<()> {
         .unwrap();
     app.messages(&ctx);
     let out = render(&mut app, &ctx, size, 1.);
-    label_pos(&out, "initd 100.0.0 is available · View release");
+    label_pos(&out, "100.0.0 is out");
     app.tx.send(Message::InitdVersion(None)).unwrap();
     app.messages(&ctx);
     assert!(app.initd_check_failed && app.desk.news.app.available().is_some());
@@ -406,12 +409,7 @@ fn manual_initd_check_works_with_automatic_checks_disabled() -> Result<()> {
     let size = [790, 570];
     app.dialog = Dialog::About;
     let out = settled(&mut app, &ctx, size, 0.);
-    click(
-        &mut app,
-        &ctx,
-        size,
-        label_pos(&out, "Check for updates now"),
-    );
+    click(&mut app, &ctx, size, label_pos(&out, "Check for updates"));
     assert!(app.desk.news.app.checked.is_some());
     for _ in 0..220 {
         app.messages(&ctx);
@@ -863,6 +861,13 @@ pub(super) fn pictures(
             notifications::attach(&mut app, true);
             shot(&mut app, "notifications-blocked")?;
         }
+        app.dialog = Dialog::About;
+        shot(&mut app, "about")?;
+        app.page = Some(settings::Page::Licenses);
+        shot(&mut app, "licenses")?;
+        app.page = None;
+        app.desk.news.app.latest = Some("0.4.0".into());
+        shot(&mut app, "about-update")?;
         app.dialog = Dialog::None;
         clicks.enable_accesskit();
         app.dock.loaded_browser("https://example.org/");

@@ -12,6 +12,7 @@ pub(super) enum Page {
     Suggestions,
     /// How learning works.
     Learning,
+    Licenses,
 }
 
 impl Page {
@@ -19,6 +20,7 @@ impl Page {
         match self {
             Self::Provider(..) | Self::Notes(_) => Dialog::Setup,
             Self::Rules | Self::Suggestions | Self::Learning => Dialog::Learning,
+            Self::Licenses => Dialog::About,
         }
     }
 
@@ -29,6 +31,7 @@ impl Page {
             Self::Rules => "Project rules".into(),
             Self::Suggestions => "Suggest rules".into(),
             Self::Learning => "How learning works".into(),
+            Self::Licenses => "Licenses".into(),
             Self::Notes(Some(p)) => format!("{} release notes", p.name()),
         }
     }
@@ -89,6 +92,7 @@ impl App {
                     Page::Rules => self.learning_page(ui, ctx, false),
                     Page::Suggestions => self.learning_page(ui, ctx, true),
                     Page::Learning => self.learning_help(ui),
+                    Page::Licenses => about::licenses(ui),
                 });
         });
         self.sheet = sheet;
