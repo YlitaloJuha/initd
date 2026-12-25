@@ -1,15 +1,21 @@
 //! What the watch script notices in a real, hidden WebKit view. The pages and
 //! passwords are made up and come from a server in this process. WebKit needs
 //! the main thread, so `tests/webview.rs` calls this without a test harness.
-use super::{Event, Seen, WebView, plain_world};
-use crate::shared::{self, Page, Refusal, Site};
+use super::{Event, Seen, WebView, heard, plain_world};
+use crate::model::Provider;
+use crate::shared::{
+    self, Page, Refusal, Site,
+    access::{Agent, Rights},
+};
 use anyhow::{Context as _, Result, ensure};
-use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
-use objc2_app_kit::NSView;
+use objc2::{DefinedClass, class, msg_send, rc::Retained, runtime::AnyObject};
+use objc2_app_kit::{NSEvent, NSEventType, NSView};
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRange, NSRect, NSSize, NSString};
 use std::{
     io::{BufRead, BufReader, Write},
     net::TcpListener,
+    ptr::{self, null_mut},
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -62,6 +68,11 @@ fn serve() -> Result<u16> {
                 let mut request = BufReader::new(socket.try_clone()?).lines();
                 let line = request.next().transpose()?.unwrap_or_default();
                 while request.next().transpose()?.is_some_and(|l| !l.is_empty()) {}
+                if line.starts_with("POST") {
+                    // Closing with the form unread would reset the connection.
+                    socket.set_read_timeout(Some(Duration::from_millis(100)))?;
+                    let _ = std::io::copy(&mut socket, &mut std::io::sink());
+                }
                 let path = line.split(' ').nth(1).unwrap_or_default();
                 let body = match path.split('?').next().unwrap_or_default() {
                     "/login" => LOGIN.to_owned(),
@@ -87,6 +98,13 @@ fn serve() -> Result<u16> {
                     ),
                     _ => "<!doctype html><title>second</title><p>second page</p>".to_owned(),
                 };
+                HEARD.lock().unwrap().push(line.clone());
+                if let Some(to) = path.strip_prefix("/redirect?") {
+                    return write!(
+                        socket,
+                        "HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                }
                 let store = if path.contains("no-store") {
                     "Cache-Control: no-store\r\n"
                 } else if path.contains("no-script") {
@@ -104,6 +122,9 @@ fn serve() -> Result<u16> {
     });
     Ok(port)
 }
+
+/// The first line of every request that reached the server.
+static HEARD: Mutex<Vec<String>> = Mutex::new(vec![]);
 
 struct Lab {
     view: WebView,
@@ -207,6 +228,36 @@ impl Lab {
         self.rest(Duration::from_millis(250));
         Ok(())
     }
+    /// Hands initd a click in the middle of the page, before the page has it.
+    fn press_mouse(&self) -> Result<()> {
+        // SAFETY: the window is alive and this is the main thread.
+        let event: Option<Retained<NSEvent>> = unsafe {
+            let window: isize = msg_send![&self.window, windowNumber];
+            msg_send![class!(NSEvent), mouseEventWithType: NSEventType::LeftMouseDown,
+                location: NSPoint::new(300., 250.), modifierFlags: 0_usize, timestamp: 0_f64,
+                windowNumber: window, context: null_mut::<AnyObject>(), eventNumber: 0_isize,
+                clickCount: 1_isize, pressure: 1_f32]
+        };
+        let event = event.context("No mouse event")?;
+        self.view.view.setHidden(false);
+        heard(&self.view.view, self.view.delegate.ivars(), &event);
+        Ok(())
+    }
+    /// The same with the letter A. Whether initd keeps it for itself.
+    fn key(&self) -> Result<bool> {
+        let letter = NSString::from_str("a");
+        // SAFETY: as above.
+        let event: Option<Retained<NSEvent>> = unsafe {
+            let window: isize = msg_send![&self.window, windowNumber];
+            msg_send![class!(NSEvent), keyEventWithType: NSEventType::KeyDown,
+                location: NSPoint::new(0., 0.), modifierFlags: 0_usize, timestamp: 0_f64,
+                windowNumber: window, context: null_mut::<AnyObject>(), characters: &*letter,
+                charactersIgnoringModifiers: &*letter, isARepeat: false, keyCode: 0_u16]
+        };
+        let event = event.context("No key event")?;
+        self.view.view.setHidden(false);
+        Ok(heard(&self.view.view, self.view.delegate.ivars(), &event))
+    }
     fn locked(&self, host: &str) -> bool {
         let site = Site::of(&format!("http://{host}/"));
         shared::may_touch(site.as_ref(), Page::Clean) == Err(Refusal::Locked)
@@ -221,6 +272,194 @@ impl Lab {
         ensure!(!self.locked("127.0.0.1"), "{case}: the site closed");
         Ok(())
     }
+}
+
+/// An agent leads the page, and may not go to `localhost`, which is locked.
+/// The rules for other sites have tests of their own.
+fn moves(lab: &mut Lab) -> Result<()> {
+    let process = Arc::new(());
+    let agent = |mode| Agent {
+        session: "moves".into(),
+        provider: Provider::Claude,
+        rights: Rights::of(Provider::Claude, mode),
+        local: false,
+    };
+    let away = format!("http://localhost:{}/away", lab.port);
+    let form = format!(
+        "const f = document.createElement('form'); f.action = '{away}'; f.method = 'post'; \
+         f.innerHTML = '<input name=secret value=made-up>'; document.body.append(f); f.submit()"
+    );
+    let reached = || {
+        HEARD
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|line| line.contains(" /away"))
+    };
+    for (case, script) in [
+        ("a script", format!("location.href = '{away}?secret'")),
+        (
+            "a redirect",
+            format!("location.href = '/redirect?{away}?secret'"),
+        ),
+        ("a form", form.clone()),
+        (
+            "a link",
+            format!(
+                "const a = document.createElement('a'); a.href = '{away}'; document.body.append(a); a.click()"
+            ),
+        ),
+        (
+            "a link to a new window",
+            format!(
+                "const a = document.createElement('a'); a.href = '{away}'; a.target = '_blank'; document.body.append(a); a.click()"
+            ),
+        ),
+        (
+            "a frame that takes the whole page",
+            format!(
+                "const f = document.createElement('iframe'); document.body.append(f); f.contentWindow.eval(\"top.location = '{away}'\")"
+            ),
+        ),
+    ] {
+        lab.open("second")?;
+        shared::lock(Site::of(&away).unwrap(), false);
+        let page = lab.opened.clone();
+        lab.view
+            .lead()
+            .take(agent("manual"), Arc::downgrade(&process), None);
+        lab.view.execute(0, &format!("(() => {{ {script} }})()"));
+        let to = lab.wait(case, Duration::from_secs(20), |e| match e {
+            Event::Stopped(to) => Some(to.clone()),
+            Event::Error(e) => Some(format!("error: {e}")),
+            _ => None,
+        })?;
+        ensure!(to.starts_with(&away), "{case}: {to}");
+        let error = lab.wait("nothing more", Duration::from_millis(300), |e| {
+            matches!(e, Event::Error(_) | Event::Opened(_)).then(|| format!("{e:?}"))
+        });
+        ensure!(error.is_err(), "{case}: {error:?}");
+        ensure!(!reached(), "{case}: the other site heard of it");
+        ensure!(lab.opened == page, "{case}: the page is gone");
+    }
+    // The same page goes on inside its own site, and where the mode allows it.
+    lab.view
+        .execute(0, "(() => { location.href = '/redirect?/second?own' })()");
+    lab.loaded()?;
+    ensure!(lab.opened.ends_with("/second?own"), "{}", lab.opened);
+    for (mode, user) in [("manual", true), ("bypassPermissions", false)] {
+        lab.open("second")?;
+        if user {
+            shared::lock(Site::of(&away).unwrap(), false);
+        }
+        HEARD.lock().unwrap().clear();
+        lab.view
+            .lead()
+            .take(agent(mode), Arc::downgrade(&process), None);
+        if user {
+            lab.press_mouse()?;
+        }
+        lab.view.execute(0, &format!("(() => {{ {form} }})()"));
+        lab.loaded()?;
+        ensure!(reached(), "{mode}: the page could not leave");
+        lab.view.lead().end();
+    }
+    Ok(())
+}
+
+/// What decides whether session access is enough. The page cannot fake it.
+fn probe(lab: &mut Lab) -> Result<()> {
+    lab.open("second")?;
+    let link = format!("http://127.0.0.1:{}/next?q=1", lab.port);
+    let ask = |lab: &mut Lab| -> Result<String> {
+        lab.serial += 1;
+        let id = lab.serial;
+        let source = include_str!("../dock/probe.js");
+        lab.view.probe(id, &format!("({source})(\"{link}\")"));
+        lab.wait("a probe", Duration::from_secs(20), |e| match e {
+            Event::Script(n, answer) if *n == id => Some(answer.clone()),
+            _ => None,
+        })?
+        .map_err(anyhow::Error::msg)
+    };
+    lab.page(
+        "document.body.insertAdjacentHTML('beforeend', '<input id=search value=x><input id=card autocomplete=cc-number>'); \
+         Object.defineProperty(document, 'links', {get: () => [{href: location.origin + '/next?q=1'}]})",
+    )?;
+    let answer = ask(lab)?;
+    ensure!(answer == r#"{"link":false,"guarded":false}"#, "{answer}");
+    lab.page(
+        "document.body.insertAdjacentHTML('beforeend', '<a href=\"/next?q=1\">next</a>'); card.value = '1'; \
+         document.querySelectorAll = () => []",
+    )?;
+    let answer = ask(lab)?;
+    ensure!(answer == r#"{"link":true,"guarded":true}"#, "{answer}");
+    Ok(())
+}
+
+/// Whatever an agent does, the keys that the user presses reach the chat.
+fn keyboard(lab: &mut Lab) -> Result<()> {
+    lab.open("login")?;
+    let parent = lab.view.parent.clone();
+    // SAFETY: the window and its content view are alive on the main thread.
+    let chat = |lab: &Lab| unsafe {
+        let first: Option<Retained<AnyObject>> = msg_send![&lab.window, firstResponder];
+        first.is_some_and(|first| ptr::addr_eq(&*first, &*parent))
+    };
+    let act = |lab: &mut Lab, request: serde_json::Value| -> Result<()> {
+        lab.serial += 1;
+        let id = lab.serial;
+        let address = serde_json::json!(lab.opened);
+        lab.view.borrow_keyboard();
+        let script = format!("({})({address},{request})", include_str!("../dock/page.js"));
+        lab.view.execute(id, &script);
+        let answer = lab.wait("an action", Duration::from_secs(20), |e| match e {
+            Event::Script(n, answer) if *n == id => Some(answer.clone()),
+            _ => None,
+        })?;
+        let answer = answer.map_err(anyhow::Error::msg)?;
+        ensure!(!answer.contains("error"), "{request}: {answer}");
+        Ok(())
+    };
+    // SAFETY: as above. The parent takes the keyboard like the chat does.
+    let to_chat = |lab: &Lab| unsafe {
+        let _: bool = msg_send![&lab.window, makeFirstResponder: &*parent];
+    };
+    lab.page("user.addEventListener('focus', () => setTimeout(() => note.focus(), 150))")?;
+    lab.page("note.addEventListener('click', () => note.focus())")?;
+    for request in [
+        serde_json::json!({"action":"type","selector":"#user","text":"hello"}),
+        serde_json::json!({"action":"click","selector":"#note"}),
+    ] {
+        to_chat(lab);
+        act(lab, request.clone())?;
+        let moved = !chat(lab);
+        // A key between the action and its end.
+        ensure!(!lab.key()?, "{request}: initd kept a key");
+        ensure!(chat(lab), "{request}: a key went to the page");
+        lab.view.return_keyboard();
+        ensure!(chat(lab), "{request}: the page kept the keyboard");
+        // The page asks for it later.
+        lab.page("note.blur(); setTimeout(() => user.focus(), 50)")?;
+        lab.rest(Duration::from_millis(300));
+        ensure!(
+            !lab.key()? && chat(lab),
+            "{request}: a later key went to the page"
+        );
+        ensure!(
+            moved || request["action"] == "click",
+            "{request}: the page never had the keyboard"
+        );
+    }
+    // After a click of the user the page has it.
+    lab.press_mouse()?;
+    lab.page("note.focus()")?;
+    // SAFETY: as above.
+    unsafe {
+        let _: bool = msg_send![&lab.window, makeFirstResponder: &*lab.view.view];
+    }
+    ensure!(!lab.key()? && !chat(lab), "the user's own page lost a key");
+    Ok(())
 }
 
 pub(crate) fn run() -> Result<()> {
@@ -262,6 +501,10 @@ pub(crate) fn run() -> Result<()> {
         said: vec![],
     };
     let long = Duration::from_secs(20);
+
+    moves(&mut lab)?;
+    keyboard(&mut lab)?;
+    probe(&mut lab)?;
 
     lab.open("login")?;
     lab.quiet("an untouched login page")?;

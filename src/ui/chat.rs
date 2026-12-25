@@ -238,6 +238,9 @@ fn provider_request(
         }
         ui.add(egui::Label::new(line).wrap());
     }
+    if let Some(note) = &request.note {
+        ui.add(egui::Label::new(label(note)).wrap());
+    }
     // A double-click must not also allow the request that takes its place.
     let repeated = !question && repeated(ui);
     let response = request.answer();
@@ -254,12 +257,16 @@ fn provider_request(
         }
         let run = (request.covers.is_some())
             .then(|| ui.add_enabled(told.is_empty(), Button::new("Allow for this run")));
-        for button in [Some(&no), Some(&yes), run.as_ref()].into_iter().flatten() {
+        let session = request.session.then(|| ui.button("Allow for this session"));
+        for button in [Some(&no), Some(&yes), run.as_ref(), session.as_ref()]
+            .into_iter()
+            .flatten()
+        {
             keyboard.visit(ui, button, button.rect);
         }
-        (no, yes, run)
+        (no, yes, run, session)
     });
-    let (no, yes, run) = buttons.inner;
+    let (no, yes, run, session) = buttons.inner;
     let (mut typing, mut pointed) = (false, false);
     if let Some(reason) = &mut request.reason {
         let hint = format!("Tell {} what to change", provider.name());
@@ -286,6 +293,8 @@ fn provider_request(
         response
     } else if run.is_some_and(|run| run.clicked()) && !repeated {
         Some(Reply::ApproveRun)
+    } else if session.is_some_and(|session| session.clicked()) && !repeated {
+        Some(Reply::ApproveSession)
     } else {
         None
     }
@@ -819,7 +828,10 @@ impl App {
             let tall = self.session_jobs(index).any(|job| {
                 job.sides.iter().any(|side| {
                     side.requests.front().is_some_and(|r| {
-                        !r.questions.is_empty() || r.covers.is_some() || r.plan.is_some()
+                        !r.questions.is_empty()
+                            || r.covers.is_some()
+                            || r.note.is_some()
+                            || r.plan.is_some()
                     })
                 })
             });
@@ -1117,6 +1129,8 @@ impl App {
                     }
                     if let Some(answer) = shown.inner {
                         requests.pop_front().unwrap().respond(answer);
+                        // initd's own questions are read in the next frame.
+                        ctx.request_repaint();
                     } else {
                         waiting |= keyboard.was_here;
                         self.asking = self.asking.or(keyboard.here.then_some(this));

@@ -1672,7 +1672,9 @@ impl App {
                 {
                     "Skipped · unrestricted access".into()
                 } else {
-                    match s.push(a.task.clone()) {
+                    let mut task = a.task.clone();
+                    task.order.scheduled = true;
+                    match s.push(task) {
                         Ok(()) => "Queued".into(),
                         Err(e) => e.to_string(),
                     }
@@ -1731,6 +1733,8 @@ impl App {
         }
         let before = self.activity();
         self.dispatch(ctx);
+        #[cfg(any(windows, target_os = "macos"))]
+        self.serve_agents(ctx);
         self.alert(ctx, &before);
         self.poll_sleep(ctx);
         let closing = ctx.input(|i| i.viewport().close_requested());
@@ -1791,7 +1795,7 @@ impl App {
         #[cfg(any(windows, target_os = "macos"))]
         self.dock.finish(
             ctx,
-            &self.desk.session().id,
+            Some(&self.desk.session().id),
             self.covered() || egui::Popup::is_any_open(ctx),
         );
     }

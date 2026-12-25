@@ -38,7 +38,7 @@ fn mode(id: &str) -> (Icon, &'static str) {
         ),
         "danger-full-access" | "bypassPermissions" => (
             Icon::ShieldOff,
-            "Allow commands and edits without approval prompts.",
+            "Run commands and edits and read your shared browser tab without asking.",
         ),
         _ => (Icon::Lock, "Check the provider’s available permissions."),
     }

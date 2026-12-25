@@ -235,7 +235,7 @@ impl Turn {
                     runtime.servers.push(("initd_chat", chat_host(grant)?));
                 }
                 if let Some(grant) = browser {
-                    let host = Host::start(grant, self.provider)?;
+                    let host = Host::start(grant, self.provider, &self.profile.mode)?;
                     runtime.servers.push(("initd_browser", host));
                 }
                 if let Some(grant) = code {

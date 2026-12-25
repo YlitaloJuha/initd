@@ -1,5 +1,6 @@
 // Called through ExecuteScript with JSON arguments. The MCP interface never
-// accepts arbitrary JavaScript. webview/watch.js closes the page to agents
+// accepts arbitrary JavaScript. initd cuts the text again, after it has hidden
+// what an agent should not see. webview/watch.js closes the page to agents
 // once a password is entered, before any of this runs.
 (expected, request) => {
     try {
@@ -36,7 +37,7 @@
             selector: locator(el),
             tag: el.localName,
             label: (el.getAttribute("aria-label") || el.getAttribute("placeholder") ||
-                    (el.matches("input,textarea") ? "" : el.innerText) || "").trim().slice(0, 96)
+                    (el.matches("input,textarea") ? "" : el.innerText) || "").trim().slice(0, 400)
         });
         switch (request.action) {
             case "pick": {
@@ -54,8 +55,8 @@
                     if (visible(el)) controls.push(info(el));
                     if (controls.length >= 100) break;
                 }
-                return {title:document.title.slice(0,256), url:location.origin+location.pathname,
-                    text:(document.body?.innerText || "").slice(0,12000), controls};
+                return {title:document.title.slice(0,1000), url:location.origin+location.pathname,
+                    text:(document.body?.innerText || "").slice(0,40000), controls};
             }
             case "scroll":
                 window.scrollBy({left:request.x,top:request.y,behavior:"instant"});

@@ -325,7 +325,7 @@ fn browser_controls_fit_beside_the_address_and_copy_the_loaded_one() -> Result<(
 }
 
 #[test]
-fn browser_agent_switch_only_shares_the_visible_tab() -> Result<()> {
+fn browser_agent_switch_shares_one_tab_until_it_or_the_session_closes() -> Result<()> {
     use crate::browser_tools::Grant;
     let (_dir, mut app, ctx) = app()?;
     ctx.enable_accesskit();
@@ -339,7 +339,7 @@ fn browser_agent_switch_only_shares_the_visible_tab() -> Result<()> {
     assert!(Grant::for_turn(&session).is_none());
     let out = click(&mut app, &ctx, size, agent);
     assert!(Grant::for_turn(&session).is_some());
-    label_pos(&out, "Main chat · approval required for each action");
+    label_pos(&out, "Shared with the main chat · Questions appear there");
     let reopened = click(&mut app, &ctx, size, settings);
     assert_eq!(agent, label_pos(&reopened, "Agent"));
     click(&mut app, &ctx, size, agent);
@@ -347,14 +347,40 @@ fn browser_agent_switch_only_shares_the_visible_tab() -> Result<()> {
     click(&mut app, &ctx, size, settings);
     click(&mut app, &ctx, size, agent);
     assert!(Grant::for_turn(&session).is_some());
+    // Another tab or session in front, or no panel, only makes the page wait.
+    app.dock.toggle();
+    render(&mut app, &ctx, size, 2.2);
+    assert!(Grant::for_turn(&session).is_some());
+    app.dock.toggle();
+    render(&mut app, &ctx, size, 2.3);
     app.dock.launch(dock::Launch::Notes);
     render(&mut app, &ctx, size, 2.5);
+    assert!(Grant::for_turn(&session).is_some());
+    app.new_chat(&ctx, false);
+    settled(&mut app, &ctx, size, 2.6);
+    assert!(Grant::for_turn(&session).is_some());
+    let place = crate::shared::access::Place::of("https://example.org/").unwrap();
+    crate::shared::access::allow(&session, Provider::Claude, place);
+    app.close_tab(&ctx, 0);
     assert!(Grant::for_turn(&session).is_none());
-    let out = click(&mut app, &ctx, size, label_pos(&out, "Browser"));
+    assert!(crate::shared::access::given(&session).is_empty());
+
+    let session = app.desk.session().id.clone();
+    app.dock.loaded_browser("https://example.org/");
+    let out = settled(&mut app, &ctx, size, 3.);
     let out = click(&mut app, &ctx, size, button_pos(&out, "Browser settings"));
     click(&mut app, &ctx, size, label_pos(&out, "Agent"));
     assert!(Grant::for_turn(&session).is_some());
-    app.new_chat(&ctx, false);
+    frame_at_scale(
+        &mut app,
+        &ctx,
+        size,
+        5.,
+        vec![key_with(Key::W, true, command())],
+        1.,
+        command(),
+    );
+    settled(&mut app, &ctx, size, 5.1);
     assert!(Grant::for_turn(&session).is_none());
     Ok(())
 }
@@ -371,7 +397,7 @@ fn browser_actions_wait_for_an_answer_about_the_page_they_were_asked_on() -> Res
     let out = click(&mut app, &ctx, size, button_pos(&out, "Browser settings"));
     click(&mut app, &ctx, size, label_pos(&out, "Agent"));
     let grant = Grant::for_turn(&app.desk.session().id).context("Not shared")?;
-    let host = Host::start(&grant, Provider::Claude)?;
+    let host = Host::start(&grant, Provider::Claude, "manual")?;
     let address = host.config["env"]["INITD_BROWSER_CONNECTION"]
         .as_str()
         .unwrap();
@@ -379,22 +405,23 @@ fn browser_actions_wait_for_an_answer_about_the_page_they_were_asked_on() -> Res
         bail!("{address}");
     };
     // What the provider's tool process does with one action.
-    let ask = || -> Result<_> {
+    let ask = |action: Action| -> Result<_> {
         let mut socket = std::net::TcpStream::connect(format!("127.0.0.1:{port}"))?;
         socket.set_read_timeout(Some(Duration::from_secs(25)))?;
         socket.write_all(uuid::Uuid::parse_str(id)?.as_bytes())?;
         socket.read_exact(&mut [0; 16])?;
-        let selector = "#pay".into();
-        serde_json::to_writer(&socket, &Action::Click { selector })?;
+        serde_json::to_writer(&socket, &action)?;
         socket.write_all(b"\n")?;
         Ok(socket)
     };
-    let shown = |app: &mut App| {
+    let pay = || Action::Click {
+        selector: "#pay".into(),
+    };
+    let shown = |app: &mut App, button: &str| {
         let deadline = Instant::now() + Duration::from_secs(25);
         loop {
             let out = render(app, &ctx, size, ctx.input(|i| i.time) + 0.1);
-            if shows(&out, "Click #pay") {
-                // It moves up once the idle status above it is gone.
+            if shows(&out, button) {
                 return settled(app, &ctx, size, ctx.input(|i| i.time) + 0.1);
             }
             assert!(Instant::now() < deadline, "The request never appeared");
@@ -406,15 +433,61 @@ fn browser_actions_wait_for_an_answer_about_the_page_they_were_asked_on() -> Res
         std::io::BufReader::new(socket).read_line(&mut line)?;
         Ok(serde_json::from_str(&line)?)
     };
-    let socket = ask()?;
-    let out = shown(&mut app);
-    label_pos(&out, "Claude request");
-    label_pos(&out, "Allow once");
-    click(&mut app, &ctx, size, label_pos(&out, "Deny"));
-    assert_eq!(answer(socket)?, Err("User declined.".into()));
+    // Nobody can be asked without a turn.
+    let socket = ask(pay())?;
+    let deadline = Instant::now() + Duration::from_secs(25);
+    socket.set_nonblocking(true)?;
+    while socket.peek(&mut [0]).is_err() {
+        render(&mut app, &ctx, size, ctx.input(|i| i.time) + 0.1);
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+    socket.set_nonblocking(false)?;
+    assert!(answer(socket)?.unwrap_err().contains("turn has ended"));
 
-    let socket = ask()?;
-    shown(&mut app);
+    running(&mut app, &ctx, Provider::Claude, vec![], 0);
+    let socket = ask(pay())?;
+    let out = shown(&mut app, "Waiting for your answer");
+    label_pos(&out, "Claude requests permission");
+    label_pos(&out, "Click #pay\nhttps://example.org/");
+    label_pos(&out, "Allow once");
+    assert!(!shows(&out, "Allow for this session"));
+    app.hide_chat = true;
+    let t = ctx.input(|i| i.time);
+    let out = settled(&mut app, &ctx, size, t + 0.1);
+    click(&mut app, &ctx, size, label_pos(&out, "Show question"));
+    assert!(!app.hide_chat);
+    let out = shown(&mut app, "Deny");
+    click(&mut app, &ctx, size, label_pos(&out, "Deny"));
+    render(&mut app, &ctx, size, ctx.input(|i| i.time) + 0.1);
+    assert!(answer(socket)?.unwrap_err().contains("The user declined."));
+
+    // An answer for the session is listed, and can be taken back.
+    let socket = ask(Action::Navigate {
+        url: "https://docs.example.org/".into(),
+    })?;
+    let out = shown(&mut app, "Allow for this session");
+    click(
+        &mut app,
+        &ctx,
+        size,
+        label_pos(&out, "Allow for this session"),
+    );
+    render(&mut app, &ctx, size, ctx.input(|i| i.time) + 0.1);
+    assert!(answer(socket)?.is_ok());
+    let session = app.desk.session().id.clone();
+    assert_eq!(crate::shared::access::given(&session).len(), 1);
+    let t = ctx.input(|i| i.time);
+    let out = settled(&mut app, &ctx, size, t + 0.1);
+    let settings = button_pos(&out, "Browser settings");
+    let out = click(&mut app, &ctx, size, settings);
+    let remove = "Remove Claude · Read https://docs.example.org";
+    click(&mut app, &ctx, size, button_pos(&out, remove));
+    assert!(crate::shared::access::given(&session).is_empty());
+    click(&mut app, &ctx, size, settings);
+
+    let socket = ask(pay())?;
+    shown(&mut app, "Allow once");
     let focus = key_with(Key::L, true, command());
     let t = ctx.input(|i| i.time);
     frame_at_scale(&mut app, &ctx, size, t + 0.1, vec![focus], 1., command());
@@ -518,13 +591,16 @@ fn browser_settings_persist_and_plain_text_searches_only_on_submit() -> Result<(
         size,
         label_pos(&out, "Session-only cookies"),
     );
-    assert!(app.desk.session_cookies);
+    assert!(app.desk.session_cookies && !app.desk.local_pages);
+    let local = label_pos(&out, "Local pages without asking");
+    let out = click(&mut app, &ctx, size, local);
+    assert!(app.desk.local_pages);
     click(&mut app, &ctx, size, label_pos(&out, "DuckDuckGo"));
     assert_eq!(app.desk.search_engine, SearchEngine::DuckDuckGo);
     let focus = key_with(Key::L, true, command());
-    frame_at_scale(&mut app, &ctx, size, 1., vec![focus], 1., command());
-    frame(&mut app, &ctx, size, 1.1, typed("asdasdasd"));
-    let out = frame_at_scale(&mut app, &ctx, size, 1.2, vec![], 1., command());
+    frame_at_scale(&mut app, &ctx, size, 3., vec![focus], 1., command());
+    frame(&mut app, &ctx, size, 3.1, typed("asdasdasd"));
+    let out = frame_at_scale(&mut app, &ctx, size, 3.2, vec![], 1., command());
     label_pos(&out, "asdasdasd");
     let go = button_pos(&out, "Go to address");
     let badge = label_pos(&out, "Shift+B");
@@ -535,6 +611,6 @@ fn browser_settings_persist_and_plain_text_searches_only_on_submit() -> Result<(
     assert!(app.save_now());
     let desk = saved(app)?;
     assert_eq!(desk.search_engine, SearchEngine::DuckDuckGo);
-    assert!(desk.session_cookies);
+    assert!(desk.session_cookies && desk.local_pages);
     Ok(())
 }

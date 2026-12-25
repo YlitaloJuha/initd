@@ -377,6 +377,9 @@ pub struct Order {
     // `/clear` waits its turn in the queue and never reaches a provider.
     #[serde(default)]
     pub clear: bool,
+    // A schedule sent it, so nobody may be there to watch or answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scheduled: bool,
 }
 impl Order {
     pub fn new(route: Route) -> Self {
@@ -385,6 +388,7 @@ impl Order {
             profiles: BOTH.map(Profile::new),
             compact: false,
             clear: false,
+            scheduled: false,
         }
     }
 

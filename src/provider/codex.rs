@@ -1043,6 +1043,22 @@ fn receive_frame(
     Ok(false)
 }
 
+/// initd answers for these tools itself, so Codex must not ask as well. It
+/// waits a little longer than a question may stay open.
+#[cfg(any(windows, target_os = "macos"))]
+fn server_config(name: &str, mut server: Value) -> Value {
+    let (tools, mode) = match name {
+        "initd_chat" => (&["chat_history", "chat_search", "chat_wait"][..], "writes"),
+        "initd_browser" => (&crate::browser_tools::TOOLS[..], "approve"),
+        _ => return server,
+    };
+    for tool in tools {
+        server["tools"][tool]["approval_mode"] = json!(mode);
+    }
+    server["tool_timeout_sec"] = json!(610);
+    server
+}
+
 pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runtime) -> Result<()> {
     configure(t, &mut cmd);
     let mut pipe = Pipe::spawn(&mut cmd)?;
@@ -1061,15 +1077,8 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
         let request = {
             let mut request = request;
             for (name, server) in &servers {
-                request["params"]["config"]["mcp_servers"][*name] = server.clone();
-                if *name == "initd_chat" {
-                    for tool in ["chat_history", "chat_search", "chat_wait"] {
-                        request["params"]["config"]["mcp_servers"][*name]["tools"][tool]["approval_mode"] =
-                            json!("writes");
-                    }
-                    request["params"]["config"]["mcp_servers"][*name]["tool_timeout_sec"] =
-                        json!(610);
-                }
+                request["params"]["config"]["mcp_servers"][*name] =
+                    server_config(name, server.clone());
             }
             request
         };
@@ -1348,6 +1357,21 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn codex_leaves_the_questions_about_shared_tools_to_initd() {
+        let config = |name| server_config(name, json!({"command":"initd"}));
+        assert_eq!(config("initd_code"), json!({"command":"initd"}));
+        let browser = config("initd_browser");
+        for tool in crate::browser_tools::TOOLS {
+            assert_eq!(browser["tools"][tool]["approval_mode"], "approve");
+        }
+        assert!(browser["tool_timeout_sec"] == 610 && browser["command"] == "initd");
+        assert_eq!(
+            config("initd_chat")["tools"]["chat_wait"]["approval_mode"],
+            "writes"
+        );
+    }
     #[test]
     fn typed_errors_survive_a_missing_or_blank_message() {
         for (code, detail) in [
@@ -1953,19 +1977,25 @@ mod tests {
                 stream.receive(method, &params, &events, &mut queue)?;
             }
         }
+        let log = log.take();
+        // The whole app counts its questions together.
+        let asked: Vec<_> = log.iter().filter_map(|l| l.strip_prefix("ask ")).collect();
+        let [first, second] = asked[..] else {
+            panic!("{log:?}");
+        };
         assert_eq!(
-            log.take(),
+            log,
             [
                 "question Which folder?",
                 "child started",
                 "child running",
-                "ask 1",
+                &format!("ask {first}"),
                 "file a.txt",
-                "withdraw 1",
+                &format!("withdraw {first}"),
                 "child running",
-                "ask 2",
+                &format!("ask {second}"),
                 "file b.png",
-                "withdraw 2",
+                &format!("withdraw {second}"),
                 "child completed",
             ]
         );

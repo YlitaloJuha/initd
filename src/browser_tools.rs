@@ -28,7 +28,20 @@ const CODE_CONNECTION: &str = "INITD_CODE_CONNECTION";
 const MODE: &str = "--initd-browser-mcp";
 const CONNECTION: &str = "INITD_BROWSER_CONNECTION";
 const MAX_REPLY: usize = 12 * 1024 * 1024;
-const APPROVAL: Duration = Duration::from_secs(50);
+/// How long a question waits for the user. The CLIs must wait a little longer.
+const APPROVAL: Duration = Duration::from_secs(600);
+/// Calls that one CLI process can have open. The rest is turned away.
+const CALLS: usize = 16;
+/// The tools of a shared tab. The CLIs run them without a question of their
+/// own, because initd decides about each call.
+pub(crate) const TOOLS: [&str; 6] = [
+    "inspect",
+    "screenshot",
+    "navigate",
+    "click",
+    "type",
+    "scroll",
+];
 type Answer = Result<String, String>;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -76,6 +89,7 @@ impl Action {
 pub struct Request {
     pub action: Action,
     provider: Provider,
+    mode: String,
     answer: SyncSender<Answer>,
     grant: Grant,
     live: Weak<()>,
@@ -86,6 +100,17 @@ pub struct Request {
 impl Request {
     pub fn provider(&self) -> Provider {
         self.provider
+    }
+
+    /// The permission mode that the prompt was sent with.
+    pub(crate) fn mode(&self) -> &str {
+        &self.mode
+    }
+
+    /// Gone once the CLI process has ended.
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn process(&self) -> Weak<()> {
+        self.live.clone()
     }
 
     pub fn expired(&self) -> bool {
@@ -110,7 +135,7 @@ pub(crate) struct Asked {
 }
 #[cfg(test)]
 impl Asked {
-    pub(crate) fn new(action: Action) -> (Request, Self) {
+    pub(crate) fn new(action: Action, provider: Provider, mode: &str) -> (Request, Self) {
         let alive = Arc::new(());
         let gate = Arc::new(Gate {
             active: AtomicBool::new(true),
@@ -120,7 +145,8 @@ impl Asked {
         let (answer, answers) = mpsc::sync_channel(1);
         let request = Request {
             action,
-            provider: Provider::Claude,
+            provider,
+            mode: mode.into(),
             answer,
             grant: Grant(Arc::downgrade(&gate)),
             live: Arc::downgrade(&alive),
@@ -130,6 +156,8 @@ impl Asked {
         let _alive = (alive, gate);
         (request, Self { answers, _alive })
     }
+    /// The CLI took its call back.
+    pub(crate) fn cancel(self) {}
     pub(crate) fn waiting(&self) -> bool {
         matches!(self.answers.try_recv(), Err(mpsc::TryRecvError::Empty))
     }
@@ -186,7 +214,7 @@ impl Bridge {
             !grants.contains_key(session_id),
             "Another tab already has agent access"
         );
-        let (tx, rx) = mpsc::sync_channel(2);
+        let (tx, rx) = mpsc::sync_channel(CALLS);
         let gate = Arc::new(Gate {
             active: AtomicBool::new(true),
             tx,
@@ -223,21 +251,27 @@ pub(crate) struct Host {
 }
 
 impl Host {
-    pub fn start(grant: &Grant, provider: Provider) -> Result<Self> {
+    pub fn start(grant: &Grant, provider: Provider, mode: &str) -> Result<Self> {
         ensure!(grant.active(), "Agent access has been turned off");
         let shared = grant.clone();
-        let grant = grant.clone();
+        let (grant, mode) = (grant.clone(), mode.to_owned());
         host(
             MODE,
             CONNECTION,
             Duration::from_millis(60),
             move || shared.active(),
-            move |socket, live| serve(socket, &grant, live, provider),
+            move |socket, live| serve(socket, &grant, live, provider, &mode),
         )
     }
 }
 
-fn serve(mut socket: TcpStream, grant: &Grant, live: &Weak<()>, provider: Provider) -> Result<()> {
+fn serve(
+    mut socket: TcpStream,
+    grant: &Grant,
+    live: &Weak<()>,
+    provider: Provider,
+    mode: &str,
+) -> Result<()> {
     let action: Action = serde_json::from_slice(&read_line(&mut BufReader::new(&socket), 65536)?)?;
     action.validate()?;
     let client = Arc::new(());
@@ -246,6 +280,7 @@ fn serve(mut socket: TcpStream, grant: &Grant, live: &Weak<()>, provider: Provid
     let request = Request {
         action,
         provider,
+        mode: mode.to_owned(),
         answer,
         grant: grant.clone(),
         live: live.clone(),
@@ -260,8 +295,11 @@ fn serve(mut socket: TcpStream, grant: &Grant, live: &Weak<()>, provider: Provid
     gate.ctx.request_repaint();
     socket.set_nonblocking(true)?;
     let result = loop {
-        if !grant.active() || live.strong_count() == 0 || Instant::now() >= expires {
+        if !grant.active() || live.strong_count() == 0 {
             break Err("Browser access expired or was revoked".to_owned());
+        }
+        if Instant::now() >= expires {
+            break Err("Nobody answered in time. Do not retry unless the user asks.".to_owned());
         }
         match replies.recv_timeout(Duration::from_millis(75)) {
             Ok(result) => break result,
@@ -315,7 +353,7 @@ fn host(
     connection: &str,
     poll: Duration,
     open: impl Fn() -> bool + Send + 'static,
-    serve: impl Fn(TcpStream, &Weak<()>) -> Result<()> + Send + 'static,
+    serve: impl Fn(TcpStream, &Weak<()>) -> Result<()> + Send + Sync + 'static,
 ) -> Result<Host> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     listener.set_nonblocking(true)?;
@@ -339,14 +377,25 @@ fn host(
     });
     let alive = Arc::new(());
     let live = Arc::downgrade(&alive);
+    // One call can wait for the user while others are answered.
+    let serve = Arc::new(serve);
     thread::Builder::new()
         .name(format!("{mode} requests"))
         .spawn(move || {
             while live.strong_count() > 0 && open() {
                 match listener.accept() {
                     Ok((mut socket, _)) => {
-                        let _ = authenticate(&mut socket, &client_key, &server_key)
-                            .and_then(|()| serve(socket, &live));
+                        let (serve, live) = (serve.clone(), live.clone());
+                        if Arc::strong_count(&serve) > CALLS + 1 {
+                            continue;
+                        }
+                        let answer = move || {
+                            let _ = authenticate(&mut socket, &client_key, &server_key)
+                                .and_then(|()| serve(socket, &live));
+                        };
+                        let _ = thread::Builder::new()
+                            .name("tool call".into())
+                            .spawn(answer);
                     }
                     // Nothing waiting, or a passing error such as a client that left.
                     Err(_) => thread::sleep(poll),
@@ -390,7 +439,7 @@ pub(crate) fn chat_host(grant: crate::coordination::Grant) -> Result<Host> {
 fn request_host(
     mode: &str,
     connection: &str,
-    send: impl Fn(Value, SyncSender<Answer>, Weak<()>) -> bool + Send + 'static,
+    send: impl Fn(Value, SyncSender<Answer>, Weak<()>) -> bool + Send + Sync + 'static,
 ) -> Result<Host> {
     host(
         mode,

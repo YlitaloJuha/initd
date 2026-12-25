@@ -1139,6 +1139,16 @@ fn code_and_browser_share_one_provider_setup_and_revoke_separately() -> Result<(
         let shared = plan(&task)?.with_code(Some(&service));
         assert!(shared.code.is_some() && shared.browser.is_some());
         assert!(shared.turn.guidance.contains("initd_browser"));
+        task.order.scheduled = true;
+        let scheduled = plan(&task)?;
+        assert!(scheduled.browser.is_none());
+        assert!(
+            scheduled
+                .turn
+                .guidance
+                .contains("A schedule sent this prompt")
+        );
+        task.order.scheduled = false;
         let protected = plan(&task)?.with_shared_folders(&[1]);
         assert!(
             protected.turn.guidance.contains("read-only")

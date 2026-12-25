@@ -1,5 +1,6 @@
 //! Shared desktop side panel. Tabs keep their native resources when hidden.
-//! A browser grant belongs to one visible tab and one main conversation.
+//! A browser grant belongs to one tab and one main conversation. It outlives a
+//! hidden tab, but an agent gets nothing from a page the user does not see.
 mod annotation;
 mod browser;
 mod commands;
@@ -7,7 +8,8 @@ mod launcher;
 pub(super) mod preview;
 use super::*;
 use crate::browser_tools::Bridge;
-use browser::Browser;
+use crate::shared::{self, access::Rights};
+use browser::{Browser, Scene};
 pub(super) use commands::Saved;
 use egui::{Align, FontId, Layout, Rect, Sense, vec2};
 
@@ -138,9 +140,6 @@ impl Dock {
     }
     pub(super) fn toggle(&mut self) {
         self.open = !self.open;
-        if !self.open {
-            self.grant = None;
-        }
     }
     pub(super) fn launch(&mut self, what: Launch) {
         self.open = true;
@@ -448,25 +447,64 @@ impl Dock {
         }
     }
     // A native child sits above the GPU surface. Never let a hidden tab or a
-    // modal occlude egui, and invalidate grants before switching conversations.
-    pub(super) fn finish(&mut self, ctx: &Context, session: &str, modal: bool) {
+    // modal occlude egui. Without a session the whole panel is out of sight.
+    pub(super) fn finish(&mut self, ctx: &Context, session: Option<&str>, modal: bool) {
         let mut valid = false;
+        let ours = |g: &Grant| session.is_none_or(|session| g.session == session);
+        let granted = self.grant.as_ref().filter(|g| ours(g)).map(|g| g.tab);
         for p in &mut self.panes {
             for (i, t) in p.tabs.iter_mut().enumerate() {
-                let active = self.open && i == p.active;
-                let granted = active
-                    && self
-                        .grant
-                        .as_ref()
-                        .is_some_and(|g| g.tab == t.id && g.session == session);
+                let shown = session.is_some() && self.open && i == p.active;
+                let granted = granted == Some(t.id);
                 if let Some(b) = t.browser() {
-                    valid |= b.finish(ctx, active && !modal, granted);
+                    valid |= b.finish(ctx, shown, shown && !modal, granted);
                 }
             }
         }
         if !valid {
-            self.grant = None;
+            self.end_grant();
         }
+    }
+    /// The shared tab is gone, and the user's answers with it.
+    fn end_grant(&mut self) {
+        if let Some(grant) = self.grant.take() {
+            shared::access::end_session(&grant.session);
+        }
+    }
+    /// Answers the agents that use a tab here.
+    fn serve(
+        &mut self,
+        ctx: &Context,
+        front: bool,
+        wait: bool,
+        desk: &crate::store::Desk,
+        ask: &mut dyn FnMut(usize, Provider, provider::interaction::Request) -> bool,
+    ) {
+        let Some(grant) = &self.grant else {
+            return;
+        };
+        let session = desk.sessions.iter().position(|s| s.id == grant.session);
+        let tab = self.panes.iter_mut().find_map(|p| {
+            let n = p.tabs.iter().position(|t| t.id == grant.tab)?;
+            Some((n == p.active, p.tabs[n].browser()?))
+        });
+        let (Some(index), Some((active, browser))) = (session, tab) else {
+            self.end_grant();
+            return;
+        };
+        let profiles = &desk.sessions[index].order.profiles;
+        browser.tend(
+            ctx,
+            &mut Scene {
+                bridge: &grant.bridge,
+                session: &grant.session,
+                visible: front && self.open && active,
+                wait: front && wait,
+                modes: BOTH.map(|p| Rights::of(p, &profiles[p as usize].mode)),
+                local: desk.local_pages,
+                ask: &mut |p, question| ask(index, p, question),
+            },
+        );
     }
 }
 impl Pane {
@@ -570,7 +608,55 @@ fn edit_id(id: u64) -> egui::Id {
     egui::Id::new(("side-input", id))
 }
 impl App {
-    // Hide native views and revoke the agent grant before parking a session.
+    /// Runs before the frame is drawn, so that a new question shows in it.
+    pub(super) fn serve_agents(&mut self, ctx: &Context) {
+        let front = self.desk.session().id.clone();
+        let wait = self.covered() || egui::Popup::is_any_open(ctx);
+        let Self {
+            dock,
+            explorer,
+            desk,
+            jobs,
+            background_jobs,
+            ..
+        } = self;
+        let mut ask = |i, p, question| {
+            let job = jobs
+                .get_mut(&i)
+                .filter(|j| j.route.provider() == p)
+                .or_else(|| background_jobs.get_mut(&(i, p)))
+                .filter(|j| !j.stopping());
+            let Some(job) = job else {
+                return false;
+            };
+            job.sides[p as usize].requests.push_back(question);
+            true
+        };
+        let here = dock.grant.as_ref().is_some_and(|g| g.session == front);
+        dock.serve(ctx, here, wait, desk, &mut ask);
+        for parked in explorer.values_mut().filter_map(|e| e.parked.as_mut()) {
+            parked.serve(ctx, false, wait, desk, &mut ask);
+        }
+        for job in jobs.values_mut().chain(background_jobs.values_mut()) {
+            for side in &mut job.sides {
+                side.requests.retain(|request| !request.withdrawn());
+            }
+        }
+    }
+
+    /// For a session that closes. Its panel may already be out of sight.
+    pub(super) fn end_browser_access(&mut self, ctx: &Context, session: usize) {
+        shared::access::end_session(&self.desk.sessions[session].id);
+        let parked = self.explorer.get_mut(&session);
+        if self.desk.active == session {
+            self.dock.grant = None;
+        } else if let Some(dock) = parked.and_then(|e| e.parked.as_mut()) {
+            dock.grant = None;
+            dock.finish(ctx, None, true);
+        }
+    }
+
+    // Hide native views before parking a session.
     // Terminals keep running in their original project until closed.
     pub(super) fn switch_side_panel(&mut self, ctx: &Context) {
         let Some(old) = self.dock.owner else { return };
@@ -579,7 +665,7 @@ impl App {
             return;
         }
         let parent = self.dock.native_parent;
-        self.dock.finish(ctx, "", true);
+        self.dock.finish(ctx, None, true);
         let restored = self
             .explorer
             .entry(next)

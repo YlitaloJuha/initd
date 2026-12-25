@@ -2056,7 +2056,7 @@ fn timer_persists_one_occurrence_and_does_not_mix_with_pending_work() -> Result<
     let (dir, mut app, ctx) = app()?;
     let now = Local::now();
     app.desk.session_mut().folders = vec![dir.path().to_owned()];
-    let schedule = schedule_for(app.desk.session(), &now);
+    let mut schedule = schedule_for(app.desk.session(), &now);
     let mut second = schedule.clone();
     second.task.draft.text = "must be skipped".into();
     app.desk.schedules = vec![schedule.clone(), second];
@@ -2072,6 +2072,8 @@ fn timer_persists_one_occurrence_and_does_not_mix_with_pending_work() -> Result<
     )?;
     let mut restored = open(checkpoint)?;
     let desk = &restored.desk;
+    // So that it gets no tools that need someone to watch.
+    schedule.task.order.scheduled = true;
     assert_eq!(desk.session().queue, [schedule.task]);
     assert!(desk.session().paused);
     assert!(desk.schedules[0].status.ends_with("Queued"));

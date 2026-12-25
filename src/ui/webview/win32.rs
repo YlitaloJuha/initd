@@ -11,6 +11,7 @@ use std::{
     collections::VecDeque,
     path::Path,
     rc::{Rc, Weak},
+    time::Duration,
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
@@ -41,7 +42,7 @@ use windows::{
     core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR},
 };
 
-use super::{Event, Seen, browser_shortcut, password_entered, watch, web_url};
+use super::{Event, Lead, Seen, browser_shortcut, password_entered, watch, web_url};
 
 /// The one message that initd takes from a page. The watch script runs beside
 /// the page's own code here, so a page can send it too. That only closes its
@@ -89,7 +90,13 @@ struct State {
     watching: Cell<bool>,
     session_only: bool,
     page: RefCell<String>,
+    lead: Lead,
+    /// An agent acted while the keyboard was elsewhere.
+    borrowed: Cell<bool>,
 }
+
+/// A script that initd runs may count as a user's gesture for a few seconds.
+const GESTURE: Duration = Duration::from_secs(6);
 
 impl WebView {
     pub(in crate::ui) fn new(
@@ -118,6 +125,8 @@ impl WebView {
             watching: Cell::new(false),
             session_only,
             page: RefCell::default(),
+            lead: Lead::default(),
+            borrowed: Cell::new(false),
         });
         // Closing a tab may race either stage. No COM callback owns the tab.
         let weak = Rc::downgrade(&state);
@@ -175,6 +184,23 @@ impl WebView {
         }
     }
 
+    pub(in crate::ui) fn lead(&self) -> &Lead {
+        &self.state.lead
+    }
+
+    /// Before an agent acts on the page. A script can move the keyboard there.
+    pub(in crate::ui) fn borrow_keyboard(&self) {
+        let inside = unsafe { IsChild(self.state.parent, GetFocus()).as_bool() };
+        self.state.borrowed.set(!inside);
+    }
+
+    /// Afterwards the keyboard goes back to where the user left it.
+    pub(in crate::ui) fn return_keyboard(&self) {
+        if self.state.borrowed.take() {
+            self.focus_parent();
+        }
+    }
+
     pub(in crate::ui) fn navigate(&self, url: &str) {
         self.state.navigate(url);
     }
@@ -219,6 +245,11 @@ impl WebView {
             }
         }
         (back.as_bool(), forward.as_bool())
+    }
+
+    /// It shares the page's own world here, so a page can fake the answer.
+    pub(in crate::ui) fn probe(&self, id: u64, script: &str) {
+        self.execute(id, script);
     }
 
     pub(in crate::ui) fn execute(&self, id: u64, script: &str) {
@@ -375,6 +406,13 @@ impl State {
         }
     }
 
+    /// There is no other sign here that the user clicked in the page.
+    fn gesture(&self, user: BOOL) {
+        if user.as_bool() && self.lead.since().is_some_and(|t| t > GESTURE) {
+            self.lead.end();
+        }
+    }
+
     fn look(self: &Rc<Self>, done: impl FnOnce(&State, Result<Seen, String>) + 'static) {
         let weak = Rc::downgrade(self);
         let completed = ExecuteScriptCompletedHandler::create(Box::new(move |status, json| {
@@ -516,6 +554,9 @@ impl State {
                         if let Some(state) = weak.upgrade()
                             && web_url(&url)
                         {
+                            let mut gesture = BOOL::default();
+                            args.IsUserInitiated(&mut gesture)?;
+                            state.gesture(gesture);
                             state.navigate(&url);
                         }
                     }
@@ -529,9 +570,21 @@ impl State {
                 &NavigationStartingEventHandler::create(Box::new(move |_, args| {
                     if let Some(args) = args {
                         let mut uri = PWSTR::null();
-                        if args.Uri(&mut uri).is_err() || !web_url(&take_pwstr(uri)) {
+                        let url = args
+                            .Uri(&mut uri)
+                            .map(|()| take_pwstr(uri))
+                            .unwrap_or_default();
+                        if !web_url(&url) {
                             args.SetCancel(true)?;
                         } else if let Some(state) = weak.upgrade() {
+                            let mut gesture = BOOL::default();
+                            args.IsUserInitiated(&mut gesture)?;
+                            state.gesture(gesture);
+                            if state.lead.stops(&state.page.borrow(), &url) {
+                                args.SetCancel(true)?;
+                                state.send(Event::Stopped(url));
+                                return Ok(());
+                            }
                             let mut id = 0;
                             args.NavigationId(&mut id)?;
                             if state.navigation.replace(Some(id)).is_none() {

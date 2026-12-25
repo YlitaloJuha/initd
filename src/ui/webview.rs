@@ -1,6 +1,14 @@
 //! Both native engines expose the same events, navigation policy and accelerators.
-use crate::shared::{self, Site};
+use crate::shared::{
+    self, Site,
+    access::{Agent, Place},
+};
 use eframe::egui::{Context, Rect};
+use std::{
+    cell::RefCell,
+    sync::Weak,
+    time::{Duration, Instant},
+};
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(all(target_os = "macos", debug_assertions))]
@@ -34,6 +42,58 @@ pub(super) enum Event {
     Script(u64, Result<String, String>),
     Screenshot(u64, Result<Vec<u8>, String>),
     Shortcut(char),
+    /// The page wanted to take an agent to this address, where it may not go.
+    Stopped(String),
+}
+
+/// How long an agent leads a page after its last action. Until then the page
+/// may only go where the agent may.
+const LEAD: Duration = Duration::from_secs(60);
+
+/// The agent whose action the page is following. The web view asks it before
+/// anything of another address is loaded.
+#[derive(Default)]
+pub(super) struct Lead(RefCell<Option<Leader>>);
+struct Leader {
+    agent: Agent,
+    process: Weak<()>,
+    /// The user allowed this address once.
+    once: Option<Place>,
+    since: Instant,
+}
+impl Lead {
+    pub(super) fn take(&self, agent: Agent, process: Weak<()>, once: Option<&str>) {
+        self.0.replace(Some(Leader {
+            agent,
+            process,
+            once: once.and_then(Place::of),
+            since: Instant::now(),
+        }));
+    }
+    /// The user acts on the page or the toolbar.
+    pub(super) fn end(&self) {
+        self.0.take();
+    }
+    /// A stricter mode or another setting counts at once.
+    pub(super) fn update(&self, now: impl FnOnce(&Agent) -> Agent) {
+        if let Some(leader) = &mut *self.0.borrow_mut() {
+            leader.agent = now(&leader.agent);
+        }
+    }
+    fn stops(&self, from: &str, to: &str) -> bool {
+        let mut leader = self.0.borrow_mut();
+        leader.take_if(|l| l.since.elapsed() > LEAD || l.process.strong_count() == 0);
+        leader.as_ref().is_some_and(|l| {
+            let once = l.once.is_some() && l.once == Place::of(to);
+            // A closed site stays closed, also to a page the user allowed once.
+            !(l.agent.may_follow(from, to) || once && l.agent.may_follow(to, to))
+        })
+    }
+    /// How long ago the agent did something, while it leads the page.
+    #[cfg(windows)]
+    fn since(&self) -> Option<Duration> {
+        self.0.borrow().as_ref().map(|l| l.since.elapsed())
+    }
 }
 
 /// What the watch script finds in the page and its frames.
@@ -107,6 +167,39 @@ fn web_url(url: &str) -> bool {
 
 fn browser_shortcut(key: char, shift: bool) -> bool {
     matches!((key, shift), ('t' | 'w' | 'l', false) | ('b', true))
+}
+
+#[test]
+fn a_page_follows_an_agent_only_where_it_may_go() {
+    use crate::{model::Provider, shared::access::Rights};
+    use std::sync::Arc;
+    let process = Arc::new(());
+    let lead = Lead::default();
+    let agent = |mode| Agent {
+        session: "lead".into(),
+        provider: Provider::Claude,
+        rights: Rights::of(Provider::Claude, mode),
+        local: false,
+    };
+    let (here, there) = ("https://lead-here.test/", "https://lead-there.test/?q=1");
+    // The user's own page goes anywhere.
+    assert!(!lead.stops(here, there));
+    lead.take(agent("manual"), Arc::downgrade(&process), None);
+    assert!(lead.stops(here, there) && !lead.stops(here, "https://lead-here.test/next"));
+    lead.take(agent("manual"), Arc::downgrade(&process), Some(there));
+    assert!(!lead.stops(here, there) && lead.stops(here, "https://www.lead-there.test/"));
+    shared::lock(Site::of(there).unwrap(), false);
+    assert!(lead.stops(here, there));
+    shared::let_in_again(&Site::of(there).unwrap());
+    lead.take(agent("bypassPermissions"), Arc::downgrade(&process), None);
+    assert!(!lead.stops(here, there));
+    lead.update(|_| agent("manual"));
+    assert!(lead.stops(here, there));
+    lead.end();
+    assert!(!lead.stops(here, there));
+    lead.take(agent("manual"), Arc::downgrade(&process), None);
+    drop(process);
+    assert!(!lead.stops(here, there));
 }
 
 #[test]

@@ -13,8 +13,8 @@ use objc2::{
     runtime::{AnyClass, AnyObject, ProtocolObject},
 };
 use objc2_app_kit::{
-    NSBitmapImageFileType, NSBitmapImageRep, NSEvent, NSEventMask, NSEventModifierFlags, NSImage,
-    NSView,
+    NSBitmapImageFileType, NSBitmapImageRep, NSEvent, NSEventMask, NSEventModifierFlags,
+    NSEventType, NSImage, NSView,
 };
 use objc2_foundation::{
     MainThreadMarker, NSDictionary, NSError, NSKeyValueObservingOptions, NSObject,
@@ -35,7 +35,7 @@ use std::{
     rc::Rc,
 };
 
-use super::{Event, Seen, browser_shortcut, password_entered, watch, web_url};
+use super::{Event, Lead, Seen, browser_shortcut, password_entered, watch, web_url};
 
 struct State {
     ctx: egui::Context,
@@ -43,6 +43,11 @@ struct State {
     committed: Cell<bool>,
     session_only: bool,
     page: RefCell<String>,
+    lead: Lead,
+    stopped: Cell<bool>,
+    /// An agent acted while the keyboard was elsewhere, so the page may not
+    /// keep it until the user clicks there.
+    borrowed: Cell<bool>,
     /// The frames that hold the watch script, by the name each gave itself.
     frames: RefCell<Vec<(String, Retained<WKFrameInfo>)>>,
 }
@@ -54,8 +59,11 @@ impl State {
     }
 
     fn failure(&self, error: &NSError) {
-        // NSURLErrorCancelled is normal when another request supersedes a load.
-        if error.code() != -999 {
+        // NSURLErrorCancelled is normal when another request supersedes a load,
+        // and the other one when initd stopped it.
+        const INTERRUPTED: isize = 102;
+        let stopped = self.stopped.take() && error.code() == INTERRUPTED;
+        if error.code() != -999 && !stopped {
             self.send(Event::Error(error.localizedDescription().to_string()));
         }
     }
@@ -122,6 +130,13 @@ define_class!(
             // Let embedded frames use their empty document. A missing target
             // means window.open or target=_blank. Reuse this tab for web links.
             let allowed = web_url(&address) || (embedded && address == "about:blank");
+            let state = self.ivars();
+            if allowed && !embedded && state.lead.stops(&state.page.borrow(), &address) {
+                decide.call((WKNavigationActionPolicy::Cancel,));
+                state.stopped.set(true);
+                state.send(Event::Stopped(address));
+                return;
+            }
             if allowed && frame.is_some() {
                 decide.call((WKNavigationActionPolicy::Allow,));
             } else {
@@ -265,8 +280,12 @@ pub(crate) fn clear_website_data(profile: &Path, done: impl Fn() + 'static) -> a
 }
 
 fn focused(view: &WKWebView) -> bool {
+    view.window().is_some_and(|window| window.isKeyWindow()) && holds_keys(view)
+}
+
+/// Also while another app is in front, for when the user comes back.
+fn holds_keys(view: &WKWebView) -> bool {
     view.window()
-        .filter(|window| window.isKeyWindow())
         .and_then(|window| window.firstResponder())
         .and_then(|r| r.downcast::<NSView>().ok())
         .is_some_and(|r| r.isDescendantOf(view))
@@ -319,19 +338,59 @@ fn monitor(view: &Retained<WKWebView>, state: &Rc<State>) -> Option<Retained<Any
     let handler = RcBlock::new(move |ptr: NonNull<NSEvent>| {
         // The local AppKit monitor receives a live NSEvent on the main thread.
         let event = unsafe { ptr.as_ref() };
-        if let Some(state) = weak.upgrade()
-            && !view.isHidden()
-            && focused(&view)
-            && let Some(key) = shortcut(event)
-        {
-            if !event.isARepeat() {
-                state.send(Event::Shortcut(key));
-            }
-            return ptr::null_mut();
-        }
-        ptr.as_ptr()
+        let taken = weak
+            .upgrade()
+            .is_some_and(|state| heard(&view, &state, event));
+        if taken { ptr::null_mut() } else { ptr.as_ptr() }
     });
-    unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &handler) }
+    let mask = NSEventMask::KeyDown
+        | NSEventMask::LeftMouseDown
+        | NSEventMask::RightMouseDown
+        | NSEventMask::OtherMouseDown;
+    unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &handler) }
+}
+
+/// What the user does with the mouse and the keyboard, before the page gets it.
+/// Whether initd keeps the event.
+fn heard(view: &WKWebView, state: &State, event: &NSEvent) -> bool {
+    if view.isHidden() {
+        return false;
+    }
+    if event.window(view.mtm()) != view.window() {
+        return false;
+    }
+    if event.r#type() != NSEventType::KeyDown {
+        let at = view.convertPoint_fromView(event.locationInWindow(), None);
+        if view.mouse_inRect(at, view.bounds()) {
+            state.borrowed.set(false);
+            state.lead.end();
+        }
+        return false;
+    }
+    if !holds_keys(view) {
+        return false;
+    }
+    if state.borrowed.get() {
+        // AppKit asks who has the keyboard only after this.
+        give_back(view);
+        return false;
+    }
+    state.lead.end();
+    let Some(key) = shortcut(event) else {
+        return false;
+    };
+    if !event.isARepeat() {
+        state.send(Event::Shortcut(key));
+    }
+    true
+}
+
+fn give_back(view: &WKWebView) {
+    if let Some(window) = view.window()
+        && let Some(parent) = unsafe { view.superview() }
+    {
+        window.makeFirstResponder(Some(&parent));
+    }
 }
 
 fn observed_keys() -> [&'static NSString; 3] {
@@ -426,6 +485,9 @@ impl WebView {
             committed: Cell::new(false),
             session_only,
             page: RefCell::default(),
+            lead: Lead::default(),
+            stopped: Cell::new(false),
+            borrowed: Cell::new(false),
             frames: RefCell::default(),
         });
         let this = Delegate::alloc(mtm).set_ivars(state.clone());
@@ -511,10 +573,26 @@ impl WebView {
     }
 
     pub(in crate::ui) fn focus_parent(&self) {
-        if focused(&self.view)
-            && let Some(window) = self.parent.window()
-        {
-            window.makeFirstResponder(Some(&self.parent));
+        if focused(&self.view) {
+            give_back(&self.view);
+        }
+    }
+
+    pub(in crate::ui) fn lead(&self) -> &Lead {
+        &self.delegate.ivars().lead
+    }
+
+    /// Before an agent acts on the page. A script can move the keyboard there.
+    pub(in crate::ui) fn borrow_keyboard(&self) {
+        if !holds_keys(&self.view) {
+            self.delegate.ivars().borrowed.set(true);
+        }
+    }
+
+    /// Afterwards the keyboard goes back to where the user left it.
+    pub(in crate::ui) fn return_keyboard(&self) {
+        if self.delegate.ivars().borrowed.get() && holds_keys(&self.view) {
+            give_back(&self.view);
         }
     }
 
@@ -567,8 +645,34 @@ impl WebView {
     }
 
     pub(in crate::ui) fn execute(&self, id: u64, script: &str) {
+        // WebView2 returns encoded JSON. WebKit normally returns a bridged
+        // Objective-C object, so serialize the expression in the page first.
+        let js = NSString::from_str(&format!("JSON.stringify((\n{script}\n))"));
+        let completed = self.script(id);
+        unsafe {
+            self.view
+                .evaluateJavaScript_completionHandler(&js, Some(&completed))
+        }
+    }
+
+    /// Runs beside the page's own code, which cannot fake the answer.
+    pub(in crate::ui) fn probe(&self, id: u64, script: &str) {
+        let js = NSString::from_str(&format!("JSON.stringify((\n{script}\n))"));
+        let completed = self.script(id);
+        unsafe {
+            self.view
+                .evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                    &js,
+                    None,
+                    &self.world,
+                    Some(&completed),
+                )
+        }
+    }
+
+    fn script(&self, id: u64) -> RcBlock<dyn Fn(*mut AnyObject, *mut NSError)> {
         let weak = Rc::downgrade(self.delegate.ivars());
-        let completed = RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
+        RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
             let Some(state) = weak.upgrade() else { return };
             let result = if let Some(error) = unsafe { error.as_ref() } {
                 Err(error.localizedDescription().to_string())
@@ -580,14 +684,7 @@ impl WebView {
                 Err("WebKit returned no page data.".into())
             };
             state.send(Event::Script(id, result));
-        });
-        // WebView2 returns encoded JSON. WebKit normally returns a bridged
-        // Objective-C object, so serialize the expression in the page first.
-        let js = NSString::from_str(&format!("JSON.stringify((\n{script}\n))"));
-        unsafe {
-            self.view
-                .evaluateJavaScript_completionHandler(&js, Some(&completed))
-        }
+        })
     }
 
     /// Asks the page and every frame whether a password was entered. One that

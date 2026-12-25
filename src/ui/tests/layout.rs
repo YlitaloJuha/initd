@@ -54,7 +54,7 @@ fn permissions_keep_the_same_geometry_for_every_hint() -> Result<()> {
                     "never" => "Work inside the workspace. Deny requests for more access.",
                     "plan" => "Explore the project and plan changes before editing.",
                     "bypassPermissions" | "danger-full-access" => {
-                        "Allow commands and edits without approval prompts."
+                        "Run commands and edits and read your shared browser tab without asking."
                     }
                     _ => continue,
                 };
@@ -297,7 +297,7 @@ fn unrestricted_prompt_stays_compact_and_only_allow_changes_this_provider() -> R
                         m.area_rect(egui::Id::new(("dialog", "Allow unrestricted access?")))
                     })
                     .unwrap();
-                assert!(rect.height() < 325., "{rect:?}");
+                assert!(rect.height() < 360., "{rect:?}");
                 let cancel = label_pos(&out, "Cancel");
                 let allow = label_pos(&out, "Allow in this session");
                 assert!((allow.y - cancel.y).abs() < 2. && rect.bottom() - cancel.y < 48.);

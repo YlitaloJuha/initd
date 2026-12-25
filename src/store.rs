@@ -127,6 +127,9 @@ pub struct Desk {
     pub search_engine: SearchEngine,
     #[serde(default)]
     pub session_cookies: bool,
+    /// Agents may read pages from this computer without a question.
+    #[serde(default)]
+    pub local_pages: bool,
     #[serde(default)]
     pub appearance: Appearance,
     #[serde(default)]
@@ -165,6 +168,7 @@ impl Default for Desk {
             appearance: Appearance::default(),
             search_engine: SearchEngine::default(),
             session_cookies: false,
+            local_pages: false,
             themes: vec![],
             default_route: None,
             defaults: Default::default(),

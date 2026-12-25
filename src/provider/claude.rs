@@ -1003,20 +1003,28 @@ fn attach_servers(
     Ok(())
 }
 
+/// Tools that Claude does not ask about. initd answers for them itself, and
+/// only for servers that it has added.
+#[cfg(any(windows, target_os = "macos"))]
+fn allowed_tools<'a>(servers: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let tools = |server: &str| match server {
+        "initd_chat" => &["chat_history", "chat_search", "chat_wait"][..],
+        "initd_browser" => &crate::browser_tools::TOOLS,
+        _ => &[],
+    };
+    servers
+        .flat_map(|s| tools(s).iter().map(move |tool| format!("mcp__{s}__{tool}")))
+        .collect()
+}
+
 pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runtime) -> Result<()> {
     configure(t, &mut cmd);
     #[cfg(any(windows, target_os = "macos"))]
-    if runtime
-        .servers
-        .iter()
-        .any(|(name, _)| *name == "initd_chat")
     {
-        cmd.args([
-            "--allowedTools",
-            "mcp__initd_chat__chat_history",
-            "mcp__initd_chat__chat_search",
-            "mcp__initd_chat__chat_wait",
-        ]);
+        let allowed = allowed_tools(runtime.servers.iter().map(|(name, _)| *name));
+        if !allowed.is_empty() {
+            cmd.arg("--allowedTools").args(allowed);
+        }
     }
     let mut pipe = Pipe::spawn(&mut cmd)?;
     #[cfg(any(windows, target_os = "macos"))]
@@ -1300,6 +1308,14 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn claude_leaves_the_questions_about_shared_tools_to_initd() {
+        assert!(allowed_tools(["initd_code", "other"].into_iter()).is_empty());
+        let tools = allowed_tools(["initd_chat", "initd_browser"].into_iter());
+        assert_eq!(tools.len(), 3 + crate::browser_tools::TOOLS.len());
+        assert!(tools.contains(&"mcp__initd_browser__click".into()));
+    }
     #[test]
     fn typed_login_failure_waits_for_matching_result() {
         let cancel = AtomicBool::new(false);

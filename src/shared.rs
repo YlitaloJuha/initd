@@ -3,10 +3,12 @@
 //! Once a password is entered on a site, agents have no access to that site
 //! until the user lets them in again. This holds in every tab and session, for
 //! every agent and in every permission mode. An answer the user gave earlier
-//! counts only after [`may_touch`] has said yes.
+//! counts only after [`may_touch`] has said yes. See [`access`] for those.
 //!
 //! A sign-in survives a restart, so the names of the closed sites do as well.
+pub(crate) mod access;
 mod endings;
+pub(crate) mod outgoing;
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -286,7 +288,8 @@ pub(crate) fn may_touch(site: Option<&Site>, page: Page) -> Result<(), Refusal> 
 
 /// Without `keep` the lock ends with initd, as session-only cookies do.
 pub(crate) fn lock(site: Site, keep: bool) {
-    locks().lock(site, keep);
+    locks().lock(site.clone(), keep);
+    access::end_site(&site);
 }
 
 /// Whether the name would be saved.

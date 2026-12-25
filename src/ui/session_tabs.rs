@@ -124,6 +124,8 @@ impl App {
         };
         self.desk.open_tabs.remove(n);
         self.remember_closed(i, None);
+        #[cfg(any(windows, target_os = "macos"))]
+        self.end_browser_access(ctx, i);
         if self.desk.open_tabs.is_empty() {
             self.new_chat(ctx, false);
         } else if self.desk.active == i {

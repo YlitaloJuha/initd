@@ -3,6 +3,10 @@
 use super::*;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::{
+    Arc, Weak,
+    atomic::{AtomicU64, Ordering},
+};
 
 #[derive(Debug)]
 pub struct Choice {
@@ -116,6 +120,7 @@ impl Question {
 pub enum Reply {
     Approve,
     ApproveRun,
+    ApproveSession,
     Decline,
     DeclineWith(String),
     Answers(Answers),
@@ -132,6 +137,11 @@ pub struct Request {
     pub action: &'static str,
     // What the provider would stop asking about until its process ends.
     pub covers: Option<String>,
+    // Whether the answer can count for the session, and what that means.
+    pub session: bool,
+    pub note: Option<String>,
+    // Gone once initd no longer needs the answer.
+    pub(super) open: Option<Weak<()>>,
     pub questions: Vec<Question>,
     pub(super) reply: Sender<Reply>,
 }
@@ -146,7 +156,7 @@ pub(super) fn readable(text: &str) -> bool {
 }
 
 /// The text as it is, except that what would not show is spelled out as \u{…}.
-pub(super) fn visible(text: &str, keep: &[char]) -> String {
+pub(crate) fn visible(text: &str, keep: &[char]) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         // escape_debug also spells out accents and vowel signs, which do show.
@@ -167,7 +177,57 @@ pub(super) fn visible(text: &str, keep: &[char]) -> String {
     out
 }
 
+pub(crate) struct Asked {
+    answer: Receiver<Reply>,
+    _open: Arc<()>,
+}
+impl Asked {
+    /// An error once nobody can answer any more, because the turn has ended.
+    pub(crate) fn answer(&self) -> Result<Option<Reply>> {
+        match self.answer.try_recv() {
+            Ok(reply) => Ok(Some(reply)),
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Disconnected) => bail!("The turn has ended"),
+        }
+    }
+}
+
+/// One counter for every question in the app. An alert compares the numbers of
+/// a chat, which can have questions from more than one place.
+fn next_id() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
+}
+
 impl Request {
+    /// A question that initd asks itself. It is withdrawn when the second part
+    /// is dropped.
+    pub(crate) fn from_initd(detail: String, note: String, session: bool) -> (Self, Asked) {
+        let (reply, answer) = mpsc::channel();
+        let open = Arc::new(());
+        let request = Self {
+            id: next_id(),
+            session,
+            note: Some(note),
+            open: Some(Arc::downgrade(&open)),
+            reply,
+            ..Self::approval(detail)
+        };
+        (
+            request,
+            Asked {
+                answer,
+                _open: open,
+            },
+        )
+    }
+
+    pub(crate) fn withdrawn(&self) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|open| open.strong_count() == 0)
+    }
+
     pub(super) fn approval(detail: String) -> Self {
         Self {
             id: 0,
@@ -176,6 +236,9 @@ impl Request {
             reason: None,
             action: "Allow once",
             covers: None,
+            session: false,
+            note: None,
+            open: None,
             questions: vec![],
             reply: mpsc::channel().0,
         }
@@ -217,7 +280,6 @@ struct Waiting {
 }
 
 pub(super) struct Requests {
-    sequence: u64,
     pending: Vec<Waiting>,
     since: Instant,
     timeout: Option<Duration>,
@@ -226,7 +288,6 @@ pub(super) struct Requests {
 impl Default for Requests {
     fn default() -> Self {
         Self {
-            sequence: 0,
             pending: vec![],
             since: Instant::now(),
             timeout: Some(Duration::from_secs(60)),
@@ -268,10 +329,9 @@ impl Requests {
             "Too many pending provider requests"
         );
         let (tx, rx) = mpsc::channel();
-        self.sequence += 1;
-        (request.id, request.reply) = (self.sequence, tx);
+        (request.id, request.reply) = (next_id(), tx);
         self.pending.push(Waiting {
-            id: self.sequence,
+            id: request.id,
             native: native.clone(),
             thread: thread.to_owned(),
             reply: rx,
@@ -560,7 +620,8 @@ mod tests {
         assert_eq!(requests.pending[0].thread, "b");
         assert!(matches!(
             seen.borrow().as_slice(),
-            [Signal::Ask(_), Signal::Ask(_), Signal::Withdraw(1)]
+            [Signal::Ask(first), Signal::Ask(second), Signal::Withdraw(id)]
+                if first.id == *id && second.id > *id
         ));
         Ok(())
     }

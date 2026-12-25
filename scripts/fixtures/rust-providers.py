@@ -36,6 +36,7 @@ def hold():
 
 # Reading the chat needs no approval. Nothing else may be added to the list.
 CHAT_TOOLS = ["chat_history", "chat_search", "chat_wait"]
+BROWSER_TOOLS = ("inspect", "screenshot", "navigate", "click", "type", "scroll")
 
 
 def reported_servers():
@@ -329,7 +330,9 @@ def claude():
         send(type="control_response", response=dict(request_id=req["request_id"],
              subtype="success", response=dict(added=list(servers))))
         allowed = sys.argv[sys.argv.index("--allowedTools") + 1:] if "--allowedTools" in sys.argv else []
-        assert allowed == ["mcp__initd_chat__" + tool for tool in CHAT_TOOLS if "initd_chat" in servers]
+        tools = dict(initd_chat=CHAT_TOOLS, initd_browser=BROWSER_TOOLS)
+        assert allowed == [f"mcp__{server}__{tool}" for server, names in tools.items()
+                           for tool in names if server in servers]
         req = read()
     assert req["message"]["role"] == "user"
     content = req["message"]["content"]
@@ -827,6 +830,10 @@ def codex():
     if chat:
         assert chat["tools"] == {tool: dict(approval_mode="writes") for tool in CHAT_TOOLS}
         assert chat["tool_timeout_sec"] == 610
+    browser = args.get("config", {}).get("mcp_servers", {}).get("initd_browser")
+    if browser:
+        assert browser["tools"] == {tool: dict(approval_mode="approve") for tool in BROWSER_TOOLS}
+        assert browser["tool_timeout_sec"] == 610
     expected_thread = "codex-freehand" if freehand else "codex-thread"
     thread_id = args.get("threadId", expected_thread)
     # Servers start on their own time, before the thread is known or after.

@@ -4,7 +4,12 @@ mod tests;
 use super::annotation::{Annotation, Edit};
 use super::*;
 use crate::browser_tools::{Action as Task, Request};
-use crate::shared::{self, Page, Refusal, Site};
+use crate::provider::interaction::{self, Asked, Reply as Said};
+use crate::shared::{
+    self, Page, Refusal, Site,
+    access::{self, Agent, Need, Place, Rights, Verdict},
+    outgoing::outgoing,
+};
 use crate::store::SearchEngine;
 use crate::ui::webview::{Event, Seen, WebView};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -158,6 +163,59 @@ fn unpack(data: Reply<String>) -> Reply<Value> {
         Err("Page did not return a result.".into())
     }
 }
+/// What `inspect` found, as an agent gets it.
+fn readable(mut data: Value) -> String {
+    let clean = |value: &mut Value, limit| {
+        if let Some(text) = value.as_str() {
+            *value = outgoing(text, limit).into();
+        }
+    };
+    if data["text"].is_string() {
+        clean(&mut data["text"], 12_000);
+        clean(&mut data["title"], 256);
+        clean(&mut data["url"], 4096);
+        for control in data["controls"].as_array_mut().into_iter().flatten() {
+            clean(&mut control["label"], 96);
+            clean(&mut control["selector"], 1024);
+        }
+    }
+    data.to_string()
+}
+
+fn stopped_note(to: &str) -> String {
+    format!(
+        "The page wanted to open {}. initd stopped that, because you have no access there. \
+         Nothing was sent and the page on show is the same. Use navigate to ask for that address. \
+         A form has to be sent again.",
+        outgoing(to, 2048)
+    )
+}
+
+/// Every answer that still counts, each with a way to take it back.
+fn access_list(ui: &mut Ui, session: &str) {
+    let given = access::given(session);
+    if given.is_empty() {
+        return;
+    }
+    ui.add_space(4.);
+    ui.label(RichText::new("Allowed for this session").family(bold()));
+    for answer in given {
+        ui.horizontal(|ui| {
+            let name = format!("{} · Read {}", answer.provider.name(), answer.place);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let remove = art::named(ui.button("Remove"), &format!("Remove {name}"));
+                if remove.clicked() {
+                    access::remove(&answer);
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(egui::Label::new(&name).truncate())
+                        .on_hover_text(&name);
+                });
+            });
+        });
+    }
+}
+
 #[test]
 fn local_addresses_and_web_only_policy() {
     assert_eq!(url("localhost:8100").unwrap(), "http://localhost:8100/");
@@ -203,19 +261,62 @@ fn a_focused_address_follows_the_page_until_it_is_edited() {
     assert_eq!(tab.address, "docs.rs");
 }
 
-/// An approved action. The page is searched for a password before it runs, and
-/// again before anything that was read goes to the agent.
+/// An action that may run. The page is searched for a password before it does,
+/// and again before anything that was read goes to the agent.
 struct Running {
     seq: u64,
     request: Request,
+    agent: Agent,
+    /// The user has said yes to this very action.
+    approved: bool,
     step: Step,
 }
 enum Step {
     Check(Instant),
+    /// Whether session access is enough for this action.
+    Probe(Instant),
+    Probed(bool),
     Act,
     CheckAgain(Instant, Reply<String>),
+    /// A click may still take the page somewhere, or the keyboard to the page.
+    Settle(Instant, Reply<String>),
 }
+/// One action that waits for the user's answer in the chat.
+struct Asking {
+    request: Request,
+    agent: Agent,
+    place: Option<Place>,
+    session: bool,
+    asked: Asked,
+}
+const SETTLE: Duration = Duration::from_millis(250);
 const CHECK: Duration = Duration::from_secs(1);
+
+/// What surrounds the tab that agents use, in this frame.
+pub(super) struct Scene<'a> {
+    pub bridge: &'a Bridge,
+    pub session: &'a str,
+    pub visible: bool,
+    /// A dialog is open, so nothing new starts behind it.
+    pub wait: bool,
+    /// What the modes selected now allow, by provider.
+    pub modes: [Rights; 2],
+    pub local: bool,
+    /// Puts a question in the chat. False if no turn is there to show it.
+    pub ask: &'a mut dyn FnMut(Provider, interaction::Request) -> bool,
+}
+impl Scene<'_> {
+    /// The stricter of the mode the prompt was sent with and the one now.
+    fn agent(&self, request: &Request) -> Agent {
+        let provider = request.provider();
+        Agent {
+            session: self.session.to_owned(),
+            provider,
+            rights: Rights::of(provider, request.mode()).stricter(self.modes[provider as usize]),
+            local: self.local,
+        }
+    }
+}
 
 pub(super) struct Browser {
     view: Option<WebView>,
@@ -238,7 +339,9 @@ pub(super) struct Browser {
     capture: Option<u64>,
     annotation: Option<Annotation>,
     picking: Option<u64>,
-    pending: Option<Request>,
+    asking: Option<Asking>,
+    /// Where the page wanted to take an agent that may not go there.
+    stopped: Option<String>,
     running: Option<Running>,
     serial: u64,
 }
@@ -264,7 +367,8 @@ impl Browser {
             capture: None,
             annotation: None,
             picking: None,
-            pending: None,
+            asking: None,
+            stopped: None,
             running: None,
             serial: 0,
         }
@@ -290,14 +394,34 @@ impl Browser {
         self.settings_open = false;
         self.focus = true;
     }
+    /// The page is another one now. A question about where to go still counts.
     fn cancel(&mut self) {
-        if let Some(req) = self.pending.take() {
-            req.reply(Err("Browser context changed before approval.".into()));
+        let here = |a: &mut Asking| !matches!(a.request.action, Task::Navigate { .. });
+        if let Some(asking) = self.asking.take_if(here) {
+            asking
+                .request
+                .reply(Err("Browser context changed before approval.".into()));
         }
-        if let Some(run) = self.running.take() {
-            run.request.reply(Err(
-                "Page changed during the action. Inspect before retrying.".into(),
-            ));
+        self.interrupt("Page changed during the action. Inspect before retrying.");
+    }
+    fn interrupt(&mut self, reason: &str) {
+        let Some(run) = self.running.take() else {
+            return;
+        };
+        if let Some(view) = &self.view {
+            view.return_keyboard();
+        }
+        run.request.reply(match run.step {
+            // The click worked, and this is what came of it.
+            Step::Settle(_, result) => result,
+            _ => Err(reason.to_owned()),
+        });
+    }
+    /// The user takes over, so the page may go anywhere again.
+    fn lead_ends(&mut self) {
+        self.stopped = None;
+        if let Some(view) = &self.view {
+            view.lead().end();
         }
     }
     fn site(&self) -> Option<Site> {
@@ -318,7 +442,7 @@ impl Browser {
             .filter(|r| !matches!(r, Refusal::Unknown | Refusal::Filled))
     }
     fn refuse(&mut self, reason: Refusal) {
-        let waiting = self.pending.take();
+        let waiting = self.asking.take().map(|a| a.request);
         for request in waiting
             .into_iter()
             .chain(self.running.take().map(|r| r.request))
@@ -339,8 +463,15 @@ impl Browser {
         self.annotation = None;
         self.picking = None;
     }
-    /// Returns whether an agent that had access to this tab keeps it.
-    pub(super) fn finish(&mut self, ctx: &Context, visible: bool, granted: bool) -> bool {
+    /// Returns whether an agent that had access to this tab keeps it. `shown`
+    /// stays true behind a dialog, which hides the native view.
+    pub(super) fn finish(
+        &mut self,
+        ctx: &Context,
+        shown: bool,
+        visible: bool,
+        granted: bool,
+    ) -> bool {
         let closed = self.closed();
         if let Some(reason) = closed {
             self.refuse(reason);
@@ -354,7 +485,10 @@ impl Browser {
                 ctx.request_repaint();
             }
         } else if !granted {
+            self.asking = None;
             self.cancel();
+        } else if !shown {
+            self.interrupt("The page was hidden during the action. Inspect before retrying.");
         }
         let area = self.area.take();
         if !visible {
@@ -410,6 +544,13 @@ impl Browser {
             Event::Source(s) if s != self.source && s != "about:blank" => {
                 self.moved(s, editing_address);
             }
+            Event::Stopped(to) => {
+                let place = Place::of(&to).map(|p| p.to_string()).unwrap_or_default();
+                self.error = format!(
+                    "An agent leads this page, so it did not open {place}. Click in the page to go on yourself."
+                );
+                self.stopped = Some(to);
+            }
             Event::Shortcut('l') => self.focus_address(),
             Event::Shortcut('w') => return Some(Action::Close),
             Event::Shortcut('t') => return Some(Action::Add),
@@ -435,9 +576,19 @@ impl Browser {
                     mark.picked(&data);
                 }
             }
-            Event::Script(seq, result) => {
-                self.acted(seq, unpack(result).map(|data| data.to_string()));
-            }
+            Event::Script(seq, result) => match &mut self.running {
+                Some(run) if run.seq == seq && matches!(run.step, Step::Probe(_)) => {
+                    // Without an answer the user is asked.
+                    let data = unpack(result).unwrap_or_default();
+                    let go = match run.request.action {
+                        Task::Navigate { .. } => data["link"] == true,
+                        _ => data["guarded"] == false,
+                    };
+                    run.step = Step::Probed(go);
+                    ctx.request_repaint();
+                }
+                _ => self.acted(seq, unpack(result).map(readable)),
+            },
             Event::Screenshot(seq, result) => {
                 self.acted(
                     seq,
@@ -454,17 +605,39 @@ impl Browser {
         }
         None
     }
-    fn start(&mut self, request: Request, step: Step) {
+    fn start(&mut self, request: Request, agent: Agent, approved: bool, step: Step) {
         self.serial += 1;
         let seq = self.serial;
         if let Some(view) = &self.view {
             match (&step, &request.action) {
                 (Step::Check(_) | Step::CheckAgain(..), _) => view.check(seq),
-                (Step::Act, Task::Screenshot) => view.screenshot(seq),
-                (Step::Act, action) => view.execute(seq, &script(&self.source, json!(action))),
+                (Step::Probe(_), action) => {
+                    let link = match action {
+                        Task::Navigate { url } => json!(url),
+                        _ => Value::Null,
+                    };
+                    view.probe(seq, &format!("({})({link})", include_str!("probe.js")));
+                }
+                (Step::Act, action) => {
+                    view.lead().take(agent.clone(), request.process(), None);
+                    match action {
+                        Task::Screenshot => view.screenshot(seq),
+                        action => {
+                            view.borrow_keyboard();
+                            view.execute(seq, &script(&self.source, json!(action)));
+                        }
+                    }
+                }
+                (Step::Probed(_) | Step::Settle(..), _) => {}
             }
         }
-        self.running = Some(Running { seq, request, step });
+        self.running = Some(Running {
+            seq,
+            request,
+            agent,
+            approved,
+            step,
+        });
     }
     fn checked(&mut self, seq: u64, result: Result<Seen, String>) {
         let Some(run) = self.running.take_if(|r| r.seq == seq) else {
@@ -492,74 +665,290 @@ impl Browser {
         };
         match (refusal, run.step) {
             (Some(reason), _) => run.request.reply(Err(reason)),
-            (None, Step::Check(_)) => self.start(run.request, Step::Act),
+            (None, Step::Check(_)) => {
+                let enough = run.approved || run.agent.rights.free;
+                let next = if enough {
+                    Step::Act
+                } else {
+                    Step::Probe(Instant::now())
+                };
+                self.start(run.request, run.agent, run.approved, next);
+            }
             (None, Step::CheckAgain(_, result)) => run.request.reply(result),
-            (None, Step::Act) => {}
+            (None, _) => {}
         }
     }
     fn acted(&mut self, seq: u64, result: Reply<String>) {
         let Some(run) = self.running.take_if(|r| r.seq == seq) else {
             return;
         };
+        if let Some(view) = &self.view {
+            view.return_keyboard();
+        }
+        let next = match run.request.action {
+            _ if result.is_err() => None,
+            Task::Inspect | Task::Screenshot => Some(Step::CheckAgain as fn(_, _) -> _),
+            Task::Click { .. } | Task::Type { .. } => Some(Step::Settle as fn(_, _) -> _),
+            Task::Navigate { .. } | Task::Scroll { .. } => None,
+        };
         if let Err(reason) = self.may_touch() {
             run.request.reply(Err(reason.to_string()));
-        } else if matches!(run.request.action, Task::Inspect | Task::Screenshot) && result.is_ok() {
-            self.start(run.request, Step::CheckAgain(Instant::now(), result));
+        } else if let Some(step) = next {
+            let step = step(Instant::now(), result);
+            self.start(run.request, run.agent, run.approved, step);
         } else {
             run.request.reply(result);
         }
     }
+    /// The user opens an address.
     fn navigate(&mut self, destination: Reply<String>) {
         match destination {
             Ok(dest) => {
-                self.reset_page();
-                self.error.clear();
-                self.address = dest;
-                if let Some(view) = &self.view {
-                    view.navigate(&self.address);
-                }
+                self.lead_ends();
+                self.open(dest);
             }
             Err(e) => self.error = e,
         }
     }
-    fn allow(&mut self, req: Request) {
-        if req.expired() {
+    fn open(&mut self, dest: String) {
+        self.reset_page();
+        self.error.clear();
+        self.address = dest;
+        if let Some(view) = &self.view {
+            view.navigate(&self.address);
+        }
+    }
+
+    /// Answers the agents that have access to this tab. Runs in every frame,
+    /// also while the tab is hidden.
+    pub(super) fn tend(&mut self, ctx: &Context, scene: &mut Scene) {
+        if let Some(view) = &self.view {
+            view.lead().update(|agent| Agent {
+                rights: agent.rights.stricter(scene.modes[agent.provider as usize]),
+                local: scene.local,
+                ..agent.clone()
+            });
+        }
+        self.advance(scene);
+        self.answered(scene);
+        // Browser settings cover the page.
+        let wait = scene.wait || scene.visible && self.settings_open;
+        while !wait && self.asking.is_none() && self.running.is_none() {
+            let Some(request) = scene.bridge.try_recv() else {
+                return;
+            };
+            self.consider(request, scene, false);
+        }
+        ctx.request_repaint_after(Duration::from_millis(100));
+    }
+    fn advance(&mut self, scene: &mut Scene) {
+        let late = |r: &mut Running| {
+            r.request.expired()
+                || matches!(r.step, Step::Check(at) | Step::CheckAgain(at, _) | Step::Probe(at)
+                    if at.elapsed() > CHECK)
+        };
+        if let Some(run) = self.running.take_if(late) {
+            run.request.reply(Err(
+                "The page did not answer when it was checked for a password. Try again.".into(),
+            ));
+        }
+        let done = |r: &mut Running| match r.step {
+            Step::Probed(_) => true,
+            Step::Settle(at, _) => at.elapsed() > SETTLE,
+            _ => false,
+        };
+        let Some(run) = self.running.take_if(done) else {
+            return;
+        };
+        match run.step {
+            Step::Settle(_, result) => {
+                if let Some(view) = &self.view {
+                    view.return_keyboard();
+                }
+                let stopped = self.stopped.take().map(|to| stopped_note(&to));
+                run.request.reply(result.map(|text| match stopped {
+                    Some(note) => format!("{text}\n{note}"),
+                    None => text,
+                }));
+            }
+            Step::Probed(true) if matches!(run.request.action, Task::Navigate { .. }) => {
+                self.go(run.request, run.agent);
+            }
+            Step::Probed(true) => self.start(run.request, run.agent, false, Step::Act),
+            _ => {
+                let (need, address) = self.need(&run.request.action);
+                let verdict = run.agent.decide(need, &address, true);
+                self.follow(run.request, run.agent, verdict, scene);
+            }
+        }
+    }
+    fn answered(&mut self, scene: &mut Scene) {
+        let Some(asking) = &self.asking else {
+            return;
+        };
+        let answer = if asking.request.expired() {
+            Ok(Some(Said::Decline))
+        } else {
+            asking.asked.answer()
+        };
+        if matches!(answer, Ok(None)) {
             return;
         }
+        let asking = self.asking.take().unwrap();
+        self.settings_open &= !scene.visible;
+        match answer {
+            Ok(Some(Said::Approve)) => self.consider(asking.request, scene, true),
+            Ok(Some(Said::ApproveSession)) if asking.session => {
+                if let Some(place) = asking.place {
+                    access::allow(&asking.agent.session, asking.agent.provider, place);
+                }
+                self.consider(asking.request, scene, true);
+            }
+            Ok(_) => asking.request.reply(Err(
+                "The user declined. Do not retry unless they ask for it.".into(),
+            )),
+            Err(e) => asking.request.reply(Err(format!("{e}. Nobody answered."))),
+        }
+    }
+    /// What an action needs, and the address that this is about.
+    fn need(&self, action: &Task) -> (Need, String) {
+        match action {
+            Task::Navigate { url } => (Need::Open, url.clone()),
+            Task::Click { .. } | Task::Type { .. } => (Need::Use, self.source.clone()),
+            Task::Inspect | Task::Screenshot | Task::Scroll { .. } => {
+                (Need::Read, self.source.clone())
+            }
+        }
+    }
+    /// Why an action cannot run, whatever the user would answer.
+    fn obstacle(&mut self, action: &mut Task, visible: bool) -> Option<String> {
         if let Some(reason) = self.closed() {
-            req.reply(Err(reason.to_string()));
-            return;
+            return Some(reason.to_string());
+        }
+        if !visible {
+            return Some(
+                "The user does not see the shared tab now, so nothing was done. Ask them to show \
+                 it in the side panel, then try again."
+                    .into(),
+            );
         }
         if self.annotation.is_some() || self.capture.is_some() {
-            req.reply(Err("The user is annotating this page.".into()));
-            return;
+            return Some("The user is annotating this page.".into());
         }
-        if let Task::Navigate { url: target } = &req.action {
-            match url(target) {
+        if let Task::Navigate { url: target } = action {
+            return match url(target) {
                 Ok(dest) => {
                     let site = Site::of(&dest);
-                    if let Err(reason) = shared::may_touch(site.as_ref(), Page::Clean) {
-                        req.reply(Err(reason.to_string()));
-                        return;
-                    }
-                    self.navigate(Ok(dest));
-                    req.reply(Ok(
-                        "Navigation started. Inspect the page after it loads.".into()
-                    ));
+                    *target = dest;
+                    let refusal = shared::may_touch(site.as_ref(), Page::Clean).err();
+                    refusal.map(|r| r.to_string())
                 }
-                Err(e) => req.reply(Err(e)),
+                Err(e) => Some(e),
+            };
+        }
+        if let Some(to) = self.stopped.take() {
+            return Some(stopped_note(&to));
+        }
+        // The address can already name a page that is still to come.
+        let coming = !self.opened.is_empty() && Place::of(&self.opened) != Place::of(&self.source);
+        if self.loading || coming || url(&self.source).is_err() {
+            return Some("Wait for a live web page to finish loading.".into());
+        }
+        self.may_touch().err().map(|r| r.to_string())
+    }
+    fn consider(&mut self, mut request: Request, scene: &mut Scene, approved: bool) {
+        if request.expired() {
+            return;
+        }
+        if let Some(reason) = self.obstacle(&mut request.action, scene.visible) {
+            request.reply(Err(reason));
+            return;
+        }
+        let agent = scene.agent(&request);
+        if !approved {
+            let (need, address) = self.need(&request.action);
+            let verdict = agent.decide(need, &address, false);
+            self.follow(request, agent, verdict, scene);
+        } else if matches!(request.action, Task::Navigate { .. }) {
+            self.go(request, agent);
+        } else {
+            self.start(request, agent, true, Step::Check(Instant::now()));
+        }
+    }
+    fn follow(&mut self, request: Request, agent: Agent, verdict: Verdict, scene: &mut Scene) {
+        let moves = matches!(request.action, Task::Navigate { .. });
+        match verdict {
+            Verdict::Refuse(reason) => request.reply(Err(reason)),
+            Verdict::Ask { session } => self.ask(request, agent, session, scene),
+            Verdict::IfLinked if !self.loading && self.may_touch().is_ok() => {
+                self.start(request, agent, false, Step::Probe(Instant::now()));
             }
-            return;
+            Verdict::IfLinked => {
+                let (need, address) = self.need(&request.action);
+                let verdict = agent.decide(need, &address, true);
+                self.follow(request, agent, verdict, scene);
+            }
+            Verdict::Allow if moves => self.go(request, agent),
+            Verdict::Allow => self.start(request, agent, false, Step::Check(Instant::now())),
         }
-        if self.loading || url(&self.source).is_err() {
-            req.reply(Err("Wait for a live web page to finish loading.".into()));
-            return;
+    }
+    fn ask(&mut self, request: Request, agent: Agent, session: bool, scene: &mut Scene) {
+        let (need, address) = self.need(&request.action);
+        let place = Place::of(&address);
+        let detail = match &request.action {
+            Task::Navigate { url } => format!("Open {url}"),
+            Task::Inspect => format!("Read the page text and controls\n{address}"),
+            Task::Screenshot => format!("Take a screenshot of the page\n{address}"),
+            Task::Click { selector } => format!("Click {selector}\n{address}"),
+            Task::Type { selector, text } => {
+                format!("Fill {selector} with {}\n{address}", json!(text))
+            }
+            Task::Scroll { x, y } => format!("Scroll by {x}, {y} px\n{address}"),
+        };
+        let name = agent.provider.name();
+        let more = match (need, &place) {
+            (_, Some(place)) if session => format!(
+                "Allow for this session lets it open and read {place} until you remove that in Browser settings or close this session."
+            ),
+            (Need::Open, _) => {
+                "An address with a ? or # part can carry data, so each one asks unless the page links to it.".into()
+            }
+            (Need::Read, _) => {
+                "A card or code field on this page has text, so each action asks.".into()
+            }
+            (Need::Use, _) => "Clicking and typing ask each time.".into(),
+        };
+        let note = format!("{name} uses the sign-ins of your browser tabs. {more}");
+        let detail = interaction::visible(&detail, &['\n']);
+        let (question, asked) = interaction::Request::from_initd(detail, note, session);
+        if (scene.ask)(agent.provider, question) {
+            self.asking = Some(Asking {
+                request,
+                agent,
+                place,
+                session,
+                asked,
+            });
+        } else {
+            request.reply(Err(
+                "The turn has ended, so the user cannot be asked.".into()
+            ));
         }
-        if let Err(reason) = self.may_touch() {
-            req.reply(Err(reason.to_string()));
+    }
+    /// Opens an address for an agent.
+    fn go(&mut self, request: Request, agent: Agent) {
+        let Task::Navigate { url } = &request.action else {
             return;
+        };
+        let dest = url.clone();
+        self.stopped = None;
+        if let Some(view) = &self.view {
+            view.lead().take(agent, request.process(), Some(&dest));
         }
-        self.start(req, Step::Check(Instant::now()));
+        self.open(dest);
+        request.reply(Ok(
+            "Navigation started. Inspect the page after it loads.".into()
+        ));
     }
     fn shared_page(&self) -> String {
         if self.source.is_empty() {
@@ -568,76 +957,28 @@ impl Browser {
             page_name(&self.source)
         }
     }
-    fn approvals(&mut self, ui: &mut Ui, g: &Grant) {
-        if self.pending.as_ref().is_some_and(Request::expired) {
-            self.pending = None;
-        }
-        if let Some(run) = self.running.take_if(|r| {
-            r.request.expired()
-                || matches!(r.step, Step::Check(at) | Step::CheckAgain(at, _) if at.elapsed() > CHECK)
-        }) {
-            run.request.reply(Err(
-                "The page did not answer when it was checked for a password. Try again.".into(),
-            ));
-        }
+    /// What an agent does here right now. Its questions are in the chat.
+    fn activity(&self, ui: &mut Ui, app: &mut App) {
         if self.running.is_some() {
-            ui.label(label("Running approved browser action…"));
-            ui.ctx().request_repaint_after(Duration::from_millis(250));
+            ui.label(label("Running browser action…"));
             return;
         }
-        if self.pending.is_none() {
-            self.pending = g.bridge.try_recv();
-        }
-        let Some(request) = &self.pending else {
-            return;
-        };
-        ui.ctx().request_repaint_after(Duration::from_millis(500));
-        let action = match &request.action {
-            Task::Navigate { url } => format!("Open {url}"),
-            Task::Inspect => "Read page text and controls".to_string(),
-            Task::Screenshot => "Share a screenshot of this viewport".to_string(),
-            Task::Click { selector } => format!("Click {selector}"),
-            Task::Type { selector, text } => format!("Fill {selector} with {}", json!(text)),
-            Task::Scroll { x, y } => format!("Scroll by {x}, {y} px"),
-        };
-        let mut answer = None;
-        Frame::new()
-            .inner_margin(7)
-            .fill(colors().bar)
-            .stroke(Stroke::new(1_f32, colors().warn))
-            .corner_radius(8)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let site = self.shared_page();
-                ui.add(egui::Label::new(label(&site)).truncate())
-                    .on_hover_text(site);
-                ui.label(label(
-                    "Access ends when you switch tabs or hide this panel.",
-                ));
-                ScrollArea::vertical().max_height(66.).show(ui, |ui| {
-                    ui.add(egui::Label::new(action).wrap());
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        label(format!("{} request", request.provider().name()))
-                            .color(colors().warn),
-                    );
-                    if ui.button("Deny").clicked() {
-                        answer = Some(false);
-                    }
-                    if ui.add(primary("Allow once")).clicked() {
-                        answer = Some(true);
-                    }
-                });
+        let origin = self.shared_page();
+        ui.add(egui::Label::new(label(&origin).color(colors().good)).truncate())
+            .on_hover_text(origin);
+        if self.asking.is_some() {
+            ui.horizontal(|ui| {
+                ui.label(label("Waiting for your answer").color(colors().warn));
+                if ui.button("Show question").clicked() {
+                    app.hide_chat = false;
+                    app.focus_request = true;
+                }
             });
-        if let Some(allow) = answer
-            && let Some(req) = self.pending.take()
-        {
-            if allow {
-                self.allow(req);
-            } else {
-                req.reply(Err("User declined.".into()));
-            }
+        } else {
+            ui.add(
+                egui::Label::new(label("Shared with the main chat · Questions appear there"))
+                    .truncate(),
+            );
         }
     }
     /// Page controls in two pills with the address between them, so that the
@@ -704,6 +1045,7 @@ impl Browser {
             if tool(ui, Icon::Back, None, c.muted, "Back").clicked()
                 && let Some(view) = &self.view
             {
+                view.lead().end();
                 view.back();
             }
         });
@@ -711,6 +1053,7 @@ impl Browser {
             if tool(ui, Icon::Right, None, c.muted, "Forward").clicked()
                 && let Some(view) = &self.view
             {
+                view.lead().end();
                 view.forward();
             }
         });
@@ -723,6 +1066,7 @@ impl Browser {
             if tool(ui, icon, None, c.muted, hint).clicked()
                 && let Some(view) = &self.view
             {
+                view.lead().end();
                 if self.loading {
                     view.stop();
                 } else {
@@ -833,7 +1177,7 @@ impl Browser {
             && self.page != Page::Password
             && self.annotation.is_none()
             && self.capture.is_none()
-            && self.pending.is_none()
+            && self.asking.is_none()
             && self.running.is_none();
         ui.add_enabled_ui(can_mark, |ui| {
             let caption = caption.then_some("Annotate");
@@ -900,8 +1244,21 @@ impl Browser {
                     );
                 });
                 ui.label(label(
-                    "Share this tab before sending. Approve each action separately.",
+                    "Share this tab before sending. initd asks in the chat before an agent opens or reads a site, except in Bypass and Full access. Clicks and entries always ask.",
                 ));
+                if preferences::setting_switch(
+                    ui,
+                    &mut app.desk.local_pages,
+                    "Local pages without asking",
+                )
+                .changed()
+                {
+                    app.changed(ui.ctx());
+                }
+                ui.label(label(
+                    "Agents may read pages from this computer, such as localhost. Clicks and entries still ask.",
+                ));
+                access_list(ui, &app.desk.session().id);
                 if closed.is_none() && self.page == Page::Filled {
                     ui.add_space(4.);
                     ui.label(label(
@@ -1037,8 +1394,11 @@ impl Browser {
             }
             self.settings_open = false;
             *grant = None;
-            if !granted {
-                let session = app.desk.session().id.clone();
+            let session = app.desk.session().id.clone();
+            if granted {
+                self.lead_ends();
+                access::end_session(&session);
+            } else {
                 match Bridge::new(&session, ctx.clone()) {
                     Ok(bridge) => {
                         *grant = Some(Grant {
@@ -1077,24 +1437,8 @@ impl Browser {
                             .on_hover_text(&self.error);
                         });
                     }
-                    if let Some(g) = grant
-                        .as_ref()
-                        .filter(|g| g.tab == id && !editing && self.capture.is_none())
-                    {
-                        if self.pending.is_none() && self.running.is_none() {
-                            let origin = self.shared_page();
-                            ui.add(
-                                egui::Label::new(label(&origin).color(colors().good)).truncate(),
-                            )
-                            .on_hover_text(origin);
-                            ui.add(
-                                egui::Label::new(label(
-                                    "Main chat · approval required for each action",
-                                ))
-                                .truncate(),
-                            );
-                        }
-                        self.approvals(ui, g);
+                    if granted && !editing && self.capture.is_none() {
+                        self.activity(ui, app);
                     }
                 });
         }

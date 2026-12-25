@@ -533,6 +533,8 @@ impl App {
                             ui.set_width(ui.available_width());
                             ui.strong(format!("{} can run commands without asking.", p.name()));
                             ui.label("It can also change files outside your working folders. Only allow this in a trusted, isolated environment.");
+                            #[cfg(any(windows, target_os = "macos"))]
+                            ui.label("It can also open and read any site with your sign-ins in a browser tab you share. A page or file could trick it. Clicking and typing still ask.");
                         });
                         ui.add_space(4.);
                         ui.label("This permission applies only to this session. Scheduled prompts cannot use it.");
