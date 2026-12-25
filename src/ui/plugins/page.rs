@@ -104,6 +104,7 @@ impl View {
                     .char_limit(200)
                     .min_size(vec2(0., 28.))
                     .vertical_align(Align::Center)
+                    .margin(vec2(10., 2.))
                     .desired_width(ui.available_width() - 44.),
             );
             art::field_name(&field, "Search plugins");
