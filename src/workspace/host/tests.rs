@@ -176,6 +176,19 @@ fn every_address_leads_to_the_page_of_its_repository() {
     ] {
         assert_eq!(Address::read(folder), None, "{folder}");
     }
+    for odd in [
+        "git@git.example.com;touch$ifs:mira/shop",
+        "ssh://git@git.example.com;touch$ifs/mira/shop",
+        "https://git.example.com$(id)/mira/shop",
+        "git@-oProxy:mira/shop",
+        "git@git.example.com`id`:mira/shop",
+    ] {
+        assert_eq!(Address::read(odd), None, "{odd}");
+    }
+    let six = "ssh://git@[2001:db8::1]:2222/mira/shop";
+    assert_eq!(at(six).host, "[2001:db8::1]");
+    let org = at("evil.example?@vs-ssh.visualstudio.com:v3/org/shop/cart");
+    assert_eq!(known(&org), None);
     let web = at("https://a:b@git.example.com:8443/x/y").web;
     assert_eq!(web.as_deref(), Some("https://git.example.com:8443"));
 }
@@ -216,6 +229,7 @@ fn an_answer_about_a_host_is_kept_by_its_name() {
         "https://a:b@git.example.com",
         "file:///x",
         "https://git.example.com/?a=b",
+        "https://git.example.com;id/",
     ] {
         assert_eq!(web_start(no), None, "{no}");
     }

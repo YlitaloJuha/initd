@@ -208,13 +208,24 @@ pub(crate) fn save(saved: &mut Vec<Saved>, name: &str, kind: Option<Kind>, web: 
 pub(crate) fn web_start(text: &str) -> Option<String> {
     let text = text.trim().trim_end_matches('/');
     let url = Url::parse(text).ok()?;
-    let plain = matches!(url.scheme(), "http" | "https")
+    let fine = matches!(url.scheme(), "http" | "https")
         && url.username().is_empty()
         && url.password().is_none()
         && url.query().is_none()
         && url.fragment().is_none();
-    (plain && url.host_str().is_some_and(|host| !host.is_empty()))
-        .then(|| url.as_str().trim_end_matches('/').into())
+    (fine && url.host_str().is_some_and(plain)).then(|| url.as_str().trim_end_matches('/').into())
+}
+
+/// A name goes into an address and into a command to copy, so it has nothing that a browser or
+/// a shell could read as something else.
+fn plain(host: &str) -> bool {
+    let six = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'));
+    let inside = if six.is_some() { ":" } else { "-._" };
+    let host = six.unwrap_or(host);
+    let fine = |c: char| c.is_ascii_alphanumeric() || inside.contains(c);
+    !host.is_empty() && !host.starts_with(['-', '.']) && host.chars().all(fine)
 }
 
 /// The parts of a push address.
@@ -253,7 +264,7 @@ impl Address {
         };
         let path = path.trim_matches('/');
         let path = path.strip_suffix(".git").unwrap_or(path);
-        (!host.is_empty() && !path.is_empty()).then(|| Self {
+        (plain(&host) && !path.is_empty()).then(|| Self {
             path: path.trim_matches('/').into(),
             host,
             user,
@@ -339,6 +350,9 @@ fn known(at: &Address) -> Option<(Kind, String)> {
         // The organization is the user of the older address.
         "vs-ssh.visualstudio.com" => {
             let org = at.user.to_lowercase();
+            if !plain(&org) {
+                return None;
+            }
             return Some((Kind::Azure, format!("https://{org}.visualstudio.com")));
         }
         _ if host.ends_with(".visualstudio.com") => (Kind::Azure, host),
