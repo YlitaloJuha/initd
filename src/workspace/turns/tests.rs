@@ -160,3 +160,15 @@ fn a_link_in_place_of_the_folder_is_not_followed() -> Result<()> {
     assert_eq!(p.files()["a.txt"], "Agent\n");
     Ok(())
 }
+
+#[test]
+fn reading_adds_nothing_to_a_sparse_repository() -> Result<()> {
+    let p = Project::new("mkdir -p src far; echo Base | tee src/a.txt far/b.txt")?;
+    p.sh("git sparse-checkout set --cone --sparse-index src; echo Mine > src/a.txt; git add src")?;
+    let objects = || walkdir::WalkDir::new(p.root.join(".git/objects")).into_iter();
+    let before = objects().count();
+    let id = p.reply("echo Agent > src/a.txt")?;
+    assert_eq!(objects().count(), before);
+    assert_eq!(p.listed(&id)?, ["M src/a.txt"]);
+    Ok(())
+}

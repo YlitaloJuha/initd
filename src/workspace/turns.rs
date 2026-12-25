@@ -196,25 +196,29 @@ fn read(
 /// Reads a repository, or nothing when Git finds none here.
 fn take(root: &Path, store: &Path, before: Option<&Shot>) -> Result<Option<Shot>> {
     let began = SystemTime::now();
-    let person = |args: &[&str], input: &[u8]| {
-        let mut cmd = trees::command(root)?;
-        cmd.args(args);
-        run(cmd, input)
-    };
-    let objects = [
-        "rev-parse",
-        "--path-format=absolute",
-        "--git-path",
-        "objects",
-        "--show-object-format",
-    ];
-    let Ok(objects) = person(&objects, &[]) else {
+    let mut about = trees::command(root)?;
+    about.args(["rev-parse", "--path-format=absolute"]);
+    about.args(["--git-path", "objects", "--show-object-format"]);
+    let Ok(about) = run(about, &[]) else {
         return Ok(None);
     };
-    let objects = String::from_utf8(objects)?;
-    let mut lines = objects.lines();
+    let about = String::from_utf8(about)?;
+    let mut lines = about.lines();
     let (Some(objects), Some(format)) = (lines.next(), lines.next()) else {
         return Ok(None);
+    };
+    let id = <sha2::Sha256 as sha2::Digest>::digest(root.as_os_str().as_encoded_bytes());
+    let cache = store.join(format!("{id:x}"));
+    let own_objects = cache.join("objects");
+    fs::create_dir_all(&own_objects)?;
+    let quoted = objects.replace('\\', r"\\").replace('"', "\\\"");
+    let person = |args: &[&str], input: &[u8]| {
+        let mut cmd = trees::command(root)?;
+        // Even to list files Git writes trees when the index is sparse.
+        cmd.env("GIT_OBJECT_DIRECTORY", &own_objects)
+            .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", format!("\"{quoted}\""))
+            .args(args);
+        run(cmd, input)
     };
 
     // Names that are not Unicode are left out in both readings.
@@ -312,9 +316,6 @@ fn take(root: &Path, store: &Path, before: Option<&Shot>) -> Result<Option<Shot>
         }
     }
 
-    let id = <sha2::Sha256 as sha2::Digest>::digest(root.as_os_str().as_encoded_bytes());
-    let cache = store.join(format!("{id:x}"));
-    fs::create_dir_all(&cache)?;
     // Other turns in this folder wait, and so does the pruning.
     let lock = fs::File::create(cache.join("lock"))?;
     fs2::FileExt::lock_exclusive(&lock)?;
