@@ -246,6 +246,23 @@ Local addresses are never blocked, so your own pages keep all their files. That 
 - On Windows, frames from other sites are covered only with a recent WebView2 Runtime. **Browser settings** says when they are not.
 - The list changes only with a new version of initd. The app never fetches it.
 
+### Fill in a login on macOS
+
+macOS does not offer logins by itself in initd's browser, so you open the list of the Passwords app yourself:
+
+1. Click the name or password field of a sign-in page. A key button appears beside **Copy link**.
+2. Choose the key button, then **AutoFill → Passwords…** in the menu that opens.
+3. Choose the login. macOS puts it into the page.
+
+A right-click in the field and **Edit** in the menu bar have the same **AutoFill → Passwords…**.
+
+- The list belongs to macOS and may show your logins for other sites too. Check the address before you choose. initd sees nothing of the list.
+- The key button is only there on `https` pages. It is missing on `localhost` and private addresses, because an agent may run the server there, and in a frame from another site. The other two ways work everywhere, so take care on such pages.
+- Agents can neither open the list nor use a shared tab while you choose. They can again once you click or type in the page or elsewhere in initd. When the password arrives, the site [closes to agents](#passwords-and-agents).
+- If nothing arrives, choose **Edit → Open Passwords App** and copy the login from there. Any program on your Mac can read the clipboard, also one that an agent runs, so copy something else afterwards.
+- If your version of macOS has no AutoFill in the **Edit** menu, there is no key button either.
+- initd does not save passwords. On Windows, copy them from your password manager.
+
 ### Passwords and agents
 
 Once a password is entered on a site in the built-in browser, agents lose access to that site in every tab and session. This applies to Claude and Codex, whatever you allowed before and also with **Bypass** or **Full access**. A waiting or running browser request is refused, and agents cannot ask you to open the site.
