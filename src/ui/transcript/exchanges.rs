@@ -125,11 +125,7 @@ fn message(ui: &mut Ui, p: Provider, role: &str, text: &str, action: &mut Option
             {
                 markdown::answer(ui, &summary, action, false, true);
                 ui.collapsing("Original report", |ui| {
-                    ui.add(
-                        egui::Label::new(RichText::new(text).monospace())
-                            .selectable(true)
-                            .wrap(),
-                    );
+                    caret::wrapped(ui, RichText::new(text).monospace());
                 });
             } else {
                 markdown::answer(ui, text, action, false, true);
@@ -425,11 +421,7 @@ fn cli_body(
     }
     if !input.is_empty() {
         ui.collapsing("Command", |ui| {
-            ui.add(
-                egui::Label::new(RichText::new(input).monospace())
-                    .selectable(true)
-                    .wrap(),
-            );
+            caret::wrapped(ui, RichText::new(input).monospace());
         });
     }
     if task_output(output).is_some() {

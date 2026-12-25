@@ -155,6 +155,62 @@ fn selected_emoji_are_copied_and_quoted_as_they_were_written() -> Result<()> {
 }
 
 #[test]
+fn a_selection_that_ends_on_an_emoji_has_all_of_it() -> Result<()> {
+    // In a reply, in code, in a prompt and in the text of a failure.
+    for (place, coder) in [(0, "👩🏽‍💻"), (1, "👩🏽‍💻"), (2, "🧑🏿‍🚀"), (3, "👩🏽‍💻")]
+    {
+        for emoji in ["👍🏽", "⚠️", "1️⃣", "🇫🇮", "🏴󠁧󠁢󠁥󠁮󠁧󠁿", coder]
+        {
+            let (_dir, mut app, ctx) = app()?;
+            app.desk.appearance.reduce_motion = true;
+            let line = format!("Ship {emoji} now");
+            let mut entry = match place {
+                0 => Entry::output("Claude", &line),
+                1 => Entry::output("Claude", format!("```\n{line}\n```")),
+                2 => asked("You · Claude", &line),
+                _ => Entry::output("Claude", &line),
+            };
+            entry.failed = place == 3;
+            let s = app.desk.session_mut();
+            s.history = vec![entry];
+            let out = settled(&mut app, &ctx, SIZE, 0.);
+            let shown = texts(&out).rfind(|t| t.galley.text() == line).unwrap();
+            let edge = |chars: usize| {
+                let caret = egui::text::CCursor::new(chars);
+                shown.pos + shown.galley.pos_from_cursor(caret).center().to_vec2()
+            };
+            let (left, right) = (edge(5), edge(5 + emoji.chars().count()));
+            let inside = |share| left.lerp(right, share);
+            // To the right half of it, and from there on.
+            let start = edge(0) + egui::vec2(0.5, 0.);
+            for (from, to, wanted) in [
+                (start, inside(0.9), format!("Ship {emoji}")),
+                (start, inside(0.55), format!("Ship {emoji}")),
+                (start, inside(0.4), "Ship ".into()),
+                (inside(0.9), edge(8 + emoji.chars().count()), " no".into()),
+            ] {
+                let out = select(&mut app, &ctx, SIZE, from, to);
+                let pill = label_pos(&out, "Quote");
+                let t = ctx.input(|i| i.time);
+                let out = frame(&mut app, &ctx, SIZE, t + 0.1, vec![egui::Event::Copy]);
+                assert_eq!(copied(&out), Some(&*wanted), "{place} {emoji}");
+                frame(&mut app, &ctx, SIZE, t + 0.2, vec![]);
+                click(&mut app, &ctx, SIZE, pill);
+                let t = ctx.input(|i| i.time);
+                let out = settled(&mut app, &ctx, SIZE, t + 0.1);
+                click(&mut app, &ctx, SIZE, label_pos(&out, "Add"));
+                let draft = std::mem::take(&mut app.desk.session_mut().draft.text);
+                assert_eq!(draft, format!("> {wanted}\n\n"), "{place} {emoji}");
+                // Far enough from the next press to be no double click.
+                let t = ctx.input(|i| i.time);
+                settled(&mut app, &ctx, SIZE, t + 5.);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn plain_signs_are_not_put_in_a_box() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     render(&mut app, &ctx, SIZE, 0.);

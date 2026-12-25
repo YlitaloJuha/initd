@@ -460,7 +460,7 @@ fn history(
                             let text = RichText::new(&entry.body)
                                 .text_style(egui::TextStyle::Body)
                                 .color(ink);
-                            ui.add(egui::Label::new(text).wrap().selectable(true));
+                            caret::wrapped(ui, text);
                         });
                 } else {
                     ui.add_space(8.);
@@ -550,7 +550,7 @@ fn prompt(
                             egui::Layout::top_down(egui::Align::LEFT),
                             |ui| {
                                 ui.add(
-                                    egui::Label::new(text)
+                                    egui::Label::new(caret::selectable(ui, text))
                                         .selectable(true)
                                         .show_tooltip_when_elided(false),
                                 )
@@ -641,7 +641,7 @@ fn reply(
             let mut linked = None;
             if !entry.body.is_empty() {
                 if entry.failed {
-                    ui.add(egui::Label::new(&entry.body).wrap().selectable(true));
+                    caret::wrapped(ui, &entry.body);
                 } else {
                     let text = background.body(entry);
                     linked = Some(markdown::answer(ui, text, action, false, reduce_motion));
@@ -817,7 +817,7 @@ fn changed(ui: &mut Ui, changes: &model::Changes, action: &mut Option<Action>) {
 fn macros(ui: &mut Ui, entry: &Entry) {
     for (p, prefix) in &entry.macros {
         egui::CollapsingHeader::new(format!("{} macro", p.name())).show(ui, |ui| {
-            ui.add(egui::Label::new(prefix).wrap().selectable(true));
+            caret::wrapped(ui, prefix);
         });
     }
 }

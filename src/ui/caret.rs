@@ -1,8 +1,9 @@
 //! Moves the caret over what a reader sees as one character.
 use super::*;
 use egui::text::{CCursor, CCursorRange};
-use egui::{Event, ImeEvent};
-use unicode_segmentation::GraphemeCursor;
+use egui::{Event, Galley, ImeEvent};
+use std::sync::Arc;
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 /// Whether `cluster` can only be taken as a whole, like "👍🏽" or a letter with its accent.
 /// People write the signs of a syllable in Hindi, Thai or Arabic one by one, so Backspace
@@ -158,4 +159,49 @@ fn whole_characters(ui: &Ui, id: egui::Id, text: &str) {
         _ => return,
     };
     select(from, to);
+}
+
+/// Text to select with the mouse, whose joined characters are taken as a whole. Without this
+/// a drag to the right half of "👍🏽" ends before the skin tone, which has no width.
+pub(super) fn selectable(ui: &Ui, mut galley: Arc<Galley>) -> Arc<Galley> {
+    // egui looks for the place of the pointer only then.
+    let pointed = ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
+    if !pointed || galley.text().is_ascii() {
+        return galley;
+    }
+    for n in 0..galley.rows.len() {
+        let glyphs = &galley.rows[n].glyphs;
+        if glyphs.iter().all(|g| g.chr.is_ascii()) {
+            continue;
+        }
+        let text = glyphs.iter().map(|g| g.chr).collect::<String>();
+        let mut end = 0;
+        for cluster in text.graphemes(true) {
+            let start = end;
+            end += cluster.chars().count();
+            if end - start < 2 || !joined(cluster) {
+                continue;
+            }
+            // The picture was drawn before. These only tell where a character is.
+            let row = &mut Arc::make_mut(&mut galley).rows[n].row;
+            let glyphs = &mut Arc::make_mut(row).glyphs[start..end];
+            let (left, right) = (glyphs[0].pos.x, glyphs[end - start - 1].max_x());
+            for glyph in &mut *glyphs {
+                glyph.pos.x = left;
+                glyph.advance_width = 0.;
+            }
+            glyphs[0].advance_width = right - left;
+        }
+    }
+    galley
+}
+
+/// Such text, wrapped at the width there is.
+pub(super) fn wrapped(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
+    let (wrap, width) = (Some(egui::TextWrapMode::Wrap), ui.available_width());
+    let galley = text
+        .into()
+        .into_galley(ui, wrap, width, egui::TextStyle::Body);
+    let galley = selectable(ui, galley);
+    ui.add(egui::Label::new(galley).selectable(true))
 }

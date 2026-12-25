@@ -244,7 +244,8 @@ impl Line {
         job.wrap.max_width = ui.available_width().max(1.);
         let galley = ui.fonts_mut(|f| f.layout_job(job));
         self.backgrounds(ui, &galley);
-        let response = ui.add(egui::Label::new(galley.clone()).selectable(true));
+        let text = caret::selectable(ui, galley.clone());
+        let response = ui.add(egui::Label::new(text).selectable(true));
         if self.links.is_empty() {
             return;
         }
@@ -628,6 +629,7 @@ fn code_block(ui: &mut Ui, tag: &str, code: &str, size: u8, _action: &mut Option
                 Stroke::new(1_f32, edge),
             );
             ui.add_space(10.);
+            let galley = caret::selectable(ui, galley);
             if wrap {
                 ui.add(egui::Label::new(galley).selectable(true));
             } else {
