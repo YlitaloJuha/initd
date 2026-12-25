@@ -172,3 +172,18 @@ fn reading_adds_nothing_to_a_sparse_repository() -> Result<()> {
     assert_eq!(p.listed(&id)?, ["M src/a.txt"]);
     Ok(())
 }
+
+/// The editor knows a file by its name on disk, which Git can spell in another way.
+#[test]
+fn unsaved_edits_are_found_under_every_spelling() -> Result<()> {
+    for (git, disk) in [("\u{e4}.md", "a\u{308}.md"), ("notes.md", "Notes.md")] {
+        let p = Project::new(&format!("echo Base > {git}; ln -s nowhere link"))?;
+        p.sh(&format!("mv {git} x; mv x {disk}"))?;
+        let id = p.reply(&format!("echo Agent > {disk}; ln -sfn {disk} link"))?;
+        let unsaved = [normalise(&p.root.join(disk))?];
+        let plan = restore(&p.store, &id, false, &unsaved, None)?;
+        assert_eq!((plan.done.len(), plan.left.len()), (1, 1));
+        assert_eq!(plan.left[0].1, "It has unsaved edits in the editor.");
+    }
+    Ok(())
+}

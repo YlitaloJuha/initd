@@ -1,7 +1,7 @@
 //! Puts files back as they were before a reply, or as the reply left them. Only a file that
 //! is still exactly what is expected on disk is touched.
 use super::*;
-use crate::workspace::replace;
+use crate::{model::normalise, workspace::replace};
 use std::{
     fs::File as Disk,
     io::{BufRead, BufReader, ErrorKind, Read},
@@ -141,8 +141,13 @@ impl Place<'_> {
             "Its name is not valid here."
         );
         let path = self.root.join(name);
+        // The editor has the name as it is on disk, which Git can spell in another way.
+        let real = normalise(&path).ok().filter(|_| !path.is_symlink());
         ensure!(
-            !self.unsaved.contains(&path),
+            ![Some(&path), real.as_ref()]
+                .iter()
+                .flatten()
+                .any(|p| self.unsaved.contains(p)),
             "It has unsaved edits in the editor."
         );
         let (from, to) = file.sides(redo);
