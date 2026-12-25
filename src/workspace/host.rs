@@ -431,6 +431,8 @@ struct Api {
     tool: PathBuf,
     host: String,
     env: own_git::Env,
+    /// How many seconds to wait for an answer that changes nothing.
+    patience: u64,
 }
 impl Api {
     /// The tool goes on when nobody waits for it any more, with `input` until it ends.
@@ -546,7 +548,12 @@ impl Api {
                 &input,
             ]);
         }
-        let (status, out, err) = self.run(&args, Some(file), 60, stop)?;
+        // What creates something is waited for until it ends, so that nobody does it twice.
+        let seconds = match body {
+            Some(_) => process::HANGS + 10,
+            None => self.patience,
+        };
+        let (status, out, err) = self.run(&args, Some(file), seconds, stop)?;
         let (code, out) = parts(&out);
         let answer = serde_json::from_slice::<Value>(out);
         if !status.success() {
@@ -777,6 +784,7 @@ pub(crate) fn look(look: &Look, stop: &AtomicBool) -> Result<Page> {
             tool: tools.of(kind)?.clone(),
             host: page.sign_in.clone(),
             env: env.clone(),
+            patience: 60,
         })
     };
     let mut signed = false;
@@ -1220,7 +1228,7 @@ fn create_with(order: &Order, check: Option<Check>, stop: &AtomicBool) -> Result
     let into = std::slice::from_ref(&order.into);
     match find(api, into, &page.repo, &plan.name, stop) {
         Ok(Some(request)) if request.open() => Ok(Done::Made(request)),
-        _ if why.is::<Refused>() => Err(why),
+        _ if why.is::<Refused>() || why.is::<process::Busy>() => Err(why),
         _ => Ok(Done::Unsure(why.to_string())),
     }
 }

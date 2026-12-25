@@ -1065,6 +1065,35 @@ mod with_tools {
         Ok(())
     }
 
+    /// Someone who no longer waits for it would create a second one.
+    #[test]
+    fn creating_is_waited_for_until_the_tool_ends() -> Result<()> {
+        let shop = Shop::new("git@github.com:mira/shop.git", "fix")?;
+        let there = "GET github.com repos/mira/shop/pulls?state=all&per_page=50&head=mira%3Afix";
+        let make = "POST github.com repos/mira/shop/pulls";
+        let head = shop.git(&["rev-parse", "HEAD"])?;
+        let from = json!({ "ref": "fix", "sha": head, "repo": { "full_name": "mira/shop" } });
+        let own = github("mira/shop", None);
+        let answers = vec![
+            ("GET github.com repos/mira/shop", 0, own),
+            (there, 0, json!([])),
+            (make, 0, pull(8, "open", None, from)),
+        ];
+        let tool = shop.tool("gh", &["github.com"], answers)?;
+        let mut order = order(shop.plan()?, shop.look(gh(tool.clone()))?);
+        let script = fs::read_to_string(&tool)?;
+        let slow = "import json, os, sys, time\ntime.sleep(2)\n";
+        fs::write(&tool, script.replace("import json, os, sys\n", slow))?;
+        order.page.api.as_mut().unwrap().patience = 1;
+        let api = order.page.api.as_ref().unwrap();
+        let error = api.call("GET", "user", None, &NO).unwrap_err().to_string();
+        assert_eq!(error, "gh did not answer in time.");
+        let made = create(&order, &NO)?;
+        assert!(matches!(&made, Done::Made(r) if r.number == 8), "{made:?}");
+        assert_eq!(sent(&tool).len(), 1);
+        Ok(())
+    }
+
     #[test]
     fn a_tool_that_cannot_help_leaves_the_browser() -> Result<()> {
         let shop = Shop::new("git@github.com:mira/shop.git", "fix")?;
@@ -1116,6 +1145,7 @@ mod with_tools {
             tool,
             host: "git.example.com".into(),
             env: vec![],
+            patience: 60,
         })
     }
 
