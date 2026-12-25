@@ -11,6 +11,7 @@ Reports about the editor, installers, provider integrations, automations, browse
 ## Using initd
 
 - Review the project and provider permissions before starting an agent. Inspect commands, file access and browser requests before approving them.
+- Agents use the sign-ins of the browser tab you share with them. **Allow for this session** lets one agent open and read one site until you remove it. In **Bypass** and **Full access** agents open and read any site without asking, so a web page or file could trick them into passing on private content. Clicking and typing always ask. Read [what agents may do in your browser](docs/manual/workspace.md#what-agents-may-do-in-your-browser).
 - Entering a password in the built-in browser ends agent access to that site until you choose **Let agents in again**. Read [what this does not cover](docs/manual/workspace.md#passwords-and-agents) before you share a signed-in page.
 - Git worktrees separate checked-out files. They share repository metadata and do not sandbox commands. Review scheduled prompts and folders before enabling unattended work.
 - Local history and attachments are unencrypted. Review screenshots and tool output before sharing. Provider requests are subject to the selected provider’s data policies.
