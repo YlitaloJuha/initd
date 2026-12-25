@@ -1,6 +1,7 @@
 //! Undoing in real repositories in which something is unusual, or happens at a bad moment.
 use super::*;
 use crate::{model::normalise, workspace::fixture_git};
+use std::sync::atomic::Ordering;
 
 struct Project {
     _dir: tempfile::TempDir,
@@ -81,6 +82,41 @@ fn a_file_with_two_spellings_is_one_file() -> Result<()> {
         assert_eq!(p.listed(&id)?.len(), 2);
         assert!(p.undo(&id, false)?.is_empty());
         assert_eq!(p.files(), before);
+    }
+    Ok(())
+}
+
+/// Editors put a new file in the place of the old one, and can do that at any moment.
+#[test]
+fn what_is_saved_during_an_undo_stays() -> Result<()> {
+    let p = Project::new("for n in $(seq 40); do echo Base > $n; done")?;
+    for _ in 0..4 {
+        let id = p.reply("for n in $(seq 80); do echo Agent > $n; done")?;
+        let plan = restore(&p.store, &id, false, &[], None)?.done;
+        let done = AtomicBool::new(false);
+        let edit = &|editor: usize| {
+            let mut names: Vec<_> = (editor..80).step_by(4).map(|n| n * 37 % 80 + 1).collect();
+            names.retain(|name| {
+                let temp = p.store.join(format!("editor {editor}"));
+                fs::write(&temp, "Mine\n").unwrap();
+                thread::sleep(Duration::from_millis(10));
+                let save = || fs::rename(temp, p.root.join(name.to_string())).is_ok();
+                !done.load(Ordering::SeqCst) && save()
+            });
+            names
+        };
+        let saved = thread::scope(|s| {
+            let editors = [0, 1, 2, 3].map(|n| s.spawn(move || edit(n)));
+            restore(&p.store, &id, false, &[], Some(&plan.into_iter().collect()))?;
+            done.store(true, Ordering::SeqCst);
+            anyhow::Ok(editors.map(|e| e.join().unwrap()).concat())
+        })?;
+        let files = p.files();
+        for name in saved {
+            let text = files.get(&name.to_string()).map(|text| &**text);
+            assert_eq!(text, Some("Mine\n"), "{name}");
+        }
+        p.sh("rm *; git checkout -q .")?;
     }
     Ok(())
 }

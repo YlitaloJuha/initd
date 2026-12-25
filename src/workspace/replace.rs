@@ -1,9 +1,18 @@
 //! Replace a regular file without silently breaking aliases or dropping metadata.
-use anyhow::{Result, ensure};
-use std::{fs::File, path::Path};
-use tempfile::NamedTempFile;
+use anyhow::{Context, Error, Result, ensure};
+use std::{
+    fs::{self, File},
+    path::Path,
+};
+use tempfile::{NamedTempFile, TempPath};
 
 pub(crate) fn existing(tmp: NamedTempFile, path: &Path) -> Result<()> {
+    dress(tmp.as_file(), path)?;
+    place(tmp.into_temp_path(), path)
+}
+
+/// Gives a new file what else belongs to the one that it will replace.
+pub(crate) fn dress(tmp: &File, path: &Path) -> Result<()> {
     let source = File::open(path)?;
     ensure!(
         links(&source)? == 1,
@@ -16,7 +25,7 @@ pub(crate) fn existing(tmp: NamedTempFile, path: &Path) -> Result<()> {
         if unsafe {
             libc::fcopyfile(
                 source.as_raw_fd(),
-                tmp.as_file().as_raw_fd(),
+                tmp.as_raw_fd(),
                 std::ptr::null_mut(),
                 libc::COPYFILE_ACL | libc::COPYFILE_XATTR,
             )
@@ -25,20 +34,22 @@ pub(crate) fn existing(tmp: NamedTempFile, path: &Path) -> Result<()> {
             return Err(std::io::Error::last_os_error().into());
         }
     }
-    tmp.as_file().sync_all()?;
-    drop(source);
+    tmp.sync_all()?;
+    Ok(())
+}
+
+fn place(new: TempPath, path: &Path) -> Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
         let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
-        let replacement = tmp.into_temp_path();
         // SAFETY: both UTF-16 buffers live through the call. Require the system to
         // merge streams and access controls, treating merge errors as failures.
         if unsafe {
             ReplaceFileW(
                 wide(path).as_ptr(),
-                wide(&replacement).as_ptr(),
+                wide(&new).as_ptr(),
                 std::ptr::null(),
                 0,
                 std::ptr::null(),
@@ -50,8 +61,60 @@ pub(crate) fn existing(tmp: NamedTempFile, path: &Path) -> Result<()> {
         }
     }
     #[cfg(not(windows))]
-    tmp.persist(path)?;
+    new.persist(path)?;
     Ok(())
+}
+
+/// Replaces a file or link unless `check` fails. On a Mac it looks at what was there when
+/// nobody can put anything else in its place any more.
+pub(crate) fn checked(
+    new: TempPath,
+    path: &Path,
+    check: impl Fn(&Path) -> Result<()>,
+) -> Result<()> {
+    // Some disks cannot do this.
+    #[cfg(target_os = "macos")]
+    if swap(&new, path) {
+        return match check(&new) {
+            Err(e) if !swap(&new, path) => Err(back(new, path, e)),
+            result => result,
+        };
+    }
+    check(path)?;
+    place(new, path)
+}
+
+#[cfg(target_os = "macos")]
+fn swap(one: &Path, two: &Path) -> bool {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let name = |p: &Path| CString::new(p.as_os_str().as_bytes());
+    let (Ok(one), Ok(two)) = (name(one), name(two)) else {
+        return false;
+    };
+    // SAFETY: both names live through the call.
+    unsafe { libc::renamex_np(one.as_ptr(), two.as_ptr(), libc::RENAME_SWAP) == 0 }
+}
+
+/// Removes a file or link unless `check` fails for what has just been taken away.
+pub(crate) fn remove(path: &Path, check: impl Fn(&Path) -> Result<()>) -> Result<()> {
+    let folder = path.parent().context("No folder")?;
+    let temp = tempfile::Builder::new().make_in(folder, |at| fs::rename(path, at))?;
+    let aside = temp.into_temp_path();
+    if let Err(e) = check(&aside) {
+        return Err(back(aside, path, e));
+    }
+    Ok(aside.close()?)
+}
+
+/// Returns a file to its place. When something else is there by now it stays beside it.
+fn back(aside: TempPath, path: &Path, reason: Error) -> Error {
+    let Err(failed) = aside.persist_noclobber(path) else {
+        return reason;
+    };
+    match failed.path.keep() {
+        Ok(kept) => reason.context(format!("What was there is now in {}", kept.display())),
+        Err(e) => e.into(),
+    }
 }
 
 #[cfg(unix)]

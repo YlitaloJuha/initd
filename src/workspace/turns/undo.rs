@@ -145,9 +145,18 @@ impl Place<'_> {
             }
             return Ok(());
         }
+        // Someone may write to it in the meantime.
+        let same = |at: &Path| {
+            let is = match (there(at)?, &from) {
+                (Some(meta), Some(from)) => holds(at, &meta, from)?,
+                _ => false,
+            };
+            ensure!(is, "It was changed since.");
+            Ok(())
+        };
         let folder = path.parent().context("No folder")?;
         let Some((saved, bytes)) = &to else {
-            fs::remove_file(&path)?;
+            replace::remove(&path, same)?;
             let mut folder = name.parent();
             while let Some(name) = folder.filter(|f| self.made.contains(*f)) {
                 if fs::remove_dir(self.root.join(name)).is_err() {
@@ -164,36 +173,35 @@ impl Place<'_> {
             }
         }
         let new = tempfile::Builder::new();
-        #[cfg(unix)]
-        if saved.kind() == "120000" {
-            use std::os::unix::{ffi::OsStrExt, fs::symlink};
-            let target = std::ffi::OsStr::from_bytes(bytes);
-            let link = new.make_in(folder, |at| symlink(target, at))?;
-            if self.expected(name, &from, &to)? {
-                match from {
-                    None => link.persist_noclobber(&path)?,
-                    Some(_) => link.persist(&path)?,
-                };
+        let new = match saved.kind() {
+            #[cfg(unix)]
+            "120000" => {
+                use std::os::unix::{ffi::OsStrExt, fs::symlink};
+                let target = std::ffi::OsStr::from_bytes(bytes);
+                new.make_in(folder, |at| symlink(target, at))?
+                    .into_temp_path()
             }
-            return Ok(());
-        }
-        #[cfg(not(unix))]
-        let _ = saved;
-        let mut new = new.tempfile_in(folder)?;
-        new.write_all(bytes)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = fs::Permissions::from_mode(saved.mode & 0o7777);
-            new.as_file().set_permissions(mode)?;
-        }
-        new.as_file().sync_all()?;
-        // Someone may have written to it in the meantime.
+            _ => {
+                let mut new = new.tempfile_in(folder)?;
+                new.write_all(bytes)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let mode = fs::Permissions::from_mode(saved.mode & 0o7777);
+                    new.as_file().set_permissions(mode)?;
+                }
+                if from.as_ref().is_some_and(|(s, _)| s.kind() != "120000") {
+                    replace::dress(new.as_file(), &path)?;
+                } else {
+                    new.as_file().sync_all()?;
+                }
+                new.into_temp_path()
+            }
+        };
         if self.expected(name, &from, &to)? {
             match from {
-                None => drop(new.persist_noclobber(&path)?),
-                Some((old, _)) if old.kind() == "120000" => drop(new.persist(&path)?),
-                Some(_) => replace::existing(new, &path)?,
+                None => new.persist_noclobber(&path)?,
+                Some(_) => replace::checked(new, &path, same)?,
             }
         }
         Ok(())
