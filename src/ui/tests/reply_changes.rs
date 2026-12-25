@@ -125,6 +125,25 @@ fn a_reply_shows_only_what_it_changed_itself() -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn a_backslash_in_a_name_is_not_a_folder() -> Result<()> {
+    let (_f, _dir, shop, mut app, ctx) = shop()?;
+    run(&mut app, &ctx, Provider::Claude, "echo x > 'a\\b.txt'")?;
+    let id = reply(&app);
+    let repos = turns::open(&app.changes_dir(), &id)?;
+    assert_eq!(turns::rows(&repos)[0].1, "a\\b.txt");
+    assert_eq!(turns::file(&repos, 0).1, "a\\b.txt");
+    assert_eq!(fs::read_to_string(turns::path(&repos, 0))?, "x\n");
+    assert!(turns::path(&repos, 0).starts_with(&shop));
+    // The button is on, so it was found.
+    app.show_reply(&ctx, &id);
+    wait_for(&mut app, &ctx, "+x");
+    press(&mut app, &ctx, SIZE, "Open file");
+    assert!(app.dialog == Dialog::None);
+    Ok(())
+}
+
 #[test]
 fn a_file_is_listed_once_under_a_reply() -> Result<()> {
     let (_f, _dir, _shop, mut app, ctx) = shop()?;
