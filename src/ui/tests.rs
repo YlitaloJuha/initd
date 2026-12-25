@@ -39,9 +39,9 @@ mod pushes;
 mod reorder;
 #[cfg(unix)]
 mod reply_changes;
-mod running_signs;
 #[cfg(unix)]
 mod requests;
+mod running_signs;
 #[cfg(unix)]
 mod saving;
 mod search;
