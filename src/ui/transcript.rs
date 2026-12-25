@@ -192,7 +192,7 @@ impl App {
             && let Some(new_reply) = new_reply
             && scroll::jump_button(&viewport, column, new_reply)
         {
-            scroll::follow(&viewport);
+            scroll::to_latest(&viewport, prefs.reduce_motion);
             ctx.request_repaint();
         }
         if has_margin {

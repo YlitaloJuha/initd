@@ -117,6 +117,69 @@ fn chapter_preview_and_jump_reach_unloaded_turns() -> Result<()> {
 }
 
 #[test]
+fn jump_to_latest_glides_to_a_moving_end_and_gives_way_to_the_wheel() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    app.sidebar = false;
+    let size = [1130, 890];
+    let add = |app: &mut App, name: &str| {
+        let body = format!("{name}\n\n{}", "More text.\n\n".repeat(4));
+        app.desk
+            .session_mut()
+            .history
+            .push(Entry::output("Codex", body));
+    };
+    for i in 0..40 {
+        add(&mut app, &format!("Reply {i}."));
+    }
+    // Leave the end, press the button and return the time of the release.
+    let leave = |app: &mut App| {
+        app.stacks.jump = Some(20);
+        let time = ctx.input(|i| i.time);
+        render(app, &ctx, size, time + 0.1);
+        let out = render(app, &ctx, size, time + 0.4);
+        assert!(!app.stacks.at_bottom);
+        let at = label_pos(&out, "Jump to latest");
+        tap(app, &ctx, size, at, egui::PointerButton::Primary);
+        ctx.input(|i| i.time)
+    };
+    settled(&mut app, &ctx, size, 0.);
+
+    let time = leave(&mut app);
+    let mut rows = vec![app.stacks.reading.unwrap()];
+    for step in [0.05, 0.1, 0.15] {
+        let out = render(&mut app, &ctx, size, time + step);
+        assert!(!app.stacks.at_bottom, "still on the way at {step}");
+        assert_eq!(count(&out, "Jump to latest"), 0);
+        rows.push(app.stacks.reading.unwrap());
+    }
+    assert!(rows.is_sorted() && rows[1] < rows[3], "{rows:?}");
+    // A reply that arrives on the way is part of the end.
+    add(&mut app, "Late reply.");
+    let out = render(&mut app, &ctx, size, time + 0.25);
+    assert!(app.stacks.at_bottom);
+    label_pos(&out, "Late reply.");
+    add(&mut app, "Followed reply.");
+    let out = render(&mut app, &ctx, size, time + 0.3);
+    label_pos(&out, "Followed reply.");
+
+    // The wheel takes over at once.
+    let time = leave(&mut app);
+    render(&mut app, &ctx, size, time + 0.05);
+    let up = scroll(egui::pos2(500., 300.), egui::vec2(0., 40.));
+    frame(&mut app, &ctx, size, time + 0.1, up);
+    render(&mut app, &ctx, size, time + 0.5);
+    let out = render(&mut app, &ctx, size, time + 0.8);
+    assert!(!app.stacks.at_bottom);
+    label_pos(&out, "Jump to latest");
+
+    app.desk.appearance.reduce_motion = true;
+    let time = leave(&mut app);
+    render(&mut app, &ctx, size, time + 0.01);
+    assert!(app.stacks.at_bottom);
+    Ok(())
+}
+
+#[test]
 fn pending_images_stay_ordered_and_never_block_a_different_composer() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
     let size = [790, 570];
@@ -429,7 +492,9 @@ fn folded_prompts_expand_without_changing_the_original() -> Result<()> {
     // no longer fits. Jumping down makes the collapse control reachable.
     let out = render(&mut app, &ctx, size, 0.7);
     assert!(!app.stacks.at_bottom);
-    let out = click(&mut app, &ctx, size, label_pos(&out, "Jump to latest"));
+    click(&mut app, &ctx, size, label_pos(&out, "Jump to latest"));
+    let time = ctx.input(|i| i.time);
+    let out = render(&mut app, &ctx, size, time + 0.2);
     assert!(app.stacks.at_bottom);
     let out = click(&mut app, &ctx, size, label_pos(&out, "Show less"));
     label_pos(&out, "Show full message");
