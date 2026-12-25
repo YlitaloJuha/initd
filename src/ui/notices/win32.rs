@@ -2,7 +2,7 @@
 //! cannot hold up a frame. A call that fails costs a notification at most.
 //!
 //! Nobody has run this yet. It follows Microsoft's guide for unpackaged apps.
-use super::{Clicks, Notice, System};
+use super::{Notice, Reports, System};
 use crate::store::Store;
 use std::{
     cell::RefCell,
@@ -12,7 +12,7 @@ use std::{
 };
 use windows::{
     Data::Xml::Dom::XmlDocument,
-    UI::Notifications::{ToastNotification, ToastNotificationManager},
+    UI::Notifications::{NotificationSetting, ToastNotification, ToastNotificationManager},
     Win32::{
         Foundation::{CLASS_E_NOAGGREGATION, E_POINTER, HWND},
         System::{
@@ -28,10 +28,13 @@ use windows::{
                 INotificationActivationCallback, INotificationActivationCallback_Impl,
                 NOTIFICATION_USER_INPUT_DATA,
             },
-            WindowsAndMessaging::{GA_ROOTOWNER, GetAncestor, GetForegroundWindow, IsIconic},
+            Shell::ShellExecuteW,
+            WindowsAndMessaging::{
+                GA_ROOTOWNER, GetAncestor, GetForegroundWindow, IsIconic, SW_SHOWNORMAL,
+            },
         },
     },
-    core::{BOOL, GUID, HSTRING, IUnknown, Interface, PCWSTR, Ref, Result, implement},
+    core::{BOOL, GUID, HSTRING, IUnknown, Interface, PCWSTR, Ref, Result, implement, w},
 };
 
 // Our group in the notification centre.
@@ -102,7 +105,7 @@ fn set(key: &str, name: &str, text: &str) -> Result<()> {
 
 // Windows calls this on a thread of its own when a notification is clicked.
 #[implement(INotificationActivationCallback)]
-struct Activator(Clicks);
+struct Activator(Reports);
 
 impl INotificationActivationCallback_Impl for Activator_Impl {
     fn Activate(
@@ -114,14 +117,14 @@ impl INotificationActivationCallback_Impl for Activator_Impl {
     ) -> Result<()> {
         if !key.is_null() {
             // SAFETY: Windows passes a text with its end.
-            self.0.send(unsafe { key.to_string() }.unwrap_or_default());
+            self.0.click(unsafe { key.to_string() }.unwrap_or_default());
         }
         Ok(())
     }
 }
 
 #[implement(IClassFactory)]
-struct Factory(Clicks);
+struct Factory(Reports);
 
 impl IClassFactory_Impl for Factory_Impl {
     fn CreateInstance(
@@ -169,8 +172,8 @@ impl Drop for Apartment {
 struct Listening(u32);
 
 impl Listening {
-    fn new(activator: GUID, clicks: Clicks) -> Result<Self> {
-        let factory: IClassFactory = Factory(clicks).into();
+    fn new(activator: GUID, reports: Reports) -> Result<Self> {
+        let factory: IClassFactory = Factory(reports).into();
         // SAFETY: COM is on in this thread and keeps its own reference.
         let cookie = unsafe {
             CoRegisterClassObject(
@@ -226,27 +229,34 @@ fn show(app: &HSTRING, notice: &Notice) -> Result<()> {
 enum Order {
     Show(Notice),
     Clear(String),
+    Check,
     Quit(Sender<()>),
 }
 
-fn work(orders: Receiver<Order>, clicks: Clicks) {
+fn work(orders: Receiver<Order>, reports: Reports) {
     let Ok(_apartment) = Apartment::enter() else {
         return;
     };
     let identity = Identity::new();
     let app = HSTRING::from(&identity.id);
-    let _listening = Listening::new(identity.activator, clicks);
+    let _listening = Listening::new(identity.activator, reports.clone());
     let clear = || ToastNotificationManager::History()?.ClearWithId(&app);
     let _ = clear();
     let mut known = false;
     for order in orders {
+        // Windows has to know the app before its first notification.
+        if !known && matches!(order, Order::Show(_) | Order::Check) {
+            known = identity.register().is_ok();
+        }
         match order {
             Order::Show(notice) => {
-                // Windows has to know the app before its first notification.
-                if !known {
-                    known = identity.register().is_ok();
-                }
                 let _ = show(&app, &notice);
+            }
+            Order::Check => {
+                // Without an answer it says nothing about it.
+                let setting = ToastNotificationManager::CreateToastNotifierWithId(&app)
+                    .and_then(|notifier| notifier.Setting());
+                reports.off(setting.is_ok_and(|s| s != NotificationSetting::Enabled));
             }
             Order::Clear(key) => {
                 let _ = ToastNotificationManager::History().and_then(|list| {
@@ -264,24 +274,24 @@ fn work(orders: Receiver<Order>, clicks: Clicks) {
 struct Toasts {
     orders: Sender<Order>,
     // What the thread needs, until it starts.
-    idle: RefCell<Option<(Receiver<Order>, Clicks)>>,
+    idle: RefCell<Option<(Receiver<Order>, Reports)>>,
 }
 
-pub(super) fn system(clicks: Clicks) -> Option<Box<dyn System>> {
+pub(super) fn system(reports: Reports) -> Option<Box<dyn System>> {
     let (orders, received) = mpsc::channel();
     Some(Box::new(Toasts {
         orders,
-        idle: RefCell::new(Some((received, clicks))),
+        idle: RefCell::new(Some((received, reports))),
     }))
 }
 
 impl System for Toasts {
     fn start(&self) {
-        if let Some((orders, clicks)) = self.idle.take() {
+        if let Some((orders, reports)) = self.idle.take() {
             // Without the thread every order goes nowhere.
             let _ = std::thread::Builder::new()
                 .name("notifications".into())
-                .spawn(move || work(orders, clicks));
+                .spawn(move || work(orders, reports));
         }
     }
 
@@ -294,6 +304,24 @@ impl System for Toasts {
 
     fn clear(&self, key: String) {
         let _ = self.orders.send(Order::Clear(key));
+    }
+
+    fn check(&self) {
+        let _ = self.orders.send(Order::Check);
+    }
+
+    fn settings(&self) {
+        // SAFETY: only fixed texts, and no window to give it.
+        unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                w!("ms-settings:notifications"),
+                None,
+                None,
+                SW_SHOWNORMAL,
+            )
+        };
     }
 
     fn quit(&self, wait: Duration) {
@@ -385,7 +413,7 @@ mod tests {
         let _apartment = Apartment::enter()?;
         let notices = crate::ui::Notices::default();
         let activator = random();
-        let _listening = Listening::new(activator, notices.clicks.clone())?;
+        let _listening = Listening::new(activator, notices.reports.clone())?;
         // SAFETY: COM is on in this thread, and the texts outlive the call.
         unsafe {
             let click: INotificationActivationCallback =

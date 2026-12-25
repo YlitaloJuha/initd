@@ -849,33 +849,19 @@ impl App {
         let changed = self.theme_choices(ui);
         let prefs = &mut self.desk.appearance;
         ui.add_space(4.);
-        ui.horizontal(|ui| {
-            // Fixed steps: a slider would rescale under the pointer.
-            let scale_label = ui.label("Interface scale");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ComboBox::from_id_salt("interface scale")
-                    .selected_text(format!("{}%", prefs.scale))
-                    .show_ui(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.;
-                        for scale in SCALES {
-                            if chrome::menu_choice(ui, &format!("{scale}%"), prefs.scale == scale)
-                                .clicked()
-                            {
-                                prefs.scale = scale;
-                                ui.close();
-                            }
-                        }
-                    })
-                    .response
-                    .labelled_by(scale_label.id)
-                    .on_hover_text(format!(
-                        "{} larger · {} smaller · {} resets",
-                        shortcut("+"),
-                        shortcut("−"),
-                        shortcut("0")
-                    ));
-            });
-        });
+        // Fixed steps: a slider would rescale under the pointer.
+        preferences::setting_list(
+            ui,
+            "Interface scale",
+            &mut prefs.scale,
+            &SCALES.map(|scale| (scale, format!("{scale}%"))),
+        )
+        .on_hover_text(format!(
+            "{} larger · {} smaller · {} resets",
+            shortcut("+"),
+            shortcut("−"),
+            shortcut("0")
+        ));
         preferences::setting_slider(ui, "Chat text", &mut prefs.chat_size, 11..=24, 1., " px");
         preferences::setting_slider(
             ui,
@@ -903,16 +889,6 @@ impl App {
             .on_hover_text("After a reply, ask the provider for a short draft. Both providers may use an extra request. Press Tab to edit it before sending.");
         preferences::setting_switch(ui, &mut prefs.keep_details, "Save tool output and reasoning summaries")
             .on_hover_text("New replies only. Tool output can contain sensitive data. Saved locally without encryption.");
-        preferences::setting_switch(
-            ui,
-            &mut prefs.alerts,
-            if cfg!(target_os = "macos") {
-                "Dock alert when a chat finishes or needs you"
-            } else {
-                "Taskbar alert when a chat finishes or needs you"
-            },
-        )
-        .on_hover_text("Only while you work in another app.");
         if cfg!(any(windows, target_os = "macos")) {
             preferences::setting_switch(
                 ui,
@@ -923,6 +899,19 @@ impl App {
                 "The screen can still turn off. Closing the lid still puts the computer to sleep.",
             );
         }
+        if cfg!(any(windows, target_os = "macos")) {
+            notices::settings(ui, prefs, &mut self.notices);
+        }
+        preferences::setting_switch(
+            ui,
+            &mut prefs.alerts,
+            if cfg!(target_os = "macos") {
+                "Dock alert when a chat finishes or needs you"
+            } else {
+                "Taskbar alert when a chat finishes or needs you"
+            },
+        )
+        .on_hover_text("Only while you work in another app.");
         if changed || before != *prefs {
             self.changed(ctx);
         }

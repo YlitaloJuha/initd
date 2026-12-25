@@ -52,7 +52,7 @@ use crate::{
     model::{self, BOTH, Command, Draft, Entry, Pending, Provider, Route, Schedule},
     news, process,
     provider::{self, Installation},
-    store::{Desk, Store},
+    store::{Desk, Notify, Store},
     text,
     workspace::{self, Document, Page, Workspace},
 };
@@ -362,6 +362,14 @@ impl App {
         desk.appearance.code_size = desk.appearance.code_size.clamp(10, 22);
         desk.appearance.width = desk.appearance.width.clamp(640, 1160);
         desk.appearance.glow = desk.appearance.glow.min(140);
+        // Settled once. The alert has its own switch from then on.
+        let notify = if desk.appearance.alerts {
+            Notify::Away
+        } else {
+            Notify::Never
+        };
+        desk.appearance.notify_done.get_or_insert(notify);
+        desk.appearance.notify_asks.get_or_insert(notify);
         if desk.appearance.theme != theme::JETBRAINS_GREY
             && desk.appearance.theme >= theme::PRESETS.len() + desk.themes.len()
         {

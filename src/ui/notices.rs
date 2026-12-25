@@ -2,7 +2,10 @@
 //! a locked screen: no prompt, reply, command, path or name of a secret.
 use super::*;
 use crate::store::{Appearance, Notify};
-use std::sync::{Arc, OnceLock};
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 
 #[cfg(target_os = "macos")]
 #[path = "notices/macos.rs"]
@@ -17,6 +20,9 @@ const QUIET: Duration = Duration::from_secs(5);
 
 // A minimized window needs a moment before it can come to the front.
 const RAISE: Duration = Duration::from_secs(1);
+
+// The user may change the system's settings beside those of initd.
+const CHECK: Duration = Duration::from_secs(1);
 
 // How long the end of initd may wait for the system to clear its list.
 const QUIT: Duration = Duration::from_millis(500);
@@ -71,19 +77,31 @@ pub(super) struct Notice {
     pub sound: bool,
 }
 
-/// Takes a click from the system, on any of its threads. It is there before the
+/// What the system tells initd, on any of its threads. It is there before the
 /// window, so a click that starts initd is not lost.
 #[derive(Clone)]
-pub(super) struct Clicks {
+pub(super) struct Reports {
     #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
     tx: Sender<String>,
+    off: Arc<AtomicBool>,
     window: Arc<OnceLock<Context>>,
 }
 
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
-impl Clicks {
-    pub fn send(&self, key: String) {
+impl Reports {
+    pub fn click(&self, key: String) {
         let _ = self.tx.send(key);
+        self.draw();
+    }
+
+    /// Whether the user or the system keeps all notifications of initd away.
+    pub fn off(&self, off: bool) {
+        if self.off.swap(off, Ordering::Relaxed) != off {
+            self.draw();
+        }
+    }
+
+    fn draw(&self) {
         if let Some(ctx) = self.window.get() {
             ctx.request_repaint();
         }
@@ -98,6 +116,10 @@ pub(super) trait System {
     fn ask(&self);
     fn show(&self, notice: Notice);
     fn clear(&self, key: String);
+    /// Find out whether the system lets notifications through, and report it.
+    fn check(&self);
+    /// Open the page of the system's settings where the user can change that.
+    fn settings(&self);
     /// Clear all and wait until that is done, but not longer than this.
     fn quit(&self, wait: Duration);
 }
@@ -122,7 +144,7 @@ struct Unseen {
 
 pub(crate) struct Notices {
     pub(super) system: Option<Box<dyn System>>,
-    pub(super) clicks: Clicks,
+    pub(super) reports: Reports,
     clicked: Receiver<String>,
     /// Until when the window is asked to come to the front.
     raising: Option<Instant>,
@@ -130,6 +152,7 @@ pub(crate) struct Notices {
     wanted: Option<Target>,
     unseen: HashMap<Target, Unseen>,
     rang: Option<Instant>,
+    checked: Option<Instant>,
     /// Whether the system may still have something of this run in its list.
     showed: bool,
 }
@@ -139,8 +162,9 @@ impl Default for Notices {
         let (tx, clicked) = mpsc::channel();
         Self {
             system: None,
-            clicks: Clicks {
+            reports: Reports {
                 tx,
+                off: Default::default(),
                 window: Default::default(),
             },
             clicked,
@@ -148,6 +172,7 @@ impl Default for Notices {
             wanted: None,
             unseen: HashMap::new(),
             rang: None,
+            checked: None,
             showed: false,
         }
     }
@@ -160,7 +185,7 @@ impl Notices {
         let mut notices = Self::default();
         #[cfg(any(windows, target_os = "macos"))]
         {
-            notices.system = native::system(notices.clicks.clone());
+            notices.system = native::system(notices.reports.clone());
         }
         notices
     }
@@ -168,7 +193,7 @@ impl Notices {
     /// The window is there and this initd owns the profile. Another one that
     /// finds the profile in use never gets here.
     pub(crate) fn start(&self, ctx: &Context) {
-        let _ = self.clicks.window.set(ctx.clone());
+        let _ = self.reports.window.set(ctx.clone());
         if let Some(system) = &self.system {
             system.start();
         }
@@ -186,6 +211,32 @@ impl Notices {
         {
             system.quit(QUIT);
         }
+    }
+
+    /// Say why the system shows nothing, if that is so.
+    fn trouble(&mut self, ui: &mut Ui) {
+        let Some(system) = &self.system else {
+            ui.label(label("Only in the installed app."));
+            return;
+        };
+        if self.checked.is_none_or(|t| t.elapsed() > CHECK) {
+            self.checked = Some(Instant::now());
+            system.check();
+        }
+        if !self.reports.off.load(Ordering::Relaxed) {
+            return;
+        }
+        let place = if cfg!(target_os = "macos") {
+            "System Settings"
+        } else {
+            "Windows Settings"
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(label(format!("Turned off in {place}.")));
+            if ui.button(format!("Open {place}")).clicked() {
+                system.settings();
+            }
+        });
     }
 
     pub(super) fn none(&self) -> bool {
@@ -337,6 +388,29 @@ impl App {
             self.activate(ctx, i);
         }
     }
+}
+
+/// The choices in Settings.
+pub(super) fn settings(ui: &mut Ui, prefs: &mut Appearance, notices: &mut Notices) {
+    ui.add_space(5.);
+    ui.label(RichText::new("Notifications").family(bold()));
+    notices.trouble(ui);
+    let choices = [
+        (Notify::Never, "Never"),
+        (Notify::Away, "While I use another app"),
+        (Notify::Others, "Also for other chats in initd"),
+    ];
+    for (name, value) in [
+        ("When a chat finishes", &mut prefs.notify_done),
+        ("When a chat needs you", &mut prefs.notify_asks),
+    ] {
+        let mut choice = value.unwrap_or_default();
+        preferences::setting_list(ui, name, &mut choice, &choices);
+        *value = Some(choice);
+    }
+    preferences::setting_switch(ui, &mut prefs.notify_names, "Show chat names")
+        .on_hover_text("They can show on the locked screen.");
+    preferences::setting_switch(ui, &mut prefs.notify_sound, "Play a sound");
 }
 
 /// Whether the settings let the user hear of anything.

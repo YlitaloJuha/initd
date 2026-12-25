@@ -1,28 +1,29 @@
 //! Notification Center. It stops the whole app when the program is not in an
 //! app bundle, so nothing here is called without one.
-use super::{Clicks, Notice, System};
+use super::{Notice, Reports, System};
 use block2::{DynBlock, RcBlock};
 use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, define_class, msg_send,
     rc::Retained,
     runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject},
 };
-use objc2_app_kit::{NSApplication, NSView};
-use objc2_foundation::{NSArray, NSBundle, NSError, NSSet, NSString, ns_string};
+use objc2_app_kit::{NSApplication, NSView, NSWorkspace};
+use objc2_foundation::{NSArray, NSBundle, NSError, NSSet, NSString, NSURL, ns_string};
 use objc2_user_notifications::{
-    UNAuthorizationOptions, UNMutableNotificationContent, UNNotification, UNNotificationCategory,
-    UNNotificationCategoryOptions, UNNotificationInterruptionLevel,
+    UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent, UNNotification,
+    UNNotificationCategory, UNNotificationCategoryOptions, UNNotificationInterruptionLevel,
     UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse,
-    UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+    UNNotificationSettings, UNNotificationSound, UNUserNotificationCenter,
+    UNUserNotificationCenterDelegate,
 };
 use std::{cell::Cell, ptr::NonNull, sync::mpsc, time::Duration};
 
 define_class!(
     // NSObject has no special subclassing requirements. The system may call
-    // from any thread, and Clicks can be used from all of them.
+    // from any thread, and Reports can be used from all of them.
     #[unsafe(super = NSObject)]
     #[thread_kind = AnyThread]
-    #[ivars = Clicks]
+    #[ivars = Reports]
     #[name = "InitdNotificationDelegate"]
     struct Delegate;
 
@@ -54,7 +55,7 @@ define_class!(
             done: &DynBlock<dyn Fn()>,
         ) {
             let request = response.notification().request();
-            self.ivars().send(request.identifier().to_string());
+            self.ivars().click(request.identifier().to_string());
             done.call(());
         }
     }
@@ -64,21 +65,23 @@ struct Center {
     center: Retained<UNUserNotificationCenter>,
     // The center does not keep it.
     _delegate: Retained<Delegate>,
+    reports: Reports,
     asked: Cell<bool>,
 }
 
 /// Listen for clicks. Apple wants this before the app has finished launching,
 /// or the click that started it is lost.
-pub(super) fn system(clicks: Clicks) -> Option<Box<dyn System>> {
+pub(super) fn system(reports: Reports) -> Option<Box<dyn System>> {
     NSBundle::mainBundle().bundleIdentifier()?;
     let center = UNUserNotificationCenter::currentNotificationCenter();
-    let delegate = Delegate::alloc().set_ivars(clicks);
+    let delegate = Delegate::alloc().set_ivars(reports.clone());
     // SAFETY: init of NSObject, on an object made for it.
     let delegate: Retained<Delegate> = unsafe { msg_send![super(delegate), init] };
     center.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     Some(Box::new(Center {
         center,
         _delegate: delegate,
+        reports,
         asked: Cell::new(false),
     }))
 }
@@ -138,6 +141,27 @@ impl System for Center {
             .removeDeliveredNotificationsWithIdentifiers(&keys);
     }
 
+    fn check(&self) {
+        let reports = self.reports.clone();
+        let done = RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
+            // SAFETY: the system passes its settings for the time of the call.
+            let status = unsafe { settings.as_ref() }.authorizationStatus();
+            reports.off(status == UNAuthorizationStatus::Denied);
+        });
+        self.center
+            .getNotificationSettingsWithCompletionHandler(&done);
+    }
+
+    fn settings(&self) {
+        let Some(id) = NSBundle::mainBundle().bundleIdentifier() else {
+            return;
+        };
+        let page = format!("x-apple.systempreferences:com.apple.preference.notifications?id={id}");
+        if let Some(page) = NSURL::URLWithString(&NSString::from_str(&page)) {
+            NSWorkspace::sharedWorkspace().openURL(&page);
+        }
+    }
+
     fn quit(&self, wait: Duration) {
         self.center.removeAllDeliveredNotifications();
         // The center works in order, so an answer means that they are gone.
@@ -180,7 +204,7 @@ mod tests {
     #[test]
     fn a_program_without_a_bundle_is_left_alone() {
         assert!(NSBundle::mainBundle().bundleIdentifier().is_none());
-        assert!(system(crate::ui::Notices::default().clicks).is_none());
+        assert!(system(crate::ui::Notices::default().reports).is_none());
         assert!(!in_front(0));
     }
 
@@ -191,7 +215,8 @@ mod tests {
     fn every_call_works_in_a_bundle_without_permission() {
         use objc2::{ClassType, sel};
         let start = std::time::Instant::now();
-        let system = system(crate::ui::Notices::default().clicks).expect("a bundle");
+        let reports = crate::ui::Notices::default().reports;
+        let system = system(reports.clone()).expect("a bundle");
         println!("listening after {:?}", start.elapsed());
         for method in [
             sel!(userNotificationCenter:willPresentNotification:withCompletionHandler:),
@@ -210,6 +235,13 @@ mod tests {
             });
         }
         system.clear("chat-test".into());
+        // Not asked yet is not the same as turned off.
+        reports.off(true);
+        system.check();
+        while reports.off.load(std::sync::atomic::Ordering::Relaxed) {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let start = std::time::Instant::now();
         system.quit(Duration::from_secs(5));
         println!("quit after {:?}", start.elapsed());

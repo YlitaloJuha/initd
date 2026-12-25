@@ -13,6 +13,8 @@ enum Call {
     Clear(String),
     Ask,
     Quit,
+    Check,
+    Settings,
 }
 
 #[derive(Clone, Default)]
@@ -24,6 +26,12 @@ impl System for Fake {
     }
     fn ask(&self) {
         self.0.borrow_mut().push(Call::Ask);
+    }
+    fn check(&self) {
+        self.0.borrow_mut().push(Call::Check);
+    }
+    fn settings(&self) {
+        self.0.borrow_mut().push(Call::Settings);
     }
     fn quit(&self, _wait: Duration) {
         self.0.borrow_mut().push(Call::Quit);
@@ -57,7 +65,7 @@ impl Fake {
             Call::Show(n) if n.banner => n.title,
             Call::Show(n) => format!("({})", n.title),
             Call::Clear(_) => "cleared".into(),
-            Call::Ask => unreachable!(),
+            Call::Ask | Call::Check | Call::Settings => unreachable!(),
             Call::Quit => "quit".into(),
         });
         said.collect()
@@ -165,6 +173,7 @@ fn the_settings_choose_which_news_is_told() -> Result<()> {
     ] {
         let mut prefs = Appearance {
             notify_done: Some(choice),
+            notify_asks: None,
             ..Default::default()
         };
         for kind in [Finished, Failed] {
@@ -340,7 +349,7 @@ fn a_click_brings_the_window_back_and_opens_its_chat() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     let key = Target::Chat(app.desk.sessions[0].id.clone()).key();
     // The system may be faster than the window.
-    app.notices.clicks.send(key.clone());
+    app.notices.reports.click(key.clone());
     for _ in 0..2 {
         app.new_chat(&ctx, false);
     }
@@ -354,7 +363,7 @@ fn a_click_brings_the_window_back_and_opens_its_chat() -> Result<()> {
     assert!(commands(&frame_away(&mut app, &ctx)).contains(&Focus));
     settled(&mut app, &ctx, [790, 570], 1.);
     assert!(!commands(&frame_away(&mut app, &ctx)).contains(&Focus));
-    app.notices.clicks.send(key.clone());
+    app.notices.reports.click(key.clone());
     frame_away(&mut app, &ctx);
     thread::sleep(Duration::from_millis(1100));
     frame_away(&mut app, &ctx);
@@ -363,7 +372,7 @@ fn a_click_brings_the_window_back_and_opens_its_chat() -> Result<()> {
     // A dialog stays, and the chat opens after it.
     app.activate(&ctx, 1);
     app.dialog = Dialog::Help;
-    app.notices.clicks.send(key);
+    app.notices.reports.click(key);
     let out = frame_away(&mut app, &ctx);
     assert!(commands(&out).contains(&Focus));
     assert_eq!((app.desk.active, app.dialog == Dialog::Help), (1, true));
@@ -372,7 +381,7 @@ fn a_click_brings_the_window_back_and_opens_its_chat() -> Result<()> {
     assert_eq!(app.desk.active, 0);
 
     for unknown in ["chat-gone", "something else", ""] {
-        app.notices.clicks.send(unknown.into());
+        app.notices.reports.click(unknown.into());
         assert!(commands(&frame_away(&mut app, &ctx)).contains(&Focus));
         assert_eq!(app.desk.active, 0);
     }
@@ -405,5 +414,98 @@ fn permission_is_asked_during_work_in_view_and_quitting_clears_the_list() -> Res
     let fake = Fake::attach(&mut app);
     drop(app);
     assert_eq!(fake.take(), []);
+    Ok(())
+}
+
+#[test]
+fn a_profile_from_before_the_choices_is_settled_once() -> Result<()> {
+    use crate::store::Desk;
+    let choices = |desk: &Desk| (desk.appearance.notify_done, desk.appearance.notify_asks);
+    for (alerts, choice) in [(true, Notify::Away), (false, Notify::Never)] {
+        let (_dir, mut app, ctx) = app()?;
+        let mut old = serde_json::to_value(app.desk.appearance)?;
+        old["alerts"] = alerts.into();
+        for name in ["notify_done", "notify_asks", "notify_names", "notify_sound"] {
+            old.as_object_mut().unwrap().remove(name).unwrap();
+        }
+        app.desk.appearance = serde_json::from_value(old)?;
+        assert_eq!(choices(&app.desk), (None, None));
+        let prefs = app.desk.appearance;
+        assert!(!prefs.notify_names && prefs.notify_sound);
+        assert!(app.save_now());
+        let profile = app.store.dir.clone();
+        drop(app);
+        let mut app = open(profile)?;
+        assert_eq!(choices(&app.desk), (Some(choice), Some(choice)));
+
+        // The switch of the alert has no say in it after that.
+        app.dialog = Dialog::Appearance;
+        let size = [1100, 1300];
+        let out = settled(&mut app, &ctx, size, 1.);
+        let name = if cfg!(target_os = "macos") {
+            "Dock alert when a chat finishes or needs you"
+        } else {
+            "Taskbar alert when a chat finishes or needs you"
+        };
+        click(&mut app, &ctx, size, label_pos(&out, name));
+        assert_eq!(app.desk.appearance.alerts, !alerts);
+        assert!(app.save_now());
+        let desk = saved(app)?;
+        assert_eq!(desk.appearance.alerts, !alerts);
+        assert_eq!(choices(&desk), (Some(choice), Some(choice)));
+    }
+    Ok(())
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn settings_change_the_choices_and_say_when_the_system_is_in_the_way() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let size = [1100, 1300];
+    app.dialog = Dialog::Appearance;
+    // This program has no notifications of its own.
+    let out = settled(&mut app, &ctx, size, 0.);
+    label_pos(&out, "Only in the installed app.");
+    let fake = Fake::attach(&mut app);
+    let mut out = settled(&mut app, &ctx, size, 1.);
+    assert!(!shows(&out, "Only in the installed app."));
+    assert!(!mentions(&out, "Turned off in"));
+    // Not in every frame.
+    assert_eq!(fake.take(), [Call::Check]);
+    for (name, choice) in [
+        ("When a chat finishes", "Never"),
+        ("When a chat needs you", "Also for other chats in initd"),
+    ] {
+        let row = label_pos(&out, name).y;
+        let list = texts(&out)
+            .find(|t| t.galley.text() == "While I use another app" && (t.pos.y - row).abs() < 15.)
+            .unwrap();
+        let list = list.pos + list.galley.size() * 0.5;
+        out = click(&mut app, &ctx, size, list);
+        out = click(&mut app, &ctx, size, label_pos(&out, choice));
+        label_pos(&out, choice);
+    }
+    for name in ["Show chat names", "Play a sound"] {
+        out = click(&mut app, &ctx, size, label_pos(&out, name));
+    }
+    let prefs = app.desk.appearance;
+    assert_eq!(prefs.notify_done, Some(Notify::Never));
+    assert_eq!(prefs.notify_asks, Some(Notify::Others));
+    assert!(prefs.notify_names && !prefs.notify_sound && prefs.alerts);
+
+    app.notices.reports.off(true);
+    let place = if cfg!(target_os = "macos") {
+        "Open System Settings"
+    } else {
+        "Open Windows Settings"
+    };
+    let out = settled(&mut app, &ctx, size, 20.);
+    fake.take();
+    click(&mut app, &ctx, size, label_pos(&out, place));
+    assert!(fake.take().contains(&Call::Settings));
+    app.notices.reports.off(false);
+    assert!(!shows(&settled(&mut app, &ctx, size, 30.), place));
+    assert!(app.save_now());
+    assert!(saved(app)?.appearance == prefs);
     Ok(())
 }

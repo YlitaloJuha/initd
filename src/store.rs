@@ -61,8 +61,10 @@ pub struct Appearance {
     pub reply_suggestions: bool,
     pub alerts: bool,
     /// When the system's notifications tell of a chat that finished, and of
-    /// one that asks something.
+    /// one that asks something. None is a profile from before the choice.
+    #[serde(default)]
     pub notify_done: Option<Notify>,
+    #[serde(default)]
     pub notify_asks: Option<Notify>,
     /// Whether they name the chat, which can show on the locked screen.
     pub notify_names: bool,
@@ -89,8 +91,8 @@ impl Default for Appearance {
             keep_details: true,
             reply_suggestions: false,
             alerts: true,
-            notify_done: None,
-            notify_asks: None,
+            notify_done: Some(Notify::Away),
+            notify_asks: Some(Notify::Away),
             notify_names: false,
             notify_sound: true,
             keep_awake: true,
