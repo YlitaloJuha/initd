@@ -57,7 +57,7 @@ impl Push {
     pub(in crate::ui) fn running(&self) -> bool {
         self.stop.is_some()
     }
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(in crate::ui) fn look_again(&mut self, ctx: &Context, root: &Path) {
         self.ask(ctx, root);
     }

@@ -133,7 +133,7 @@ fn a_pull_request_is_created_only_by_the_button_and_with_what_the_fields_say() -
 
 /// They could change the workflows of the fork, and those can read its secrets.
 #[test]
-fn maintainers_may_push_only_after_a_tick() -> Result<()> {
+fn the_tick_for_maintainers_is_off_at_first() -> Result<()> {
     let (dir, shop, mut app, ctx) = pushed(GITHUB)?;
     let answers = vec![(THERE, 0, json!([])), (MAKE, 0, pull("open", "1"))];
     let gh = gh(&mut app, dir.path(), answers)?;
