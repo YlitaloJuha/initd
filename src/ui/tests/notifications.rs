@@ -1,0 +1,307 @@
+use super::{
+    alerts::{away, watch},
+    background::{idle, send, stand_in, until},
+    *,
+};
+use crate::store::{Appearance, Notify};
+use notices::{Kind, News, Notice, Notices, System, Target, short, wanted};
+use std::{cell::RefCell, rc::Rc};
+
+#[derive(Clone, Debug, PartialEq)]
+enum Call {
+    Show(Notice),
+    Clear(String),
+}
+
+#[derive(Clone, Default)]
+struct Fake(Rc<RefCell<Vec<Call>>>);
+
+impl System for Fake {
+    fn show(&self, notice: Notice) {
+        self.0.borrow_mut().push(Call::Show(notice));
+    }
+    fn clear(&self, key: String) {
+        self.0.borrow_mut().push(Call::Clear(key));
+    }
+}
+
+impl Fake {
+    fn attach(app: &mut App) -> Self {
+        let fake = Self::default();
+        app.notices.system = Some(Box::new(fake.clone()));
+        let prefs = &mut app.desk.appearance;
+        prefs.notify_done = Some(Notify::Away);
+        prefs.notify_asks = Some(Notify::Away);
+        fake
+    }
+    fn take(&self) -> Vec<Call> {
+        self.0.borrow_mut().split_off(0)
+    }
+    // Titles, with a mark for those that come without a banner.
+    fn said(&self) -> Vec<String> {
+        let said = self.take().into_iter().map(|call| match call {
+            Call::Show(n) if n.banner => n.title,
+            Call::Show(n) => format!("({})", n.title),
+            Call::Clear(_) => "cleared".into(),
+        });
+        said.collect()
+    }
+}
+
+fn asked(app: &App) -> bool {
+    app.session_jobs(0).any(Job::waiting_on_user)
+}
+
+#[test]
+fn a_chat_has_one_notification_until_it_is_seen() -> Result<()> {
+    for p in BOTH {
+        let (_f, _dir, mut app, ctx) = stand_in()?;
+        let fake = Fake::attach(&mut app);
+        for text in ["First", "Second"] {
+            send(&mut app, &ctx, p, text)?;
+        }
+        app.new_chat(&ctx, true);
+        away(&mut app, &ctx, idle);
+        let calls = fake.take();
+        let id = &app.desk.sessions[0].id;
+        let [Call::Show(notice)] = &calls[..] else {
+            panic!("{calls:?}")
+        };
+        assert_eq!(notice.key, format!("chat-{id}"));
+        assert_eq!(notice.title, format!("{} finished", p.name()));
+        assert_eq!(notice.body, "Click to open the chat.");
+        assert!(notice.banner && notice.sound);
+        let key = notice.key.clone();
+
+        // Looking at another chat, or closing the tab, leaves it alone.
+        watch(&mut app, &ctx, true, |_| true);
+        app.close_tab(&ctx, 0);
+        away(&mut app, &ctx, |_| true);
+        assert_eq!(fake.take(), []);
+        app.activate(&ctx, 0);
+        away(&mut app, &ctx, |_| true);
+        assert_eq!(fake.take(), []);
+        watch(&mut app, &ctx, true, |_| true);
+        assert_eq!(fake.take(), [Call::Clear(key)]);
+
+        // The chat in view needs none, and Stop is no news.
+        send(&mut app, &ctx, p, "Seen")?;
+        watch(&mut app, &ctx, true, idle);
+        send(&mut app, &ctx, p, "native-stop")?;
+        until(&mut app, &ctx, |a| a.jobs.contains_key(&0));
+        app.jobs[&0].stop();
+        away(&mut app, &ctx, idle);
+        assert_eq!(fake.take(), []);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_request_says_what_kind_it_is_and_goes_with_its_answer() -> Result<()> {
+    for p in BOTH {
+        for (text, title) in [
+            ("permission", "needs your approval"),
+            ("question", "has a question"),
+        ] {
+            let (_f, _dir, mut app, ctx) = stand_in()?;
+            let fake = Fake::attach(&mut app);
+            send(&mut app, &ctx, p, text)?;
+            app.new_chat(&ctx, true);
+            away(&mut app, &ctx, asked);
+            assert_eq!(fake.said(), [format!("{} {title}", p.name())]);
+            // Stopping it ends the request too.
+            app.jobs[&0].stop();
+            away(&mut app, &ctx, idle);
+            assert_eq!(fake.said(), ["cleared"]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_error_stays_until_the_chat_is_seen() -> Result<()> {
+    for p in BOTH {
+        let (_f, _dir, mut app, ctx) = stand_in()?;
+        let fake = Fake::attach(&mut app);
+        send(&mut app, &ctx, p, "bg-parent-failed")?;
+        app.new_chat(&ctx, true);
+        away(&mut app, &ctx, idle);
+        assert!(!app.desk.sessions[0].history.last().unwrap().failed);
+        let error = format!("{} stopped with an error", p.name());
+        assert_eq!(fake.said(), [error.clone(), format!("({error})")]);
+        app.activate(&ctx, 0);
+        watch(&mut app, &ctx, true, |_| true);
+        assert_eq!(fake.said(), ["cleared"]);
+        send(&mut app, &ctx, p, "Again")?;
+        away(&mut app, &ctx, idle);
+        assert_eq!(fake.said(), [format!("{} finished", p.name())]);
+    }
+    Ok(())
+}
+
+#[test]
+fn the_settings_choose_which_news_is_told() -> Result<()> {
+    use Kind::{Approval, Failed, Finished, Question};
+    for (choice, front, back) in [
+        (Notify::Never, false, false),
+        (Notify::Away, false, true),
+        (Notify::Others, true, true),
+    ] {
+        let mut prefs = Appearance {
+            notify_done: Some(choice),
+            ..Default::default()
+        };
+        for kind in [Finished, Failed] {
+            assert_eq!(wanted(&prefs, kind, true), front);
+            assert_eq!(wanted(&prefs, kind, false), back);
+        }
+        assert!(!wanted(&prefs, Approval, false));
+        prefs.notify_done = None;
+        prefs.notify_asks = Some(choice);
+        for kind in [Approval, Question] {
+            assert_eq!(wanted(&prefs, kind, true), front);
+            assert_eq!(wanted(&prefs, kind, false), back);
+        }
+        assert!(!wanted(&prefs, Finished, false));
+    }
+    // Another chat finishes while initd is in front.
+    for (choice, count) in [(Notify::Away, 0), (Notify::Others, 1)] {
+        let (_f, _dir, mut app, ctx) = stand_in()?;
+        let fake = Fake::attach(&mut app);
+        app.desk.appearance.notify_done = Some(choice);
+        send(&mut app, &ctx, Provider::Claude, "Elsewhere")?;
+        app.new_chat(&ctx, true);
+        watch(&mut app, &ctx, true, idle);
+        assert_eq!(fake.take().len(), count);
+    }
+    Ok(())
+}
+
+#[test]
+fn nothing_private_is_in_a_notification() -> Result<()> {
+    for names in [false, true] {
+        let (f, _dir, mut app, ctx) = stand_in()?;
+        let fake = Fake::attach(&mut app);
+        app.desk.appearance.notify_names = names;
+        send(&mut app, &ctx, Provider::Claude, "permission")?;
+        app.desk.sessions[0].title = "Fix\nthe  cart\u{202e}".into();
+        app.new_chat(&ctx, true);
+        away(&mut app, &ctx, asked);
+        let calls = fake.take();
+        let [Call::Show(notice)] = &calls[..] else {
+            panic!("{calls:?}")
+        };
+        assert_eq!(notice.title, "Claude needs your approval");
+        let body = if names {
+            "Fix the cart\\u{202e}"
+        } else {
+            "Click to open the chat."
+        };
+        assert_eq!(notice.body, body);
+        let folder = f.root.file_name().unwrap().to_str().unwrap();
+        assert!(!format!("{notice:?}").contains(folder));
+    }
+    assert_eq!(short(" \n "), None);
+    let long = short(&"ä".repeat(80)).unwrap();
+    assert_eq!(long, "ä".repeat(60) + "…");
+    Ok(())
+}
+
+// What is shown after some news, without any chat.
+struct Bench {
+    fake: Fake,
+    notices: Notices,
+    prefs: Appearance,
+}
+
+impl Bench {
+    fn new() -> Self {
+        let fake = Fake::default();
+        let mut notices = Notices::default();
+        notices.system = Some(Box::new(fake.clone()));
+        Self {
+            fake,
+            notices,
+            prefs: Appearance::default(),
+        }
+    }
+    fn news(&mut self, chat: &str, kind: Kind, told: bool) -> Vec<String> {
+        self.notices.add(
+            News {
+                target: Target::Chat(chat.into()),
+                provider: Provider::Claude,
+                kind,
+            },
+            told,
+        );
+        self.flush()
+    }
+    fn waits(&mut self, chat: &str, now: Option<(Provider, Kind)>) -> Vec<String> {
+        let asks = |p| now.filter(|(who, _)| *who == p);
+        self.notices.waits(&Target::Chat(chat.into()), asks);
+        self.flush()
+    }
+    fn flush(&mut self) -> Vec<String> {
+        self.notices.flush(&self.prefs, |_| None);
+        self.fake.said()
+    }
+}
+
+#[test]
+fn a_request_comes_before_other_news_and_gives_it_back_quietly() {
+    let mut b = Bench::new();
+    assert_eq!(b.news("a", Kind::Finished, true), ["Claude finished"]);
+    assert_eq!(b.news("a", Kind::Question, true), ["Claude has a question"]);
+    // Its agents are done meanwhile, but the question still waits.
+    assert_eq!(
+        b.news("a", Kind::Finished, true),
+        ["(Claude has a question)"]
+    );
+    let codex = Some((Provider::Codex, Kind::Approval));
+    assert_eq!(b.waits("a", codex), ["(Codex needs your approval)"]);
+    assert_eq!(b.waits("a", codex), [""; 0]);
+    assert_eq!(b.waits("a", None), ["(Claude finished)"]);
+    assert_eq!(b.waits("a", None), [""; 0]);
+
+    // News that the settings held back does not come up later.
+    assert_eq!(b.news("b", Kind::Finished, false), [""; 0]);
+    assert_eq!(
+        b.news("b", Kind::Approval, true),
+        ["Claude needs your approval"]
+    );
+    assert_eq!(b.waits("b", None), ["cleared"]);
+    // An error that was held back is still what the chat ended with.
+    assert_eq!(b.news("c", Kind::Failed, false), [""; 0]);
+    let error = "Claude stopped with an error";
+    assert_eq!(b.news("c", Kind::Finished, true), [error]);
+    assert_eq!(b.news("c", Kind::Failed, true), [error]);
+    b.notices.seen(&Target::Chat("c".into()));
+    b.notices.seen(&Target::Chat("c".into()));
+    assert_eq!(b.fake.said(), ["cleared"]);
+}
+
+#[test]
+fn chats_that_finish_together_ring_once() {
+    let mut b = Bench::new();
+    let rang = |b: &mut Bench, chat: &str| {
+        b.notices.add(
+            News {
+                target: Target::Chat(chat.into()),
+                provider: Provider::Codex,
+                kind: Kind::Finished,
+            },
+            true,
+        );
+        b.notices.flush(&b.prefs, |_| None);
+        let [Call::Show(n)] = &b.fake.take()[..] else {
+            panic!("One notification for {chat}")
+        };
+        assert!(n.banner);
+        n.sound
+    };
+    assert!(rang(&mut b, "a"));
+    assert!(!rang(&mut b, "b"));
+    b = Bench::new();
+    b.prefs.notify_sound = false;
+    assert!(!rang(&mut b, "a"));
+}

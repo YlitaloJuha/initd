@@ -20,6 +20,8 @@ mod jump;
 mod keys;
 mod layout;
 mod live_chat;
+#[cfg(unix)]
+mod notifications;
 mod onboarding;
 mod preferences;
 #[cfg(target_os = "macos")]

@@ -25,6 +25,17 @@ pub enum Scheme {
     Dark,
 }
 
+/// When the system's notifications tell of something.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+pub enum Notify {
+    #[default]
+    Never,
+    /// While the user works in another app.
+    Away,
+    /// Also of other chats while initd is in front.
+    Others,
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThemePair {
@@ -49,6 +60,13 @@ pub struct Appearance {
     pub keep_details: bool,
     pub reply_suggestions: bool,
     pub alerts: bool,
+    /// When the system's notifications tell of a chat that finished, and of
+    /// one that asks something.
+    pub notify_done: Option<Notify>,
+    pub notify_asks: Option<Notify>,
+    /// Whether they name the chat, which can show on the locked screen.
+    pub notify_names: bool,
+    pub notify_sound: bool,
     pub keep_awake: bool,
     /// Percent of the standard interface size, independent of display DPI.
     #[serde(rename = "interface_scale", alias = "scale")]
@@ -71,6 +89,10 @@ impl Default for Appearance {
             keep_details: true,
             reply_suggestions: false,
             alerts: true,
+            notify_done: None,
+            notify_asks: None,
+            notify_names: false,
+            notify_sound: true,
             keep_awake: true,
             scale: 100,
             scroll: 100,

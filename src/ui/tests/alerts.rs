@@ -13,11 +13,16 @@ fn alerts(out: &egui::FullOutput) -> usize {
 
 // Frames while the user works in another app, until `done`. Returns how often
 // the Dock or taskbar was asked to call them back.
-fn away(app: &mut App, ctx: &Context, done: impl Fn(&App) -> bool) -> usize {
+pub(super) fn away(app: &mut App, ctx: &Context, done: impl Fn(&App) -> bool) -> usize {
     watch(app, ctx, false, done)
 }
 
-fn watch(app: &mut App, ctx: &Context, focused: bool, done: impl Fn(&App) -> bool) -> usize {
+pub(super) fn watch(
+    app: &mut App,
+    ctx: &Context,
+    focused: bool,
+    done: impl Fn(&App) -> bool,
+) -> usize {
     let end = Instant::now() + Duration::from_secs(12);
     let mut count = 0;
     let mut spare = 5;

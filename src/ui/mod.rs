@@ -19,6 +19,7 @@ mod find;
 mod hints;
 mod history;
 mod mascot;
+mod notices;
 mod onboarding;
 use hints::KeyHint;
 mod paint;
@@ -324,6 +325,7 @@ pub struct App {
     save_at: Option<Instant>,
     tick: i64,
     awake: awake::Awake,
+    notices: notices::Notices,
     ready_to_close: bool,
     show_history: HashMap<usize, usize>,
     focus_prompt: bool,
@@ -408,6 +410,7 @@ impl App {
             save_at: None,
             tick: 0,
             awake: Default::default(),
+            notices: Default::default(),
             ready_to_close: false,
             show_history: HashMap::new(),
             focus_prompt: false,
