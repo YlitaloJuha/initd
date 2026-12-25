@@ -5,7 +5,8 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub(super) use macos::{WebView, clear_website_data};
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{deliver_control_tab, window_moves};
+#[cfg_attr(test, allow(unused_imports))]
+pub(crate) use macos::{button_down, deliver_control_tab, window_moves};
 #[cfg(windows)]
 mod win32;
 #[cfg(windows)]

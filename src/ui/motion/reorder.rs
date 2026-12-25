@@ -6,7 +6,10 @@
 //! their `shift`, and changes its own order when a row is `dropped`.
 
 use super::*;
-use egui::{Color32, Id, Rect, Response, Sense, Ui, Vec2, emath::lerp, epaint::Shadow};
+use egui::{
+    Color32, CursorIcon, Event, Id, PointerButton, Pos2, Rect, Response, Sense, Ui, Vec2,
+    emath::lerp, epaint::Shadow,
+};
 use std::ops::Range;
 
 /// How long a row takes to reach its place.
@@ -71,13 +74,21 @@ impl Glide {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Drag {
+    row: Id,
+    /// Where the pointer holds the row.
+    hold: f32,
+    /// Where the pointer was last. egui forgets it outside the window.
+    at: Pos2,
+}
+
 /// Kept from frame to frame only while something moves.
 #[derive(Clone)]
 struct State {
     pass: u64,
     step: f32,
-    /// The dragged row and where the pointer holds it.
-    drag: Option<(Id, f32)>,
+    drag: Option<Drag>,
     /// The rows on top of the others.
     raised: Vec<Id>,
     lift: Glide,
@@ -90,6 +101,7 @@ struct State {
 struct Live {
     list: Id,
     pass: u64,
+    at: Pos2,
     cancel: bool,
 }
 
@@ -98,24 +110,44 @@ fn live(ctx: &Context) -> Option<Live> {
         .filter(|live| live.pass + 1 >= ctx.cumulative_pass_nr())
 }
 
-/// Escape puts a dragged row back. Taken out before the frame, as egui and the
-/// screens would also stop, close or leave something.
-pub(in crate::ui) fn escape(ctx: &Context, input: &mut egui::RawInput) {
+/// What ends a drag besides letting go in the window. Called before the frame.
+///
+/// Escape and another window in front put the row back. Escape is taken out, as
+/// egui and the screens would also stop, close or leave something. `down` asks
+/// the system for the main button, because the window hears nothing of a button
+/// that goes up right after the pointer has left.
+pub(in crate::ui) fn watch(ctx: &Context, input: &mut egui::RawInput, down: impl FnOnce() -> bool) {
     let Some(live) = live(ctx) else {
         return;
     };
-    let before = input.events.len();
+    let mut gone = ctx.input(|i| i.pointer.latest_pos()).is_none();
+    let mut cancel = false;
     input.events.retain(|event| {
-        !matches!(
-            event,
-            egui::Event::Key {
-                key: egui::Key::Escape,
+        match event {
+            Event::PointerGone => gone = true,
+            Event::PointerMoved(_) | Event::PointerButton { .. } => gone = false,
+            Event::WindowFocused(false) => cancel = true,
+            Event::Key {
+                key: Key::Escape,
                 pressed: true,
                 ..
+            } => {
+                cancel = true;
+                return false;
             }
-        )
+            _ => {}
+        }
+        true
     });
-    if input.events.len() < before {
+    if gone && !down() {
+        input.events.push(Event::PointerButton {
+            pos: live.at,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: input.modifiers,
+        });
+    }
+    if cancel {
         let live = Live {
             cancel: true,
             ..live
@@ -193,18 +225,22 @@ impl Reorder {
             && pointer.primary_down()
             && let Some(at) = pointer.press_origin()
         {
-            state.drag = Some((rows[n], at[axis] - start - state.rows[n].1.at(now)));
+            state.drag = Some(Drag {
+                row: rows[n],
+                hold: at[axis] - start - state.rows[n].1.at(now),
+                at,
+            });
         }
         let cancel = live(ctx).is_some_and(|live| live.list == list && live.cancel);
         let mut raised = None;
         let mut target = None;
         let mut dropped = None;
-        if let Some((row, hold)) = state.drag.take() {
+        if let Some(Drag { row, hold, at }) = state.drag.take() {
+            let at = pointer.interact_pos().unwrap_or(at);
             let released = ctx.drag_stopped_id() == Some(row) && pointer.primary_released();
             if cancel {
                 ctx.stop_dragging();
             } else if let Some(n) = place(row)
-                && let Some(at) = pointer.interact_pos()
                 // What was on the screen when the button went up no longer holds.
                 && (ctx.is_being_dragged(row) || (released && unchanged))
             {
@@ -232,9 +268,9 @@ impl Reorder {
                 if released {
                     dropped = (begin != block.start).then_some((n, to));
                 } else {
-                    state.drag = Some((row, hold));
+                    state.drag = Some(Drag { row, hold, at });
                     raised = Some(block.clone());
-                    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                    ctx.set_cursor_icon(CursorIcon::Grabbing);
                     if near {
                         let above = (clip.min[axis] - at[axis]).max(0.);
                         let below = (at[axis] - clip.max[axis]).max(0.);
@@ -287,10 +323,11 @@ impl Reorder {
         }
         ctx.data_mut(|d| {
             let id = Id::new("reorder");
-            if state.drag.is_some() {
+            if let Some(Drag { at, .. }) = state.drag {
                 let live = Live {
                     list,
                     pass,
+                    at,
                     cancel: false,
                 };
                 d.insert_temp(id, live);
@@ -329,6 +366,15 @@ impl Reorder {
     /// Whether the pointer holds this row.
     pub(in crate::ui) fn held(&self, i: usize) -> bool {
         self.state.drag.is_some() && self.raised.contains(&i)
+    }
+
+    /// The pointer over a row that shows `free` while nothing holds it.
+    pub(in crate::ui) fn cursor(&self, i: usize, free: CursorIcon) -> CursorIcon {
+        if self.held(i) {
+            CursorIcon::Grabbing
+        } else {
+            free
+        }
     }
 
     /// How far a row is from the place that it has in the list.

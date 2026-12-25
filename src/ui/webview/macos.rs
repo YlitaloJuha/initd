@@ -235,6 +235,12 @@ pub(crate) fn deliver_control_tab() {
     };
 }
 
+/// Whether the main mouse button is down, wherever the pointer is.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn button_down() -> bool {
+    NSEvent::pressedMouseButtons() & 1 != 0
+}
+
 /// Whether a drag in the title area may move the window. AppKit does that by itself
 /// for whatever is drawn there, beside the events it sends.
 pub(crate) fn window_moves(view: isize, moves: bool) {

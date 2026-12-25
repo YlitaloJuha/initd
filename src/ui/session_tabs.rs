@@ -39,14 +39,27 @@ enum TabAction {
     Edit,
     Worktree,
     Duplicate,
+    MoveLeft,
+    MoveRight,
     Close,
 }
 
 // The tab identifies the session. Repeating its title in the menu obscures
 // the source tab and pushes the action under the pointer as menus open.
-fn tab_menu(tab: &egui::Response, bounds: egui::Rect, has_folders: bool) -> Option<TabAction> {
-    egui::Popup::context_menu(tab)
-        .anchor(bounds)
+//
+// `place` is the number of the tab and how many there are.
+fn tab_menu(
+    tab: &egui::Response,
+    bounds: egui::Rect,
+    has_folders: bool,
+    place: (usize, usize),
+) -> Option<TabAction> {
+    let keyed = tab.has_focus() && hints::pressed(&tab.ctx, egui::Modifiers::SHIFT, Key::F10);
+    let mut menu = egui::Popup::context_menu(tab);
+    if keyed {
+        menu = menu.open_memory(egui::SetOpenCommand::Bool(true));
+    }
+    menu.anchor(bounds)
         .align(egui::emath::RectAlign::BOTTOM_START)
         .gap(4.)
         .frame(chrome::menu_frame(&tab.ctx))
@@ -64,19 +77,46 @@ fn tab_menu(tab: &egui::Response, bounds: egui::Rect, has_folders: bool) -> Opti
             };
             ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 0.;
+            // egui would look for the nearest widget, also behind the menu.
+            for (key, step) in [
+                (Key::ArrowDown, egui::FocusDirection::Next),
+                (Key::ArrowUp, egui::FocusDirection::Previous),
+            ] {
+                if ui.input(|i| i.key_pressed(key)) {
+                    ui.memory_mut(|m| m.move_focus(step));
+                }
+            }
             let mut action = None;
+            let mut first = keyed;
             for (icon, label, target) in [
                 (Icon::Pencil, "Rename and color…", TabAction::Edit),
                 (Icon::Branch, "Switch to worktree…", TabAction::Worktree),
                 (Icon::FolderPlus, duplicate, TabAction::Duplicate),
+                (Icon::Back, "Move left", TabAction::MoveLeft),
+                (Icon::Right, "Move right", TabAction::MoveRight),
                 (Icon::Close, "Close tab", TabAction::Close),
             ] {
+                let mut possible = true;
                 match target {
                     TabAction::Worktree | TabAction::Duplicate if !has_folders => continue,
+                    TabAction::MoveLeft | TabAction::MoveRight if place.1 < 2 => continue,
+                    TabAction::MoveLeft => possible = place.0 > 0,
+                    TabAction::MoveRight => possible = place.0 + 1 < place.1,
                     TabAction::Close => chrome::menu_separator(ui),
                     _ => {}
                 }
-                if chrome::menu_row(ui, icon, label, None, false).clicked() {
+                let row = ui.add_enabled_ui(possible, |ui| {
+                    chrome::menu_row(ui, icon, label, None, false)
+                });
+                let row = row.inner;
+                if std::mem::take(&mut first) {
+                    row.request_focus();
+                }
+                if row.clicked() {
+                    // From the keyboard the tab can be moved on.
+                    if row.has_focus() {
+                        tab.request_focus();
+                    }
                     ui.close();
                     action = Some(target);
                 }
@@ -383,7 +423,9 @@ impl App {
                                         )
                                     });
                                     let tab = tab
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .on_hover_cursor(
+                                            order.cursor(n, egui::CursorIcon::PointingHand),
+                                        )
                                         .on_hover_ui(|ui| {
                                             ui.strong(s.name());
                                             for (state, _) in &states {
@@ -394,7 +436,17 @@ impl App {
                                                 ui.label(folder.display().to_string());
                                             }
                                         });
-                                    match tab_menu(&tab, r, !s.folders.is_empty()) {
+                                    let place = (n, tabs.len());
+                                    let action = tab_menu(&tab, r, !s.folders.is_empty(), place);
+                                    match action {
+                                        Some(TabAction::MoveLeft | TabAction::MoveRight) => {
+                                            let left = matches!(action, Some(TabAction::MoveLeft));
+                                            let to = if left { n - 1 } else { n + 1 };
+                                            order.glide(ctx, n..n + 1);
+                                            let by = (to as f32 - n as f32) * step;
+                                            ui.scroll_to_rect(r.translate(vec2(by, 0.)), None);
+                                            moved = Some((n, to));
+                                        }
                                         Some(TabAction::Edit) => edit = Some(i),
                                         Some(TabAction::Worktree) => isolate = Some(i),
                                         Some(TabAction::Duplicate) => same = Some(i),

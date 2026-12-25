@@ -191,7 +191,7 @@ fn rows(ui: &mut Ui, s: &Session, size: f32, job: Option<&Job>) -> Option<Action
                     target.min.x = area.right();
                     let grip = reorder::grip(ui, area, grips[i]);
                     art::named(grip, "Drag to reorder · or press ↑ and ↓")
-                        .on_hover_cursor(egui::CursorIcon::Grab)
+                        .on_hover_cursor(order.cursor(i, egui::CursorIcon::Grab))
                 });
                 let x = chrome::close_rect(r);
                 let dismiss = ui.interact(x, key.with("remove"), egui::Sense::click());

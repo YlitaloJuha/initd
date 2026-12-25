@@ -160,6 +160,111 @@ fn escape_or_a_drop_beside_the_queue_puts_the_prompt_back() -> Result<()> {
 }
 
 #[test]
+fn a_drag_goes_on_outside_the_window_and_ends_there() -> Result<()> {
+    let gone = || vec![Event::PointerGone];
+    let (_dir, mut app, ctx) = tabs(3)?;
+    let before = rest(&mut app, &ctx);
+    let at = tab(&before, "Cart");
+    let step = tab(&before, "Refunds").x - at.x;
+    let above = pos2(at.x + step, -12.);
+    // What the system says of the button when the window hears nothing of it.
+    let button = |down: bool| {
+        let mut input = egui::RawInput::default();
+        motion::reorder::watch(&ctx, &mut input, || down);
+        input.events
+    };
+
+    // Out over the top edge, a while without a word, and in again.
+    let leave = |app: &mut App| {
+        hold(app, &ctx, at, above - at);
+        next(app, &ctx, gone());
+        let out = rest(app, &ctx);
+        assert_eq!(tab(&out, "Cart").x, above.x);
+        assert_eq!(tab(&out, "Refunds").x, at.x);
+        assert!(app.on_tab && wait(&out) > Duration::ZERO);
+        assert_eq!(app.desk.open_tabs, [0, 1, 2]);
+    };
+    leave(&mut app);
+    let back = at + vec2(2. * step, 0.);
+    next(&mut app, &ctx, hover(back));
+    next(&mut app, &ctx, vec![primary(back, false)]);
+    assert_eq!(app.desk.open_tabs, [1, 2, 0]);
+
+    // Let go outside, close to the tabs or far from them.
+    for (end, expected) in [(above, [1, 0, 2]), (pos2(above.x, -200.), [0, 1, 2])] {
+        app.desk.open_tabs = vec![0, 1, 2];
+        rest(&mut app, &ctx);
+        leave(&mut app);
+        next(&mut app, &ctx, vec![primary(end, false)]);
+        next(&mut app, &ctx, gone());
+        assert_eq!(app.desk.open_tabs, expected);
+        let out = rest(&mut app, &ctx);
+        assert!(!app.on_tab && wait(&out) > Duration::ZERO);
+    }
+    // The button goes up before the pointer moves again, and only the system knows.
+    app.desk.open_tabs = vec![0, 1, 2];
+    rest(&mut app, &ctx);
+    assert!(button(false).is_empty());
+    hold(&mut app, &ctx, at, above - at);
+    assert!(button(false).is_empty(), "its release is on its way");
+    next(&mut app, &ctx, hover(at));
+    next(&mut app, &ctx, vec![primary(at, false)]);
+    rest(&mut app, &ctx);
+    leave(&mut app);
+    assert!(button(true).is_empty());
+    let released = button(false);
+    assert_eq!(released, [primary(above, false)]);
+    next(&mut app, &ctx, released);
+    assert_eq!(app.desk.open_tabs, [1, 0, 2]);
+    rest(&mut app, &ctx);
+    assert!(button(false).is_empty());
+
+    // The queue, with another window coming to the front.
+    let (_dir, mut app, ctx) = waiting("one two three")?;
+    let (at, step) = grip(&mut app, &ctx, "one");
+    let before = rest(&mut app, &ctx);
+    let by = vec2(0., step);
+    hold(&mut app, &ctx, at, by);
+    next(&mut app, &ctx, gone());
+    let out = rest(&mut app, &ctx);
+    assert!((row(&out, "two") - row(&before, "one")).abs() < 0.6);
+    next(&mut app, &ctx, vec![Event::WindowFocused(false)]);
+    let out = rest(&mut app, &ctx);
+    assert_eq!(row(&out, "two"), row(&before, "two"));
+    next(&mut app, &ctx, hover(at + by));
+    next(&mut app, &ctx, vec![primary(at + by, false)]);
+    rest(&mut app, &ctx);
+    assert_eq!(queue(&app), "one two three");
+    Ok(())
+}
+
+#[test]
+fn a_held_row_shows_a_closed_hand() -> Result<()> {
+    use egui::CursorIcon::{Grab, Grabbing, PointingHand};
+    let cursor = |out: &egui::FullOutput| out.platform_output.cursor_icon;
+    let (_dir, mut app, ctx) = waiting("one two three")?;
+    let (at, step) = grip(&mut app, &ctx, "one");
+    next(&mut app, &ctx, hover(at));
+    assert_eq!(cursor(&next(&mut app, &ctx, vec![])), Grab);
+    let by = vec2(0., step);
+    assert_eq!(cursor(&hold(&mut app, &ctx, at, by)), Grabbing);
+    assert_eq!(cursor(&rest(&mut app, &ctx)), Grabbing);
+    next(&mut app, &ctx, vec![primary(at + by, false)]);
+    assert_eq!(cursor(&rest(&mut app, &ctx)), Grab);
+
+    let (_dir, mut app, ctx) = tabs(3)?;
+    let at = tab(&rest(&mut app, &ctx), "Cart");
+    next(&mut app, &ctx, hover(at));
+    assert_eq!(cursor(&next(&mut app, &ctx, vec![])), PointingHand);
+    let by = vec2(60., 0.);
+    assert_eq!(cursor(&hold(&mut app, &ctx, at, by)), Grabbing);
+    assert_eq!(cursor(&rest(&mut app, &ctx)), Grabbing);
+    next(&mut app, &ctx, vec![primary(at + by, false)]);
+    assert_eq!(cursor(&rest(&mut app, &ctx)), PointingHand);
+    Ok(())
+}
+
+#[test]
 fn a_queue_that_changes_during_a_drag_never_moves_another_prompt() -> Result<()> {
     type Change = fn(&mut App);
     let sent: Change = |app| drop(app.desk.session_mut().queue.pop_front());
@@ -207,7 +312,7 @@ fn a_queue_that_changes_during_a_drag_never_moves_another_prompt() -> Result<()>
     for (change, expected) in [(sent, "two three four"), (replaced, "two three four new")] {
         let (_dir, mut app, ctx) = waiting("one two three four")?;
         let (at, step) = grip(&mut app, &ctx, "four");
-        let to = at - vec2(0., step);
+        let to = at - vec2(0., 2. * step);
         hold(&mut app, &ctx, at, to - at);
         change(&mut app);
         next(&mut app, &ctx, vec![primary(to, false)]);
@@ -465,16 +570,97 @@ fn tabs_still_switch_close_and_open_their_menu() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn the_tab_menu_moves_a_tab_by_mouse_and_by_keyboard() -> Result<()> {
+    let (_dir, mut app, ctx) = tabs(3)?;
+    let menu = |app: &mut App, title: &str| {
+        let at = tab(&rest(app, &ctx), title);
+        click_with(app, &ctx, SIZE, at, egui::PointerButton::Secondary)
+    };
+    let before = rest(&mut app, &ctx);
+    let out = menu(&mut app, "Refunds");
+    let at = label_pos(&out, "Move right");
+    next(&mut app, &ctx, hover(at));
+    next(&mut app, &ctx, vec![primary(at, true)]);
+    next(&mut app, &ctx, vec![primary(at, false)]);
+    assert_eq!(app.desk.open_tabs, [0, 2, 1]);
+    assert!(app.save_at.is_some() && ctx.memory(|m| m.focused()).is_none());
+    // It glides there.
+    next(&mut app, &ctx, vec![]);
+    let x = tab(&next(&mut app, &ctx, vec![]), "Refunds").x;
+    assert!(x > tab(&before, "Refunds").x && x < tab(&before, "Guide").x);
+    // At the ends one of the two is off.
+    for (title, off) in [("Cart", "Move left"), ("Refunds", "Move right")] {
+        let out = menu(&mut app, title);
+        let tree = out.platform_output.accesskit_update.as_ref().unwrap();
+        let disabled: Vec<_> = (tree.nodes.iter())
+            .filter(|(_, n)| n.is_disabled())
+            .filter_map(|(_, n)| n.label().filter(|l| l.starts_with("Move ")))
+            .collect();
+        assert_eq!(disabled, [off]);
+        click(&mut app, &ctx, SIZE, label_pos(&out, off));
+        assert_eq!(app.desk.open_tabs, [0, 2, 1]);
+        next(&mut app, &ctx, vec![key(Key::Escape)]);
+    }
+
+    // The same without a mouse: open the menu on the tab, and go down to the row.
+    let out = rest(&mut app, &ctx);
+    let tree = out.platform_output.accesskit_update.as_ref().unwrap();
+    let named = |n: &egui::accesskit::Node| n.label() == Some("Refunds");
+    let focus = egui::accesskit::ActionRequest {
+        action: egui::accesskit::Action::Focus,
+        target: tree.nodes.iter().find(|(_, n)| named(n)).unwrap().0,
+        data: None,
+    };
+    next(&mut app, &ctx, vec![Event::AccessKitActionRequest(focus)]);
+    next(&mut app, &ctx, vec![]);
+    let focused = ctx.memory(|m| m.focused());
+    assert!(focused.is_some());
+    for expected in [[0, 1, 2], [1, 0, 2]] {
+        let t = ctx.input(|i| i.time) + 0.01;
+        let shift = egui::Modifiers::SHIFT;
+        let press = [true, false]
+            .map(|down| key_with(Key::F10, down, shift))
+            .to_vec();
+        frame_at_scale(&mut app, &ctx, SIZE, t, press, 1., shift);
+        rest(&mut app, &ctx);
+        // Without folders the first row is Rename, and the next one Move left.
+        for step in [Key::ArrowDown, Key::ArrowUp, Key::ArrowDown] {
+            next(&mut app, &ctx, vec![key(step)]);
+            next(&mut app, &ctx, vec![]);
+        }
+        next(&mut app, &ctx, vec![key(Key::Enter)]);
+        assert_eq!(app.desk.open_tabs, expected);
+        let out = rest(&mut app, &ctx);
+        assert!(!shows(&out, "Move left"));
+        // The tab has the focus again, for the next step.
+        assert_eq!(ctx.memory(|m| m.focused()), focused);
+    }
+    // A single tab has nowhere to go.
+    app.desk.open_tabs = vec![0];
+    let out = menu(&mut app, "Cart");
+    assert!(shows(&out, "Close tab") && !shows(&out, "Move left"));
+    Ok(())
+}
+
 // The pointer for a still in the middle of a drag. The first pass lets go of
-// the row of the still before, far from its list.
+// the row of the still before, far from its list, or closes its menu.
 pub(super) fn held(ctx: &Context, pass: usize) -> Vec<Event> {
     let away = pos2(620., 260.);
     let (at, by) = ctx
         .data(|d| d.get_temp::<(Pos2, egui::Vec2)>(egui::Id::new("still")))
         .unwrap_or_default();
     match pass {
-        0 => vec![Event::PointerMoved(away), primary(away, false)],
+        0 => vec![
+            Event::PointerMoved(away),
+            primary(away, false),
+            key(Key::Escape),
+        ],
         1 => hover(at),
+        // One that goes nowhere shows the menu.
+        2 | 3 if by == egui::Vec2::ZERO => {
+            vec![pointer(at, egui::PointerButton::Secondary, pass == 2)]
+        }
         2 => vec![primary(at, true)],
         3 => hover(at + by * 0.5),
         4 => hover(at + by),
@@ -528,6 +714,8 @@ pub(super) fn shots(
             still(pos2(x, 18.), vec2(270., 3.));
             draw(&mut app, &format!("reorder-{tab}-{name}"), size)?;
         }
+        still(pos2(60., 18.), egui::Vec2::ZERO);
+        draw(&mut app, &format!("reorder-menu-{name}"), size)?;
     }
     Ok(())
 }
