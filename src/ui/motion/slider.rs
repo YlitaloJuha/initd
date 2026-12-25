@@ -67,6 +67,11 @@ fn tapped(response: &egui::Response) -> bool {
         })
 }
 
+/// The rail without its fill. Quiet, but clear against the panel.
+fn empty(c: &Colors) -> Color32 {
+    mix(c.bar, c.muted, if c.light { 0.5 } else { 0.4 })
+}
+
 /// Draws a place on the rail towards the nearest of `last + 1` steps. It
 /// lingers at a step and is halfway exactly between two.
 fn pulled(at: f32, last: f32) -> f32 {
@@ -312,7 +317,7 @@ impl<'a> Slider<'a> {
         if let Some(end) = end.filter(|end| end.x - HANDLE - 4. < rail.left()) {
             rail.min.x = end.x - RAIL / 2.;
         }
-        let empty = mix(c.bar, c.muted, 0.28);
+        let empty = empty(&c);
         p.rect_filled(rail, RAIL / 2., empty);
         if let Some(end) = end {
             p.rect_filled(rail.with_max_x(end.x), RAIL / 2., c.control);
@@ -551,6 +556,38 @@ mod tests {
         events[1] = tap(below)[1].clone();
         assert_eq!(bench.frame(events).picked, None);
         assert_eq!(bench.value, Some(3.));
+    }
+
+    #[test]
+    fn the_empty_rail_is_clear_in_every_theme() {
+        let light = |c: Color32| {
+            let c = egui::Rgba::from(c);
+            0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b()
+        };
+        let contrast = |a, b| {
+            let (a, b) = (light(a) + 0.05, light(b) + 0.05);
+            a.max(b) / a.min(b)
+        };
+        let ctx = Context::default();
+        for theme in 0..=PRESETS.len() {
+            for scheme in [crate::store::Scheme::Dark, crate::store::Scheme::Light] {
+                let theme = if theme == PRESETS.len() {
+                    JETBRAINS_GREY
+                } else {
+                    theme
+                };
+                let prefs = crate::store::Appearance {
+                    theme,
+                    scheme,
+                    ..Default::default()
+                };
+                theme::apply(&ctx, &prefs, &[]);
+                let _ = ctx.run(Default::default(), |_| {});
+                let c = colors();
+                let rail = contrast(empty(&c), c.bar);
+                assert!(rail > 2., "{theme}: {rail}");
+            }
+        }
     }
 
     #[test]
