@@ -188,8 +188,12 @@ impl App {
                         };
                         close = ui.add_enabled(!busy, Button::new(label)).clicked();
                         if busy {
-                            ui.spinner();
+                            // From right to left here.
                             ui.label("Waiting for repositories or Git clone…");
+                            // Flick is at work in the GitHub dialog itself.
+                            if finding {
+                                dots::show(ui, Sign::Work);
+                            }
                         }
                     });
                 });
@@ -1017,6 +1021,7 @@ impl App {
                     if self.setup.connections[i].running() {
                         ui.label("Setup in progress");
                     } else if checking && !installed {
+                        dots::show(ui, Sign::Load);
                         ui.label("Checking…");
                     } else if !installed {
                         ui.colored_label(colors().warn, "Not found");
@@ -1072,7 +1077,13 @@ impl App {
                         };
                         provider_status::indicator(
                             ui,
-                            (checking || fetching) && color != colors().warn,
+                            if color == colors().warn {
+                                None
+                            } else if self.setup.updating[i] {
+                                Some(Sign::Work)
+                            } else {
+                                (checking || fetching).then_some(Sign::Load)
+                            },
                             color,
                         );
                         ui.colored_label(color, status);
@@ -1160,8 +1171,7 @@ impl App {
 
     fn schedules(&mut self, ui: &mut Ui, ctx: &Context) {
         if self.trees.busy {
-            ui.spinner();
-            ui.label("Preparing worktrees…");
+            dots::line(ui, Sign::Work, "Preparing worktrees…");
             return;
         }
         if !self.schedule.error.is_empty() {

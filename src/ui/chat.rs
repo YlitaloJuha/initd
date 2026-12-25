@@ -558,8 +558,10 @@ fn turn_status(ui: &mut Ui, idx: usize, job: &Job, route: Route, prefs: crate::s
     // Keep space for the live step list on short windows.
     let typing = working
         && ui.ctx().content_rect().height() >= 620.
-        && ui.available_width() >= trailing + 140.;
-    let inset = if typing { 56. } else { size + 13. };
+        && ui.available_width() >= trailing + 160.;
+    let sign = working.then(|| Sign::of(job)).flatten();
+    let place = if typing { 56. } else { size + 13. };
+    let inset = place + sign.map_or(0., |_| dots::SIZE + 7.);
     let height = if typing { 48. } else { (size + 12.).max(28.) };
     let width = (inset + width.ceil() + trailing).min(ui.available_width());
     let sense = if toggle {
@@ -574,9 +576,9 @@ fn turn_status(ui: &mut Ui, idx: usize, job: &Job, route: Route, prefs: crate::s
     }
     if typing {
         let rect = egui::Rect::from_center_size(row.left_center() + vec2(26., 0.), vec2(48., 48.));
-        mascot::Pose::Code.paint(ui, rect, job.elapsed().as_secs_f64());
+        mascot::Pose::Code.still(ui, rect);
     } else if working {
-        Flick::Working.draw(paint, row.left_center() + vec2(5. + size * 0.5, 0.), 16.);
+        Flick::Working.still(paint, row.left_center() + vec2(5. + size * 0.5, 0.), 16.);
     } else {
         let center = row.left_center() + vec2(5. + size * 0.5, 0.);
         let dot = if waiting || stalled {
@@ -585,6 +587,11 @@ fn turn_status(ui: &mut Ui, idx: usize, job: &Job, route: Route, prefs: crate::s
             colors().good
         };
         paint.circle_filled(center, size * 0.22, dot);
+    }
+    // Flick sits still beside the dots. One sign that moves is enough.
+    if let Some(sign) = sign {
+        let at = row.left_center() + vec2(place + dots::SIZE * 0.5, 0.);
+        dots::paint(paint, at, dots::SIZE, sign);
     }
     let mut line = row;
     line.min.x += inset;
@@ -950,20 +957,20 @@ impl App {
                 let index = p as usize;
                 let info = &self.setup.info[index];
                 let ready = self.setup.ready(p);
-                let state = if self.setup.connections[index].running() {
-                    "Setting up…"
+                let (sign, state) = if self.setup.connections[index].running() {
+                    (Some(Sign::Work), "Setting up…")
                 } else if self.setup.updating[index] {
-                    "Updating"
+                    (Some(Sign::Work), "Updating")
                 } else if self.setup.checking[index] {
-                    "Checking"
+                    (Some(Sign::Load), "Checking")
                 } else if ready {
-                    "Ready"
+                    (None, "Ready")
                 } else if self.setup.needs_models(p) {
-                    "Load models"
+                    (None, "Load models")
                 } else if info.exe.as_os_str().is_empty() {
-                    "Set up"
+                    (None, "Set up")
                 } else {
-                    "Sign in"
+                    (None, "Sign in")
                 };
                 let (r, resp) = ui.allocate_exact_size(vec2(width, 31.), Sense::click());
                 let painter = ui.painter();
@@ -987,13 +994,17 @@ impl App {
                     FontId::proportional(13.),
                     colors().fg,
                 );
-                painter.text(
+                let said = painter.text(
                     r.right_center() - vec2(24., 0.),
                     Align2::RIGHT_CENTER,
                     state,
                     FontId::proportional(12.),
                     colors().muted,
                 );
+                if let Some(sign) = sign {
+                    let at = said.left_center() - vec2(5. + dots::SMALL * 0.5, 0.);
+                    dots::late(painter, resp.id, at, dots::SMALL, sign);
+                }
                 Icon::Right.draw(
                     painter,
                     r.right_center() - vec2(12., 0.),

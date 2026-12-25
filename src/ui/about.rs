@@ -43,6 +43,9 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, ctx: &Context) {
             }
         }
         if let Some(message) = status {
+            if message == "Clearing…" {
+                dots::show(ui, Sign::Work);
+            }
             ui.add(egui::Label::new(&message).truncate()).on_hover_text(message);
         }
         });
@@ -200,7 +203,7 @@ impl App {
         let state = &self.desk.news.app;
         let release = state.available();
         if self.checking_initd {
-            ui.spinner();
+            dots::show(ui, Sign::Load);
             ui.label(label(if release.is_some() {
                 "Checking…"
             } else {

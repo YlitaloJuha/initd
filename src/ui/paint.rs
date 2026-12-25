@@ -254,14 +254,17 @@ impl Images {
                 .corner_radius(5.)
                 .paint_at(ui, egui::Rect::from_center_size(slot.center(), fit));
         } else {
+            let text = if thumb.is_err() {
+                "Unavailable"
+            } else {
+                let at = slot.center() - egui::vec2(0., 14.);
+                dots::late(ui.painter(), resp.id, at, dots::SMALL, Sign::Load);
+                "Loading…"
+            };
             ui.painter().text(
                 slot.center(),
                 egui::Align2::CENTER_CENTER,
-                if thumb.is_err() {
-                    "Unavailable"
-                } else {
-                    "Loading…"
-                },
+                text,
                 egui::FontId::proportional(11.5),
                 colors().faint,
             );

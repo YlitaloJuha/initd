@@ -211,7 +211,7 @@ impl View {
         }
         let Some(graph) = &self.graph else {
             if self.pending.is_some() {
-                ui.label(label("Reading commits…"));
+                dots::line(ui, Sign::Load, label("Reading commits…"));
             }
             return None;
         };
@@ -237,9 +237,14 @@ impl View {
                             } else {
                                 "Load more commits"
                             };
-                            more = ui
-                                .add_enabled(self.pending.is_none(), egui::Button::new(caption))
-                                .clicked();
+                            ui.horizontal(|ui| {
+                                more = ui
+                                    .add_enabled(self.pending.is_none(), egui::Button::new(caption))
+                                    .clicked();
+                                if self.pending.is_some() {
+                                    dots::show(ui, Sign::Load);
+                                }
+                            });
                             break;
                         }
                         let commit = &commits[i];

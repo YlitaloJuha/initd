@@ -325,38 +325,6 @@ fn unrestricted_prompt_stays_compact_and_only_allow_changes_this_provider() -> R
 }
 
 #[test]
-fn visible_agent_arc_rotates_and_honours_reduced_motion() -> Result<()> {
-    let (dir, mut app, ctx) = app()?;
-    app.tab = Tab::Agents;
-    app.sidebar = true;
-    app.desk.session_mut().folders = vec![dir.path().to_owned()];
-    let agent = Signal::Agent {
-        id: "a".into(),
-        description: "Validate".into(),
-        status: "running".into(),
-    };
-    running(&mut app, &ctx, Provider::Claude, vec![agent], 4);
-    let arc = |out: egui::FullOutput| {
-        out.shapes.into_iter().find_map(|s| match s.shape {
-            egui::Shape::Path(path)
-                if path.points.len() == 25 && (path.stroke.width - 1.8).abs() < 0.01 =>
-            {
-                Some(path.points[0])
-            }
-            _ => None,
-        })
-    };
-    let size = [1130, 890];
-    render(&mut app, &ctx, size, 0.);
-    let first = arc(render(&mut app, &ctx, size, 0.2)).unwrap();
-    let later = arc(render(&mut app, &ctx, size, 0.45)).unwrap();
-    assert!(later.distance(first) > 5.);
-    app.desk.appearance.reduce_motion = true;
-    assert!(arc(render(&mut app, &ctx, size, 0.6)).is_none());
-    Ok(())
-}
-
-#[test]
 fn jetbrains_grey_changes_surfaces_without_renumbering_custom_themes() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     let mut pair = theme::theme_at(0, &[]);

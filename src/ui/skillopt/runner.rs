@@ -54,7 +54,7 @@ impl Learning {
     pub(in crate::ui) fn stop_button(&self, ui: &mut Ui) {
         if let Some(job) = &self.job {
             ui.horizontal_wrapped(|ui| {
-                ui.spinner();
+                dots::show(ui, Sign::Think);
                 ui.label(format!(
                     "Sleep · {} · {}",
                     job.plan.provider.name(),

@@ -335,8 +335,16 @@ impl App {
                                         label.max.x -= 5.;
                                         if let Some(&(state, ink)) = states.first() {
                                             let dot = label.right_center();
+                                            let sign = self
+                                                .session_jobs(i)
+                                                .find_map(Sign::of)
+                                                .filter(|_| ink == colors().good);
                                             // Hollow, as a request has the same color.
-                                            if state == UNSAVED {
+                                            if let Some(sign) = sign {
+                                                let at = dot - vec2(2.5, 0.);
+                                                dots::paint(&p, at, dots::SMALL, sign);
+                                                label.max.x -= 5.;
+                                            } else if state == UNSAVED {
                                                 let ring = Stroke::new(1.5_f32, ink);
                                                 p.circle_stroke(dot, 2.5, ring);
                                             } else {

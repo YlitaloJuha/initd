@@ -474,6 +474,12 @@ impl App {
                                 status_ink,
                             );
                             top.max.x = badge.left() - 8.;
+                            let sign = self.session_jobs(i).find_map(Sign::of);
+                            if let Some(sign) = sign.filter(|_| status_ink == colors().good) {
+                                let at = badge.left_center() - vec2(5. + dots::SMALL * 0.5, 0.);
+                                dots::paint(p, at, dots::SMALL, sign);
+                                top.max.x -= dots::SMALL + 5.;
+                            }
                             let font = if selected {
                                 FontId::new(13.5, bold())
                             } else {
@@ -798,7 +804,7 @@ fn workspace_root(
     use egui::{Align2, FontId, Rect, Sense, vec2};
     let ws = &state.workspace;
     if state.loading {
-        ui.label(label("Reading folders…"));
+        dots::line(ui, Sign::Load, label("Reading folders…"));
     }
     if ws.truncated {
         ui.colored_label(
