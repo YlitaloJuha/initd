@@ -478,6 +478,15 @@ impl App {
         let result = self.store.save(&mut self.desk);
         self.report_save(result)
     }
+    /// The last save before the window closes, with the sites closed to agents.
+    fn save_to_close(&mut self) -> bool {
+        #[cfg(any(windows, target_os = "macos"))]
+        if let Err(e) = crate::shared::save_again(true) {
+            self.notice = format!("{e:#}");
+            return false;
+        }
+        self.save_now()
+    }
     fn report_save(&mut self, result: Result<()>) -> bool {
         match &result {
             Ok(()) => self.learning.unsaved_disable = false,
@@ -1737,6 +1746,13 @@ impl App {
             }
             return;
         }
+        #[cfg(any(windows, target_os = "macos"))]
+        if crate::shared::unsaved() {
+            if let Err(e) = crate::shared::save_again(false) {
+                self.notice = format!("{e:#}");
+            }
+            ctx.request_repaint_after(crate::shared::RETRY);
+        }
         // A close must wait for durable publication. One save covers a due
         // one too, as a second would rotate away its backup.
         if !closing {
@@ -1744,7 +1760,7 @@ impl App {
         } else if !self.ready_to_exit()
             || self.dirty()
             || self.paint.editor.is_some()
-            || !self.save_now()
+            || !self.save_to_close()
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.dialog = Dialog::Closing;

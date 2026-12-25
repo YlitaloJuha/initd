@@ -110,6 +110,8 @@ pub fn run() -> eframe::Result {
                     return Err(error.into());
                 }
             };
+            #[cfg(any(windows, target_os = "macos"))]
+            shared::open(&store.dir);
             if let Some(folders) = chosen {
                 let folders = folders?;
                 if !desk.session().folders.is_empty()

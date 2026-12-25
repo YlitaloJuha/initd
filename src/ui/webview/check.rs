@@ -181,6 +181,12 @@ impl Lab {
 
 pub(crate) fn run() -> Result<()> {
     let dir = tempfile::tempdir()?;
+    ensure!(
+        shared::may_touch(Site::of("http://localhost/").as_ref(), Page::Clean)
+            == Err(Refusal::Unreadable),
+        "A site was open before the saved list"
+    );
+    shared::open(dir.path());
     let port = serve()?;
     let frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(600., 500.));
     // SAFETY: plain AppKit set-up on the main thread. The window is never shown
@@ -327,5 +333,12 @@ pub(crate) fn run() -> Result<()> {
         lab.check(Duration::from_secs(1)).is_err(),
         "a page that hangs was called clean"
     );
+
+    lab.open("login")?;
+    lab.enter("pass", "made-up-word")?;
+    lab.closed("a password before a restart")?;
+    shared::open(dir.path());
+    ensure!(lab.locked("127.0.0.1"), "A restart opened the site");
+    ensure!(!lab.locked("localhost"), "A restart closed another site");
     Ok(())
 }

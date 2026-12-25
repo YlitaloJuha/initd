@@ -343,9 +343,12 @@ impl Browser {
         if let Some(reason) = closed {
             self.refuse(reason);
             if granted && let Some(site) = self.site() {
-                self.error = format!(
-                    "Agent access to {site} has ended, because a password was entered. See Browser settings."
-                );
+                let why = match reason {
+                    Refusal::Unreadable => "",
+                    _ => ", because a password was entered",
+                };
+                self.error =
+                    format!("Agent access to {site} has ended{why}. See Browser settings.");
                 ctx.request_repaint();
             }
         } else if !granted {
@@ -896,12 +899,15 @@ impl Browser {
                 if let (Some(reason), Some(site)) = (closed, self.site()) {
                     let gone = reason != Refusal::Password;
                     ui.add_space(4.);
-                    ui.label(
-                        label(format!(
+                    let why = match reason {
+                        Refusal::Unreadable => format!(
+                            "initd could not read which sites had a password. Agents have no access to {site} until you let them in."
+                        ),
+                        _ => format!(
                             "A password was entered on {site}. Agents have no access to it in any tab or session."
-                        ))
-                        .color(colors().warn),
-                    );
+                        ),
+                    };
+                    ui.label(label(why).color(colors().warn));
                     if !gone {
                         ui.label(label(
                             "This page still holds the password. Open another page or reload first.",

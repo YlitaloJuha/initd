@@ -238,6 +238,7 @@ To give access back, leave the page where the password was entered, open **Brows
 
 - A site is the last two parts of its name on every port, so `login.example.org` also closes `app.example.org`. For `localhost` and numeric addresses it is the whole host. A password in a frame from another site closes both sites.
 - The page that holds the password stays closed for as long as it lives, also when you return to it with Back. **Annotate** is off there too.
+- The site stays closed after a restart, because you may still be signed in. initd saves the names of closed sites and nothing else about them. If it cannot read that list, every site is closed until you choose **Let agents in again** there.
 - Before each action, initd checks the page for a password. It checks again before an agent gets text or a screenshot. If a page does not answer within a second, the action is refused.
 - On Windows, a page that has or had a password field is closed to agents even while the field is empty. Screenshots are also refused when the page shows a frame from another site. The check runs beside the page's own code there, so a hostile page can fake it.
 
@@ -247,8 +248,7 @@ This does not cover everything:
 - A plain text field that nothing marks as a password looks like any other field.
 - Signing in through another service closes the site where you typed the password, not every site that uses that sign-in.
 - After **Let agents in again**, an agent acts as you on that site.
-- A restart of initd clears the list of closed sites, but you may still be signed in. The **Agent** switch is off again until you turn it on.
-- The rule covers the built-in browser. Programs that an agent runs on your computer run as you.
+- The rule covers the built-in browser. Programs that an agent runs on your computer run as you and could change or delete the saved list.
 
 ## A fast text editor, even on its own
 
