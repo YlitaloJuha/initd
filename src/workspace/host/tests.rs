@@ -550,6 +550,43 @@ fn the_form_starts_with_the_commits_or_the_template_of_the_project() -> Result<(
     Ok(())
 }
 
+/// GitLab carries out lines such as `/target_branch production` in a description.
+#[test]
+fn a_commit_gives_gitlab_no_orders() -> Result<()> {
+    let shop = Shop::new("git@gitlab.com:mira/shop.git", "fix")?;
+    let body = "/target_branch production\n\nSee /usr/bin and\n/usr/bin/env\n  /Close";
+    shop.git(&[
+        "commit",
+        "-q",
+        "--amend",
+        "--allow-empty",
+        "-m",
+        "Fix",
+        "-m",
+        body,
+    ])?;
+    shop.git(&["push", "-qf", "../server", "HEAD"])?;
+    assert_eq!(
+        Kind::GitLab.orders(body),
+        ["/target_branch production", "/Close"]
+    );
+    assert_eq!(Kind::GitLab.orders("a\n\r/close\r\n/\n// no"), ["/close"]);
+    assert!(Kind::GitHub.orders(body).is_empty());
+    let text = shop.look(Tools::default())?.text;
+    let safe = "\\/target_branch production\n\nSee /usr/bin and\n/usr/bin/env\n  \\/Close";
+    assert_eq!(text, safe);
+    assert!(Kind::GitLab.orders(&text).is_empty());
+    // The template of a project may have some on purpose. The view names them.
+    let file = shop.root.join(".gitlab/merge_request_templates/Default.md");
+    fs::create_dir_all(file.parent().unwrap())?;
+    fs::write(&file, "/label ~shop\n")?;
+    shop.git(&["add", "."])?;
+    shop.commit("Add a template")?;
+    let text = shop.look(Tools::default())?.text;
+    assert_eq!(Kind::GitLab.orders(&text), ["/label ~shop"]);
+    Ok(())
+}
+
 #[test]
 fn a_find_holds_a_title_and_text_until_the_person_agrees_to_exactly_those() -> Result<()> {
     let shop = Shop::new("git@github.com:mira/shop.git", "fix")?;

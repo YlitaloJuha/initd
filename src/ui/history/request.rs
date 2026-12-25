@@ -351,6 +351,12 @@ impl Section {
                 90.,
             );
         }
+        let orders = kind.orders(&form.text);
+        if (tool || kind.takes_text()) && !orders.is_empty() {
+            let text = format!("{} will run {}", kind.name(), orders.join("  "));
+            ui.add(egui::Label::new(RichText::new(&text).color(colors().warn)).truncate())
+                .on_hover_text(orders.join("\n"));
+        }
         if !host::CHECKED && (tool || kind.takes_text()) {
             ui.colored_label(
                 colors().warn,

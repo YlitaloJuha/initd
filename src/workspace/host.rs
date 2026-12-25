@@ -135,6 +135,21 @@ impl Kind {
     fn takes_fork(self) -> bool {
         matches!(self, Self::GitHub | Self::Gitea | Self::Forgejo)
     }
+    /// The lines that this host carries out instead of showing them, such as `/target_branch`.
+    pub fn orders(self, text: &str) -> Vec<&str> {
+        let lines = text.lines().filter(|line| self.carries_out(line));
+        lines.map(str::trim).collect()
+    }
+    fn carries_out(self, line: &str) -> bool {
+        // GitLab takes the carriage returns out first.
+        let line = line.trim_start().strip_prefix('/').unwrap_or_default();
+        let name = line.split_whitespace().next().unwrap_or_default();
+        self == Self::GitLab
+            && line.starts_with(|c: char| c.is_ascii_alphabetic())
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_-".contains(c))
+    }
     /// Where a project keeps the text that every description starts with, best first.
     fn templates(self) -> &'static [&'static str] {
         match self {
@@ -837,7 +852,15 @@ fn words_for(plan: &Plan, kind: Kind, base: &str, stop: &AtomicBool) -> Result<(
     let text = match (template, &commits[..]) {
         (Some(text), _) => text.replace("\r\n", "\n"),
         (None, []) => String::new(),
-        (None, [(_, text)]) => text.trim().into(),
+        (None, [(_, text)]) => {
+            // Nobody wrote a commit as an order to the host. A backslash there is not shown.
+            let lines = text.trim().lines().map(|line| {
+                let start = line.len() - line.trim_start().len();
+                let slash = if kind.carries_out(line) { "\\" } else { "" };
+                format!("{}{slash}{}", &line[..start], &line[start..])
+            });
+            lines.collect::<Vec<_>>().join("\n")
+        }
         (None, many) => {
             let mut lines: Vec<_> = many
                 .iter()

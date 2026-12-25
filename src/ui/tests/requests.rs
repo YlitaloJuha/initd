@@ -193,6 +193,18 @@ fn an_answer_is_told_after_the_view_is_closed_and_the_window_waits_for_it() -> R
 }
 
 #[test]
+fn a_line_that_gitlab_would_run_is_named() -> Result<()> {
+    let (_dir, shop, mut app, ctx) = pushed("git@gitlab.com:mira/shop.git")?;
+    app.open_push(&ctx, shop);
+    let out = wait_for(&mut app, &ctx, "Open on GitLab");
+    assert!(!mentions(&out, "will run"));
+    fill(&mut app, &ctx, "Description", "\n/target_branch production");
+    let out = now(&mut app, &ctx, SIZE);
+    label_pos(&out, "GitLab will run /target_branch production");
+    Ok(())
+}
+
+#[test]
 fn another_remote_with_the_same_commit_gets_its_own_look() -> Result<()> {
     let (dir, shop, mut app, ctx) = pushed(GITHUB)?;
     gh(&mut app, dir.path(), vec![(THERE, 0, json!([]))])?;
