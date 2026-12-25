@@ -42,7 +42,7 @@ impl Fixture {
         fs::write(self.path().join("extra"), rows.to_string()).unwrap();
     }
     fn catalogue(&self, p: Provider) -> Result<Vec<Plugin>> {
-        Ok(catalogue(p, self.info(p), self.path())?.plugins)
+        Ok(catalogue(p, self.info(p), self.path(), false)?.plugins)
     }
 }
 
@@ -50,7 +50,7 @@ impl Fixture {
 fn review(plugin: &Plugin, details: Option<&Details>) -> Review {
     Review {
         plugin: plugin.clone(),
-        needs: details.map_or(vec![], |details| details.needs.clone()),
+        from: None,
         marks: details.map_or(vec![], |details| details.marks.clone()),
     }
 }
@@ -589,6 +589,229 @@ fn text_and_addresses_from_a_marketplace_are_checked() {
     assert_eq!(source::within("./a/b").unwrap(), Path::new("a/b"));
 }
 
+/// What the marketplaces have for the installed plugins, after asking them if `ask`.
+fn offered(f: &Fixture, ask: bool) -> Result<(Vec<Plugin>, HashMap<String, Offer>)> {
+    let p = Provider::Claude;
+    if ask {
+        refresh(p, f.info(p))?;
+    }
+    let here = installed(p, f.info(p))?;
+    let found = offers(p, &here, &f.catalogue(p)?, &HashMap::new(), &NEVER)?;
+    Ok((here, found))
+}
+
+#[test]
+fn an_update_is_named_only_when_it_is_certain() -> Result<()> {
+    let f = Fixture::new()?;
+    let on = |name: &str| (format!("{name}@directory"), true);
+    let names = [
+        "notes", "helper", "deeper", "sly", "builder", "calendar", "live", "gone", "torn",
+    ];
+    let state: HashMap<_, _> = names.map(on).into_iter().collect();
+    fs::write(
+        f.path().join("claude-state.json"),
+        serde_json::to_string(&state)?,
+    )?;
+    fs::write(
+        f.path().join("fresh"),
+        r#"{"notes":"1.1.0","helper":"9.0.0","deeper":"1.0.0","live":"9.0.0"}"#,
+    )?;
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let git =
+        serde_json::json!({"source":"url","url":"https://github.com/example/far","sha":commit});
+    f.offer(serde_json::json!([
+        {"name":"live","description":"","source":"./live"},
+        {"name":"sly","description":"","source":"./other"},
+        {"name":"torn","description":"","source":"./torn","version":"2.0.0"},
+        {"name":"far","description":"","source":git}
+    ]));
+    // The copy on this computer knows nothing new before it was asked.
+    let (_, found) = offered(&f, false)?;
+    assert_eq!(found["notes@directory"].new, None);
+    let market = f.path().join("market");
+    fs::write(market.join("helper/.claude-plugin/plugin.json"), "{}")?;
+    for (name, text) in [("other/new", ""), ("torn/.claude-plugin/plugin.json", "{")] {
+        fs::create_dir_all(market.join(name).parent().unwrap())?;
+        fs::write(market.join(name), text)?;
+    }
+    let (mut here, found) = offered(&f, true)?;
+    let new = |name: &str| found[&format!("{name}@directory")].new.clone();
+    assert_eq!(new("notes"), Some(New::Version("1.1.0".into())));
+    assert_eq!(found["notes@directory"].from, "1.0.0");
+    assert_eq!(found["notes@directory"].plugin.version, "1.1.0");
+    assert_eq!(new("deeper"), None);
+    // Without a version the files decide.
+    assert_eq!(new("sly"), Some(New::Files));
+    // A command, missing files and a file that cannot be read leave it open.
+    for name in ["builder", "calendar", "torn"] {
+        assert_eq!(new(name), Some(New::Unknown), "{name}");
+    }
+    // Not in the marketplace any more, read from its folder, or part of the CLI.
+    for id in ["gone@directory", "live@directory", "tidy@builtin"] {
+        assert!(!found.contains_key(id), "{id}");
+    }
+    assert_eq!(named(&here, "live").version, "3.0.0");
+    // The version in the plugin counts more than the one of the marketplace.
+    fs::write(
+        market.join("notes/.claude-plugin/plugin.json"),
+        r#"{"version":"1.0.0"}"#,
+    )
+    .or_else(|_| {
+        fs::create_dir_all(market.join("notes/.claude-plugin"))?;
+        fs::write(
+            market.join("notes/.claude-plugin/plugin.json"),
+            r#"{"version":"1.0.0"}"#,
+        )
+    })?;
+    assert_eq!(offered(&f, true)?.1["notes@directory"].new, None);
+    // The same commit needs no download, and neither does one that was compared before.
+    let list = f.catalogue(Provider::Claude)?;
+    let mut far = named(&here, "notes").clone();
+    far.id = "far@directory".into();
+    far.version = commit[..12].into();
+    here = vec![far.clone()];
+    let p = Provider::Claude;
+    let same = offers(p, &here, &list, &HashMap::new(), &NEVER)?;
+    assert_eq!(same["far@directory"].new, None);
+    here[0].version = "1.0.0".into();
+    let known = Offer {
+        from: "1.0.0".into(),
+        new: Some(New::Version("2.0.0".into())),
+        plugin: named(&list, "far").clone(),
+    };
+    let known = HashMap::from([(far.id.clone(), known)]);
+    assert_eq!(offers(p, &here, &list, &known, &NEVER)?, known);
+    assert!(f.calls(p).is_empty());
+    Ok(())
+}
+
+#[test]
+fn an_update_says_what_is_new_and_is_checked_like_an_installation() -> Result<()> {
+    let f = Fixture::new()?;
+    let p = Provider::Claude;
+    fs::write(
+        f.path().join("claude-state.json"),
+        r#"{"needy@directory":true}"#,
+    )?;
+    fs::write(f.path().join("fresh"), r#"{"needy":"1.1.0"}"#)?;
+    let (here, found) = offered(&f, true)?;
+    let needy = named(&here, "needy");
+    let offer = &found["needy@directory"];
+    let look = || news(p, f.info(p), needy, &offer.plugin, &NEVER);
+    let new = look()?;
+    let line = |kind: &str, text: &str| (kind.to_owned(), text.to_owned());
+    assert_eq!(
+        new.news.as_deref().unwrap(),
+        [
+            line("New hooks", "SessionStart"),
+            line("Runs or may do", "Hook SessionStart: ./sync.sh")
+        ]
+    );
+    // What it needs in the new version comes along.
+    assert_eq!(new.needs, ["helper@directory", "deeper@directory"]);
+    let seen = Review {
+        from: Some("1.0.0".into()),
+        ..review(&offer.plugin, Some(&new))
+    };
+    let run = |seen: &Review| change(p, f.info(p), seen, Change::Update, None);
+    // Other files than the user saw.
+    let file = f.path().join("market/needy/new");
+    fs::write(&file, "")?;
+    assert!(matches!(run(&seen)?.0, Outcome::Moved(_)));
+    fs::remove_file(&file)?;
+    // Another version than the user had.
+    let old = Review {
+        from: Some("0.9.0".into()),
+        ..seen.clone()
+    };
+    let error = run(&old).unwrap_err().to_string();
+    assert!(
+        error.contains("Another version is installed now"),
+        "{error}"
+    );
+    assert!(f.calls(p).is_empty());
+    let (outcome, now) = run(&seen)?;
+    let Outcome::Done { also, .. } = outcome else {
+        panic!("It was not updated")
+    };
+    assert_eq!(also, ["helper@directory", "deeper@directory"]);
+    assert_eq!(named(&now, "needy").version, "1.1.0");
+    assert_eq!(f.calls(p), "update needy@directory --scope user --json\n");
+    // It is gone now, so there is nothing to update.
+    fs::write(f.path().join("claude-state.json"), "{}")?;
+    assert!(run(&seen).is_err());
+    Ok(())
+}
+
+#[test]
+fn another_version_than_the_question_named_is_called_out() -> Result<()> {
+    let f = Fixture::new()?;
+    let p = Provider::Claude;
+    fs::write(
+        f.path().join("claude-state.json"),
+        r#"{"notes@directory":false}"#,
+    )?;
+    fs::write(f.path().join("fresh"), r#"{"notes":"1.1.0"}"#)?;
+    fs::write(f.path().join("later"), r#"{"notes":"1.2.0"}"#)?;
+    let offer = offered(&f, true)?.1["notes@directory"].clone();
+    let seen = Review {
+        from: Some("1.0.0".into()),
+        ..review(&offer.plugin, None)
+    };
+    let error = change(p, f.info(p), &seen, Change::Update, None).unwrap_err();
+    let error = error.to_string();
+    assert!(
+        error.contains("now has version 1.2.0 and not 1.1.0"),
+        "{error}"
+    );
+    // An update leaves it off.
+    let now = installed(p, f.info(p))?;
+    assert!(!named(&now, "notes").state.as_ref().unwrap().enabled);
+    Ok(())
+}
+
+#[test]
+fn codex_updates_are_left_to_codex() -> Result<()> {
+    let f = Fixture::new()?;
+    let p = Provider::Codex;
+    let plugins = f.catalogue(p)?;
+    let notes = named(&plugins, "notes");
+    change(p, f.info(p), &review(notes, None), Change::Install, None)?;
+    let here = installed(p, f.info(p))?;
+    assert!(offers(p, &here, &plugins, &HashMap::new(), &NEVER)?.is_empty());
+    let before = f.calls(p);
+    let seen = Review {
+        from: Some(here[0].version.clone()),
+        ..review(&here[0], None)
+    };
+    assert!(change(p, f.info(p), &seen, Change::Update, None).is_err());
+    assert!(news(p, f.info(p), notes, notes, &NEVER).is_err());
+    assert_eq!(f.calls(p), before);
+    Ok(())
+}
+
+#[test]
+fn a_server_is_linked_to_its_plugin() -> Result<()> {
+    let f = Fixture::new()?;
+    for p in crate::model::BOTH {
+        let plugins = f.catalogue(p)?;
+        change(
+            p,
+            f.info(p),
+            &review(named(&plugins, "notes"), None),
+            Change::Install,
+            None,
+        )?;
+        let servers = servers(p, f.info(p))?;
+        let notes = servers
+            .iter()
+            .find(|server| server.label() == "notes")
+            .unwrap();
+        assert_eq!(notes.plugin.as_deref(), Some("notes"));
+    }
+    Ok(())
+}
+
 /// Reads the real lists and changes nothing.
 #[test]
 #[ignore]
@@ -604,7 +827,7 @@ fn installed_clis_list_their_plugins() -> Result<()> {
         let started = std::time::Instant::now();
         let here = installed(p, &info)?;
         let first = started.elapsed();
-        let list = catalogue(p, &info, dir.path())?;
+        let list = catalogue(p, &info, dir.path(), false)?;
         eprintln!(
             "{}: {} installed in {first:?}, {} offered in {:?}, {} bytes kept",
             p.name(),

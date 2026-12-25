@@ -210,16 +210,29 @@ fn fits(dir: &Path, limits: &Limits) -> bool {
 
 /// A hash of all files in a folder, or nothing if it is too large to read each time.
 pub(super) fn digest(folder: &Path) -> Result<Option<String>> {
-    digest_within(folder, &LIMITS)
+    digest_within(folder, &LIMITS, false)
 }
 
-fn digest_within(folder: &Path, limits: &Limits) -> Result<Option<String>> {
+/// Whether an installed copy has the files that its marketplace has now. Claude Code keeps notes
+/// of its own at the top of the copy.
+pub(super) fn same(copy: &Path, folder: &Path) -> Option<bool> {
+    let read = |folder| digest_within(folder, &LIMITS, true).ok().flatten();
+    Some(read(copy)? == read(folder)?)
+}
+
+fn digest_within(folder: &Path, limits: &Limits, copy: bool) -> Result<Option<String>> {
     let (mut bytes, mut files) = (0, 0);
     let mut hash = Sha256::new();
     let walk = walkdir::WalkDir::new(folder)
         .sort_by_file_name()
         .into_iter()
-        .filter_entry(|entry| entry.file_name() != ".git");
+        .filter_entry(|entry| {
+            let own = entry.depth() == 1
+                && [".in_use", ".orphaned_at"]
+                    .iter()
+                    .any(|n| entry.file_name() == *n);
+            entry.file_name() != ".git" && !(copy && own)
+        });
     for entry in walk {
         let entry = entry.context("Its files cannot be read")?;
         let name = entry.path().strip_prefix(folder)?.to_string_lossy();
@@ -472,7 +485,7 @@ mod fetching {
     #[test]
     fn a_hash_covers_every_file_and_ends_at_a_device() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let hash = || digest_within(dir.path(), &LOCAL);
+        let hash = || digest_within(dir.path(), &LOCAL, false);
         fs::write(dir.path().join("a"), "1")?;
         let first = hash()?.unwrap();
         fs::create_dir(dir.path().join(".git"))?;
@@ -481,7 +494,7 @@ mod fetching {
         fs::write(dir.path().join("a"), "2")?;
         assert_ne!(hash()?.unwrap(), first);
         let none = Limits { bytes: 0, ..LOCAL };
-        assert_eq!(digest_within(dir.path(), &none)?, None);
+        assert_eq!(digest_within(dir.path(), &none, false)?, None);
         std::os::unix::fs::symlink("/dev/zero", dir.path().join("b"))?;
         assert!(hash().is_err());
         assert_eq!(small(&dir.path().join("b"), 10), None);

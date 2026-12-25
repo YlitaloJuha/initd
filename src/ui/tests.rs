@@ -2254,10 +2254,11 @@ fn previews() -> Result<()> {
             written.insert(name.to_owned()),
             "Duplicate preview name {name}"
         );
-        let scale = if matches!(
-            name,
-            "demo" | "stacks-retina" | "collaboration" | "group-dark" | "group-light"
-        ) {
+        let scale = if name.starts_with("plugins")
+            || matches!(
+                name,
+                "demo" | "stacks-retina" | "collaboration" | "group-dark" | "group-light"
+            ) {
             2.
         } else {
             1.
@@ -2376,6 +2377,7 @@ fn previews() -> Result<()> {
                     && pass < 8)
                 || ((name == "freehand-tooltip"
                     || name.starts_with("tabs-hover")
+                    || name.starts_with("plugins")
                     || name.starts_with("tabs-setting"))
                     && pass < 12)
             {
@@ -2582,6 +2584,10 @@ export function total(cart: Cart) {
             draw(&mut app, name, [1240, 800])?;
         }
         return Ok(());
+    }
+    #[cfg(unix)]
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("plugins")) {
+        return plugins::pictures(&ctx, &mut draw);
     }
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("tabs-")) {
         use crate::store::Scheme;

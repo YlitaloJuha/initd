@@ -54,7 +54,7 @@ Open the gear at the bottom right or type `/settings`. Select a section in the l
 - **Scroll speed** sets how far the mouse wheel and trackpad move everything in initd, from 25% to 300% of the system speed. Ctrl or ⌘ with the wheel still zooms at its usual speed.
 - **Notifications** chooses when macOS or Windows tells you about a [finished or waiting chat](chat.md), with or without its name and a sound.
 - **Typography and layout** starts with 15 px Inter for chat, 13 px [JetBrains Mono](../../assets/fonts/OFL.txt) for code and an 840 px maximum chat width. Existing settings keep their saved sizes. Both stacks can be hidden. Restore defaults keeps your custom themes.
-- **Plugins** finds, installs and turns off [plugins of Claude and Codex](chat.md#plugins) and offers their sign-in.
+- **Plugins** finds, installs, updates and turns off [plugins of Claude and Codex](chat.md#plugins) and offers their sign-in.
 
 ### Shortcuts
 

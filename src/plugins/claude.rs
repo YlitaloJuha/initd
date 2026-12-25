@@ -46,11 +46,17 @@ fn rows(found: &[Value]) -> Vec<Plugin> {
         } else {
             None
         };
-        let version = text(row, "version");
+        // The version of the folder counts where the plugin is read from there.
+        let version = text(row, "folderVersion");
+        let version = match version {
+            "" => text(row, "version"),
+            version => version,
+        };
         let plugin = Plugin {
             id: id.into(),
             title: clean(text(row, "displayName"), 80),
             about: clean(text(row, "summary"), 600),
+            live: row["readFromFolder"].is_string(),
             version: clean(if version == "unknown" { "" } else { version }, 40),
             state: Some(State {
                 enabled: row["enabled"].as_bool().unwrap_or_default(),
@@ -72,6 +78,16 @@ fn rows(found: &[Value]) -> Vec<Plugin> {
 
 pub(super) fn catalogue(info: &Installation) -> Result<Vec<Plugin>> {
     offered(&Cli::new(Provider::Claude, info)?, &NEVER)
+}
+
+/// Each session of Claude Code does this by itself for some marketplaces. The plugins stay as
+/// they are.
+pub(super) fn refresh(info: &Installation) -> Result<()> {
+    let cli = Cli::new(Provider::Claude, info)?;
+    let args = ["plugin", "marketplace", "update"];
+    process::output(cli.command().args(args), 300, 1024 * 1024)
+        .context("Claude Code could not ask every marketplace for new versions")?;
+    Ok(())
 }
 
 fn offered(cli: &Cli, cancel: &AtomicBool) -> Result<Vec<Plugin>> {
@@ -157,6 +173,9 @@ fn available(found: &Value, markets: &[Market]) -> Vec<Plugin> {
             });
             let plugin = &mut plugins[i];
             plugin.along = along(row, &market.name);
+            if plugin.version.is_empty() {
+                plugin.version = clean(text(row, "version"), 40);
+            }
             plugin.title = clean(text(row, "displayName"), 80);
             plugin.website = page(text(row, "homepage")).unwrap_or_default();
             let author = &row["author"];
@@ -253,11 +272,154 @@ fn source(value: &Value, market: Option<&Path>) -> Source {
 /// More than any plugin names today. Each one can take a download.
 const MOST_NEEDED: usize = 12;
 
+/// The same question that Claude Code asks itself for an update: is it another version? It takes
+/// the one in `plugin.json`, then the one of the marketplace, then the commit.
+pub(super) fn offers(
+    installed: &[Plugin],
+    offered: &[Plugin],
+    known: &HashMap<String, Offer>,
+    cancel: &AtomicBool,
+) -> Result<HashMap<String, Offer>> {
+    let files = source::Files::new()?;
+    let mut found = HashMap::new();
+    for plugin in installed {
+        let state = plugin.state.as_ref();
+        if plugin.live || state.is_none_or(|state| state.builtin || state.fixed.is_some()) {
+            continue;
+        }
+        let Some(entry) = offered.iter().find(|other| other.id == plugin.id) else {
+            continue;
+        };
+        let old = known.get(&plugin.id).filter(|old| {
+            // A folder can change under the same name, and a commit cannot.
+            let same = matches!(&entry.source, Source::Git { commit, .. } if !commit.is_empty());
+            same && old.from == plugin.version
+                && old.plugin.source == entry.source
+                && old.plugin.along == entry.along
+                && old.new != Some(New::Unknown)
+        });
+        let offer = match old {
+            Some(old) => old.clone(),
+            None => {
+                let new = newer(plugin, entry, &files, cancel);
+                let version = match &new {
+                    Some(New::Version(version)) => version.clone(),
+                    _ => String::new(),
+                };
+                Offer {
+                    from: plugin.version.clone(),
+                    new,
+                    plugin: Plugin {
+                        version,
+                        state: None,
+                        folder: None,
+                        ..entry.clone()
+                    },
+                }
+            }
+        };
+        ensure!(!cancel.load(Acquire), "Cancelled");
+        found.insert(plugin.id.clone(), offer);
+    }
+    Ok(found)
+}
+
+fn newer(
+    plugin: &Plugin,
+    entry: &Plugin,
+    files: &source::Files,
+    cancel: &AtomicBool,
+) -> Option<New> {
+    if let Source::Git { commit, .. } = &entry.source
+        && plugin.version.len() >= 12
+        && commit.starts_with(&plugin.version)
+    {
+        return None;
+    }
+    let dir = files_of(entry, files, cancel)
+        .ok()
+        .filter(|dir| dir.is_dir());
+    let (Some(dir), Some(folder)) = (dir, &plugin.folder) else {
+        return Some(New::Unknown);
+    };
+    let own = match (manifest(&dir), dir.join(MANIFEST).symlink_metadata()) {
+        (Some(manifest), _) => clean(text(&manifest, "version"), 40),
+        (None, Ok(_)) => return Some(New::Unknown),
+        (None, Err(_)) => String::new(),
+    };
+    match if own.is_empty() { &entry.version } else { &own } {
+        version if version.is_empty() => match source::same(folder, &dir) {
+            Some(same) => (!same).then_some(New::Files),
+            None => Some(New::Unknown),
+        },
+        version => (*version != plugin.version).then(|| New::Version(version.clone())),
+    }
+}
+
+pub(super) fn news(
+    info: &Installation,
+    installed: &Plugin,
+    offered: &Plugin,
+    cancel: &AtomicBool,
+) -> Result<Details> {
+    let mut new = look(info, offered, true, cancel)?;
+    if !new.note.is_empty() {
+        return Ok(new);
+    }
+    let old = match details(info, installed, cancel) {
+        Ok(old) if old.note.is_empty() => old,
+        _ => {
+            let gap = "The installed version could not be read, so all of the new one is listed.";
+            new.gaps.push(gap.into());
+            Details::default()
+        }
+    };
+    let mut news = vec![];
+    for part in &new.parts {
+        let before = old.parts.iter().find(|other| other.kind == part.kind);
+        let had = |name: &&String| before.is_some_and(|other| other.names.contains(name));
+        let names: Vec<_> = part
+            .names
+            .iter()
+            .filter(|name| !had(name))
+            .cloned()
+            .collect();
+        if !names.is_empty() {
+            news.push((format!("New {}", lower(&part.kind)), names.join(", ")));
+        } else if before.map_or(0, |other| other.count) < part.count && part.names.is_empty() {
+            news.push((part.kind.clone(), format!("{} in all", part.count)));
+        }
+    }
+    let added = new
+        .permissions
+        .iter()
+        .filter(|line| !old.permissions.contains(line));
+    news.extend(added.map(|line| ("Runs or may do".into(), line.clone())));
+    new.news = Some(news);
+    Ok(new)
+}
+
+/// `Skills` inside a line, and `MCP servers` as it is.
+fn lower(kind: &str) -> String {
+    let mut all = kind.chars();
+    match (all.next(), all.clone().next()) {
+        (Some(first), Some(next)) if next.is_lowercase() => {
+            first.to_lowercase().chain(all).collect()
+        }
+        _ => kind.into(),
+    }
+}
+
 pub(super) fn details(
     info: &Installation,
     plugin: &Plugin,
     cancel: &AtomicBool,
 ) -> Result<Details> {
+    look(info, plugin, plugin.state.is_some(), cancel)
+}
+
+/// `again` if the plugin is there already. Then Claude Code brings only what it cannot do without.
+fn look(info: &Installation, plugin: &Plugin, again: bool, cancel: &AtomicBool) -> Result<Details> {
     let cli = Cli::new(Provider::Claude, info)?;
     let mut cmd = cli.command();
     let files = source::Files::new()?;
@@ -278,7 +440,11 @@ pub(super) fn details(
         if !note.is_empty() {
             return Ok(Details {
                 note: note.into(),
-                needs: plugin.along.all().cloned().collect(),
+                needs: if again {
+                    plugin.along.needs.clone()
+                } else {
+                    plugin.along.all().cloned().collect()
+                },
                 gaps: plugin.along.gaps(plugin.name()).collect(),
                 marks,
                 ..Default::default()
@@ -303,7 +469,7 @@ pub(super) fn details(
     .context("Claude Code could not list what the plugin adds")?;
     let mut details = parts(&String::from_utf8_lossy(&bytes));
     details.marks = marks;
-    let wanted = named(plugin, folder.as_deref(), &mut details.gaps);
+    let wanted = named(plugin, folder.as_deref(), again, &mut details.gaps);
     if !wanted.is_empty() {
         needed(&cli, info, plugin, wanted, &files, cancel, &mut details)?;
     }
@@ -311,7 +477,12 @@ pub(super) fn details(
 }
 
 /// What a plugin names itself and what its marketplace names for it.
-fn named(plugin: &Plugin, folder: Option<&Path>, gaps: &mut Vec<String>) -> Vec<String> {
+fn named(
+    plugin: &Plugin,
+    folder: Option<&Path>,
+    again: bool,
+    gaps: &mut Vec<String>,
+) -> Vec<String> {
     let mut along = plugin.along.clone();
     // Claude Code looks into the root only if the usual place is empty.
     let there = |name: &&str| folder.is_some_and(|f| f.join(name).symlink_metadata().is_ok());
@@ -337,8 +508,8 @@ fn named(plugin: &Plugin, folder: Option<&Path>, gaps: &mut Vec<String>) -> Vec<
         }
     }
     gaps.extend(along.gaps(plugin.name()));
-    if plugin.state.is_some() {
-        // Turning it on again does not bring back what the user removed.
+    if again {
+        // Turning it on again or updating it does not bring back what the user removed.
         along.options.clear();
     }
     along.all().cloned().collect()
@@ -397,7 +568,13 @@ fn needed(
                 .gaps
                 .push(format!("initd could not read what {id} brings in turn."));
         }
-        wanted.extend(named(&entry, folder.ok().as_deref(), &mut details.gaps));
+        let again = entry.state.is_some();
+        wanted.extend(named(
+            &entry,
+            folder.ok().as_deref(),
+            again,
+            &mut details.gaps,
+        ));
     }
     Ok(())
 }
@@ -536,17 +713,19 @@ pub(super) fn change(
 ) -> Result<Outcome> {
     let cli = Cli::new(Provider::Claude, info)?;
     let mut cmd = cli.command();
+    let fetches = matches!(change, Change::Install | Change::Update);
     cmd.arg("plugin")
         .arg(match change {
             Change::Install => "install",
             Change::Remove => "uninstall",
             Change::TurnOn => "enable",
             Change::TurnOff => "disable",
+            Change::Update => "update",
         })
         .args([&plugin.id, "--scope", "user", "--json"]);
     if let Some(hash) = accept {
         ensure!(
-            change == Change::Install && hash.chars().all(|c| c.is_ascii_hexdigit()),
+            fetches && hash.chars().all(|c| c.is_ascii_hexdigit()),
             "Invalid command"
         );
         cmd.args(["--accept-command", hash]);
@@ -575,6 +754,9 @@ pub(super) fn change(
         } else {
             String::new()
         };
+        if answer["updateOutcome"] == "up_to_date" {
+            note = "There was nothing new.".into();
+        }
         // Such as `1 auto-installed dependency no longer needed: a. Run …`
         let left = text(&answer, "message").split_once("no longer needed: ");
         if let Some((names, _)) = left.and_then(|(_, rest)| rest.split_once(". ")) {
@@ -590,7 +772,7 @@ pub(super) fn change(
         });
     }
     let shown = &answer["shownCommand"];
-    if change == Change::Install
+    if fetches
         && let (Some(command), Some(hash)) = (shown["command"].as_str(), shown["sha256"].as_str())
     {
         // The user must see all of what they accept.

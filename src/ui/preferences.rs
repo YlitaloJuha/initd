@@ -339,6 +339,63 @@ pub(super) fn setting_list<T: Copy + PartialEq>(
     .inner
 }
 
+/// A switch without a caption of its own, for rows that already have a name.
+pub(super) fn switch(ui: &mut Ui, on: bool, enabled: bool, name: &str) -> egui::Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (r, response) = ui.allocate_exact_size(vec2(30., 24.), sense);
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, on, name));
+    if ui.is_rect_visible(r) {
+        let rail = Rect::from_center_size(r.center(), vec2(30., 18.));
+        draw_switch(ui, rail, &response, on, enabled);
+    }
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+fn draw_switch(ui: &Ui, rail: Rect, response: &egui::Response, on: bool, enabled: bool) {
+    let c = colors();
+    let paint = ui.painter();
+    let t = if ui.style().animation_time == 0. {
+        f32::from(on)
+    } else {
+        ui.ctx().animate_bool_with_time(response.id, on, 0.15)
+    };
+    let faded = |ink| if enabled { ink } else { mix(ink, c.bar, 0.55) };
+    let color = faded(mix(mix(c.border, c.muted, 0.2), c.control, t));
+    paint.rect_filled(
+        rail,
+        9.,
+        if response.hovered() {
+            mix(color, c.fg, 0.08)
+        } else {
+            color
+        },
+    );
+    if response.has_focus() {
+        paint.rect_stroke(
+            rail.expand(2.),
+            11.,
+            Stroke::new(1_f32, c.control),
+            StrokeKind::Outside,
+        );
+    }
+    let thumb = rail.left_center() + vec2(9. + t * 12., 0.);
+    paint.circle_filled(thumb + vec2(0., 1.), 7., Color32::from_black_alpha(25));
+    paint.circle_filled(
+        thumb,
+        7.,
+        faded(mix(if c.light { c.bar } else { c.fg }, c.on_accent, t)),
+    );
+}
+
 pub(super) fn setting_switch(ui: &mut Ui, value: &mut bool, name: &str) -> egui::Response {
     let c = colors();
     let width = ui.available_width();
@@ -364,37 +421,8 @@ pub(super) fn setting_switch(ui: &mut Ui, value: &mut bool, name: &str) -> egui:
             text,
             c.fg,
         );
-        let t = if ui.style().animation_time == 0. {
-            f32::from(*value)
-        } else {
-            ui.ctx().animate_bool_with_time(response.id, *value, 0.15)
-        };
         let rail = Rect::from_center_size(row.right_center() - vec2(15., 0.), vec2(30., 18.));
-        let color = mix(mix(c.border, c.muted, 0.2), c.control, t);
-        paint.rect_filled(
-            rail,
-            9.,
-            if response.hovered() {
-                mix(color, c.fg, 0.08)
-            } else {
-                color
-            },
-        );
-        if response.has_focus() {
-            paint.rect_stroke(
-                rail.expand(2.),
-                11.,
-                Stroke::new(1_f32, c.control),
-                StrokeKind::Outside,
-            );
-        }
-        let thumb = rail.left_center() + vec2(9. + t * 12., 0.);
-        paint.circle_filled(thumb + vec2(0., 1.), 7., Color32::from_black_alpha(25));
-        paint.circle_filled(
-            thumb,
-            7.,
-            mix(if c.light { c.bar } else { c.fg }, c.on_accent, t),
-        );
+        draw_switch(ui, rail, &response, *value, true);
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

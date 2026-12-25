@@ -312,6 +312,8 @@ fn look(info: &Installation, plugin: &Plugin, cancel: &AtomicBool) -> Result<(Pl
     Ok((now, details))
 }
 
+const SERVERS: &str = "MCP servers";
+
 fn parts(plugin: &Value) -> Details {
     let shown = &plugin["summary"]["interface"];
     let names = |key: &str, name: &dyn Fn(&Value) -> Option<String>| -> Vec<String> {
@@ -340,7 +342,7 @@ fn parts(plugin: &Value) -> Details {
     let parts = [
         ("Skills", names("skills", &own)),
         ("Hooks", names("hooks", &event)),
-        ("MCP servers", names("mcpServers", &plain)),
+        (SERVERS, names("mcpServers", &plain)),
         ("Apps", names("apps", &own)),
         ("Scheduled tasks", names("scheduledTasks", &own)),
     ]
@@ -388,6 +390,7 @@ pub(super) fn change(info: &Installation, plugin: &Plugin, change: Change) -> Re
             let which = json!({"pluginId":id});
             query(&cli, 120, "plugin/uninstall", which, &NEVER)?;
         }
+        Change::Update => bail!("Codex has no command to update one plugin"),
         Change::TurnOn | Change::TurnOff => {
             // Codex has no command for this. Its own app writes the same setting.
             let setting = json!({
@@ -417,16 +420,30 @@ pub(super) fn servers(info: &Installation) -> Result<Vec<Server>> {
     let rows: Vec<Value> = serde_json::from_slice(&process::whole_escapes(&bytes))
         .context("Codex sent a list that initd cannot read")?;
     let waiting = |row: &&Value| row["auth_status"] == "not_logged_in" && row["enabled"] != false;
-    Ok(rows
+    let names: Vec<_> = rows
         .iter()
         .filter(waiting)
-        .filter_map(|row| {
-            Some(Server {
-                name: row["name"].as_str()?.into(),
-                plugin: None,
-            })
-        })
-        .collect())
+        .filter_map(|row| row["name"].as_str())
+        .collect();
+    let here = if names.is_empty() {
+        vec![]
+    } else {
+        installed(info).unwrap_or_default()
+    };
+    // The list does not say which plugin brings a server. One with the same name is likely, and
+    // its details settle it.
+    let brings = |name: &str| {
+        let plugin = here.iter().find(|p| p.name().eq_ignore_ascii_case(name))?;
+        let details = details(info, plugin, &NEVER).ok()?;
+        let mut parts = details.parts.iter();
+        let found = parts.any(|part| part.kind == SERVERS && part.names.iter().any(|n| n == name));
+        found.then(|| plugin.name().to_owned())
+    };
+    let server = |name: &&str| Server {
+        name: (*name).into(),
+        plugin: brings(name),
+    };
+    Ok(names.iter().map(server).collect())
 }
 
 pub(super) fn sign_in(

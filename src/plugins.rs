@@ -148,6 +148,9 @@ pub(crate) struct Plugin {
     /// Installed, but in none of the marketplaces.
     #[serde(skip)]
     pub loose: bool,
+    /// The CLI reads it where the marketplace has it, so there is never an older copy.
+    #[serde(skip)]
+    pub live: bool,
     /// What the search looks through.
     #[serde(skip)]
     pub find: String,
@@ -220,13 +223,36 @@ pub(crate) struct Details {
     /// What was read for this plugin and for those it needs. If it is something else when the
     /// user says yes, the yes was for another plugin.
     pub marks: Vec<(String, String)>,
+    /// What an update has that the installed version does not, by kind.
+    pub news: Option<Vec<(String, String)>>,
+}
+
+/// What the marketplace has instead of an installed plugin.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum New {
+    Version(String),
+    /// Other files, and no version that tells them apart.
+    Files,
+    /// Only the CLI can find out.
+    Unknown,
+}
+
+/// An installed plugin next to what its marketplace offers now.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Offer {
+    /// The installed version.
+    pub from: String,
+    pub new: Option<New>,
+    /// As the marketplace has it, with the version that the CLI would install.
+    pub plugin: Plugin,
 }
 
 /// What the user saw before a change.
 #[derive(Clone, Debug)]
 pub(crate) struct Review {
     pub plugin: Plugin,
-    pub needs: Vec<String>,
+    /// The installed version that an update replaces.
+    pub from: Option<String>,
     pub marks: Vec<(String, String)>,
 }
 
@@ -236,6 +262,7 @@ pub(crate) enum Change {
     Remove,
     TurnOn,
     TurnOff,
+    Update,
 }
 
 /// An app whose account the plugin uses, with the page to connect it.
@@ -260,6 +287,8 @@ pub(crate) enum Outcome {
 #[serde(default)]
 pub(crate) struct Catalogue {
     pub saved: i64,
+    /// When the marketplaces themselves were last asked. Claude Code answers from its own copy.
+    pub checked: i64,
     pub plugins: Vec<Plugin>,
 }
 
@@ -318,22 +347,42 @@ pub(crate) fn installed(p: Provider, info: &Installation) -> Result<Vec<Plugin>>
     Ok(plugins)
 }
 
+/// Let the CLI ask its marketplaces what they have now. This changes no plugin.
+pub(crate) fn refresh(p: Provider, info: &Installation) -> Result<()> {
+    match p {
+        Provider::Claude => claude::refresh(info),
+        // Codex asks its service for each list.
+        Provider::Codex => Ok(()),
+    }
+}
+
 /// Ask for the whole catalogue and keep it for the next time.
-pub(crate) fn catalogue(p: Provider, info: &Installation, dir: &Path) -> Result<Catalogue> {
+pub(crate) fn catalogue(
+    p: Provider,
+    info: &Installation,
+    dir: &Path,
+    refreshed: bool,
+) -> Result<Catalogue> {
     let mut plugins = match p {
         Provider::Claude => claude::catalogue(info),
         Provider::Codex => codex::catalogue(info),
     }?;
     plugins.sort_by_key(|plugin| plugin.place);
+    let saved = jiff::Timestamp::now().as_second();
     let list = Catalogue {
-        saved: jiff::Timestamp::now().as_second(),
+        saved,
+        checked: if refreshed || p == Provider::Codex {
+            saved
+        } else {
+            self::saved(dir, p).map_or(0, |list| list.checked)
+        },
         plugins,
     };
     // Without a saved list the next visit only starts slower.
     let _ = save(dir, p, &list);
-    let Catalogue { saved, mut plugins } = list;
-    plugins.iter_mut().for_each(Plugin::index);
-    Ok(Catalogue { saved, plugins })
+    let mut list = list;
+    list.plugins.iter_mut().for_each(Plugin::index);
+    Ok(list)
 }
 
 /// The MCP servers that need a sign-in. This starts none of the servers on this computer.
@@ -354,6 +403,33 @@ pub(crate) fn details(
         Provider::Claude => claude::details(info, plugin, cancel),
         Provider::Codex => codex::details(info, plugin, cancel),
     }
+}
+
+/// Compare what is installed with what the marketplaces offer. `known` are the last answers, which
+/// save a download where nothing moved. Codex has no command to update one plugin.
+pub(crate) fn offers(
+    p: Provider,
+    installed: &[Plugin],
+    offered: &[Plugin],
+    known: &HashMap<String, Offer>,
+    cancel: &AtomicBool,
+) -> Result<HashMap<String, Offer>> {
+    match p {
+        Provider::Claude => claude::offers(installed, offered, known, cancel),
+        Provider::Codex => Ok(HashMap::new()),
+    }
+}
+
+/// What an update adds, compared with the installed version.
+pub(crate) fn news(
+    p: Provider,
+    info: &Installation,
+    installed: &Plugin,
+    offered: &Plugin,
+    cancel: &AtomicBool,
+) -> Result<Details> {
+    ensure!(p == Provider::Claude, "{} has no such command", p.name());
+    claude::news(info, installed, offered, cancel)
 }
 
 /// Whether the marketplace still offers what the user saw, and if not, what it has now.
@@ -388,10 +464,14 @@ pub(crate) fn change(
         state.is_none_or(|other| other.remote == plugin.remote),
         "Another plugin with this name is installed now. Nothing was changed. Look at it again first."
     );
-    if change == Change::Install
-        && state.is_none()
-        && let Some(now) = moved(p, info, review)?
-    {
+    if change == Change::Update {
+        ensure!(
+            state.is_some() && state.map(|now| &now.version) == review.from.as_ref(),
+            "Another version is installed now. Nothing was changed. Look at it again first."
+        );
+    }
+    let fetches = change == Change::Update || change == Change::Install && state.is_none();
+    if fetches && let Some(now) = moved(p, info, review)? {
         return Ok((Outcome::Moved(Box::new(now)), before));
     }
     let mut outcome = match p {
@@ -420,7 +500,7 @@ pub(crate) fn change(
             .find(|other| other.id == plugin.id)
             .and_then(|other| other.state.as_ref());
         let (done, still) = match change {
-            Change::Install => (state.is_some(), "did not install it"),
+            Change::Install | Change::Update => (state.is_some(), "did not install it"),
             Change::Remove => (state.is_none(), "still has it"),
             Change::TurnOn => (state.is_some_and(|s| s.enabled), "keeps it off"),
             Change::TurnOff => (state.is_none_or(|s| !s.enabled), "keeps it on"),
@@ -429,6 +509,14 @@ pub(crate) fn change(
             done,
             "{} {still}. Another setting may decide this.",
             p.name()
+        );
+        let version = now.iter().find(|other| other.id == plugin.id);
+        let version = version.map_or("", |other| &other.version);
+        ensure!(
+            change != Change::Update || plugin.version.is_empty() || version == plugin.version,
+            "{} now has version {version} and not {}, which the question was about. Look at what it does.",
+            p.name(),
+            plugin.version
         );
     }
     Ok((outcome, now))

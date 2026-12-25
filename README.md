@@ -74,7 +74,7 @@ Ask `@Claude` to make a change and `@Codex` to review it in the same conversatio
 | [CLI conversations](docs/manual/chat.md#sending-and-reviewing) | Open **View output** to inspect a captured exchange. Use **Ask Claude directly** or **Ask Codex directly** to follow up. |
 | [Steering](docs/manual/chat.md#sending-and-reviewing) | Use **Steer now** to correct an active single-provider turn. Queue a new message to change recipients. |
 | [Provider updates](docs/manual/chat.md#keeping-up-with-providers) | Check CLI versions, inspect update details and see which models changed. |
-| [Plugins](docs/manual/chat.md#plugins) | Find, install and turn off Claude and Codex plugins, and sign in to MCP servers, without a terminal. |
+| [Plugins](docs/manual/chat.md#plugins) | Find, install and turn off Claude and Codex plugins, update those of Claude, and sign in to MCP servers, without a terminal. |
 | [Appearance](docs/manual/workspace.md#settings) | Pick light, dark or system mode, try JetBrains Grey and adjust text size, zoom and motion. |
 | [Per-model macros](docs/manual/chat.md#sending-and-reviewing) | Choose a specific model, then **Macro**. Save reusable instructions and enable them for the current session. |
 | [Prompt preview](docs/manual/workflows.md#skillopt-and-sleep) | Open **Preview prompt** and select **Your macro**, **Learned rules** or **Shared skill** to see what each adds to your message. |

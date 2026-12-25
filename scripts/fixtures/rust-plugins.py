@@ -40,6 +40,11 @@ def signed_in():
     return (HERE / f"{NAME}-signed-in").exists()
 
 
+def stored(name):
+    file = HERE / name
+    return json.loads(file.read_text()) if file.exists() else {}
+
+
 # Claude Code
 
 def manifest():
@@ -59,6 +64,10 @@ def manifest():
     extra = json.loads((HERE / "extra").read_text()) if (HERE / "extra").exists() else []
     names = [row["name"] for row in extra]
     rows = [row for row in rows if row["name"] not in names] + extra
+    # Newer versions, which the marketplace has only once it was asked.
+    if (HERE / "refreshed").exists():
+        fresh = stored("fresh")
+        rows = [row | (dict(version=fresh[row["name"]]) if row["name"] in fresh else {}) for row in rows]
     return rows + [dict(name=f"filler-{n}", description="More", source="./filler") for n in filler()]
 
 
@@ -71,7 +80,9 @@ def claude_plugin(args):
     if args[:1] == ["list"]:
         assert "--json" in args
         managed = (HERE / "managed").exists()
-        rows = [dict(id=id, enabled=on, scope="managed" if managed else "user", version="1.0.0",
+        rows = [dict(id=id, enabled=on, scope="managed" if managed else "user",
+                     version=stored("versions").get(id, "1.0.0"),
+                     **(dict(readFromFolder=str(HERE), folderVersion="3.0.0") if id.startswith("live@") else {}),
                      installPath=str(HERE / "market" / id.partition("@")[0])) for id, on in state.items()]
         if "--available" not in args:
             # An answer that is on its way while something changes.
@@ -90,6 +101,11 @@ def claude_plugin(args):
             dict(pluginId=id, name=row["name"], description=row["description"], marketplaceName="directory",
                  source=row["source"], installCount=1000 - n)
             for n, (id, row) in enumerate(ids) if id not in state])))
+    elif args == ["marketplace", "update"]:
+        if (HERE / "offline").exists():
+            return sys.exit("✘ Updated 0 marketplaces, but not all")
+        (HERE / "refreshed").touch()
+        print("✔ Successfully updated 1 marketplace")
     elif args == ["marketplace", "list", "--json"]:
         folder = HERE / "market"
         (folder / ".claude-plugin").mkdir(parents=True, exist_ok=True)
@@ -101,9 +117,14 @@ def claude_plugin(args):
         (folder / ".claude-plugin/marketplace.json").write_text(json.dumps(dict(plugins=manifest())))
         print(json.dumps([dict(name="directory", installLocation=str(folder))]))
     elif args[:1] == ["details"]:
+        new = "--plugin-dir" in sys.argv and args[1] in stored("fresh")
+        if new and (HERE / "nothing-new").exists():
+            new = False
         print(f"{args[1]} 1.0.0\n  Description: Keep notes in one place\n\nComponent inventory\n"
-              "  Skills (2)  write, find\n  Agents (0)\n  Hooks (1)  Stop  (harness-only)\n"
-              "  MCP servers (1)  notes  (resolved at runtime)\n\nPermissions\n  Hook Stop: ./save.sh\n\n"
+              "  Skills (2)  write, find\n  Agents (0)\n"
+              f"  Hooks {'(2)  Stop, SessionStart' if new else '(1)  Stop'}  (harness-only)\n"
+              "  MCP servers (1)  notes  (resolved at runtime)\n\nPermissions\n  Hook Stop: ./save.sh\n"
+              f"{'  Hook SessionStart: ./sync.sh' if new else ''}\n\n"
               "Projected token cost\n  Always-on:   ~120 tok   added to every session\n")
     else:
         change(args, state)
@@ -121,10 +142,21 @@ def change(args, state):
     command = HERE / "command"
     command = command.read_text() if command.exists() else "make it --now"
     asks = [row["name"] for row in manifest() if "command" in row["source"]]
-    if name in asks and action == "install" and not accepted:
+    if name in asks and action in ("install", "update") and not accepted:
         send(outcome="failed", failureCode="command_source_refused", message="Needs a yes",
              shownCommand=dict(command=command, sha256=HASH))
         return sys.exit(1)
+    if action == "update":
+        assert id in state
+        versions = stored("versions")
+        old, new = versions.get(id, "1.0.0"), stored("fresh").get(name, "1.0.0")
+        # The marketplace can move once more on the way.
+        new = stored("later").get(name, new)
+        (HERE / "versions").write_text(json.dumps(versions | {id: new}))
+        if state[id]:
+            keep(state | {f"{other}@directory": True for other in comes_along(name)})
+        return send(outcome="ok", message="Done", updateOutcome="up_to_date" if old == new else "updated",
+                    oldVersion=old, newVersion=new)
     if name != "stubborn":
         if action == "uninstall":
             del state[id]
@@ -279,6 +311,6 @@ elif arguments == ["login", "status"]:
 elif NAME == "codex":
     codex(arguments)
 else:
-    if arguments[:1] == ["plugin"] and arguments[1] in ("install", "uninstall", "enable", "disable"):
+    if arguments[:1] == ["plugin"] and arguments[1] in ("install", "uninstall", "enable", "disable", "update"):
         log(" ".join(arguments[1:]))
     claude(arguments)
