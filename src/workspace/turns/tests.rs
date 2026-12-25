@@ -160,8 +160,8 @@ fn a_link_in_place_of_the_folder_is_not_followed() -> Result<()> {
     let p = Project::new("echo Base > a.txt")?;
     let id = p.reply("echo Agent > a.txt")?;
     p.sh("cd ..; mv shop elsewhere; ln -s elsewhere shop")?;
-    let error = p.undo(&id, false).unwrap_err().to_string();
-    assert_eq!(error, "This folder was moved or removed.");
+    let left = p.undo(&id, false)?;
+    assert_eq!(left, ["a.txt Its folder was moved or removed."]);
     assert_eq!(p.files()["a.txt"], "Agent\n");
     Ok(())
 }
@@ -360,5 +360,22 @@ fn a_file_moved_to_another_repository_stays_too() -> Result<()> {
         assert_eq!(fs::read_to_string(other.join("plan.md"))?, "Mine\n");
         p.sh("mv ../other/plan.md .")?;
     }
+    Ok(())
+}
+
+/// Agents put worktrees inside a project and take them away when they are done.
+#[test]
+fn a_repository_that_is_gone_does_not_hide_or_hold_the_others() -> Result<()> {
+    let p = Project::new("echo Base > a.txt; echo .trees/ > .gitignore")?;
+    p.sh("git worktree add -q .trees/one; echo One > .trees/one/a.txt")?;
+    let id = p.reply("cp .trees/one/a.txt .; git worktree remove --force .trees/one")?;
+    assert_eq!(p.listed(&id)?, ["M a.txt"]);
+
+    p.sh("git worktree add -q .trees/two")?;
+    let id = p.reply("echo Two | tee a.txt .trees/two/a.txt")?;
+    p.sh("git worktree remove --force .trees/two")?;
+    let left = p.undo(&id, false)?;
+    assert_eq!(left, ["two/a.txt Its folder was moved or removed."]);
+    assert_eq!(p.files()["a.txt"], "One\n");
     Ok(())
 }

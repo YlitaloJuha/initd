@@ -506,8 +506,11 @@ fn conclude(before: &[Shot], store: &Path) -> Result<Option<(Changes, Vec<PathBu
         let tasks = before.iter().enumerate().map(|(n, shot)| {
             let dir = dir.join(n.to_string());
             s.spawn(move || {
-                let after = take(&shot.root, store, Some(shot))?;
-                compare(shot, &after.context("No repository any more")?, &dir)
+                // Agents make worktrees and take them away. The other folders still count.
+                let Some(after) = take(&shot.root, store, Some(shot))? else {
+                    return Ok(None);
+                };
+                compare(shot, &after, &dir)
             })
         });
         let tasks: Vec<_> = tasks.collect();

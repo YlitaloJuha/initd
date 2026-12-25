@@ -2,6 +2,7 @@
 //! is still exactly what is expected on disk is touched.
 use super::*;
 use crate::{model::normalise, workspace::replace};
+use anyhow::anyhow;
 use std::{
     fs::File as Disk,
     io::{BufRead, BufReader, ErrorKind, Read},
@@ -36,10 +37,6 @@ pub(crate) fn restore(
             files.map(|(n, _)| n).collect()
         }
     };
-    let copies = repos
-        .iter()
-        .map(|r| Copies::open(&dir.join(&r.git), &r.root));
-    let copies = copies.collect::<Result<Vec<_>>>()?;
     if chosen.is_some() {
         // Should initd end in the middle, there is a way back for every file.
         let mut n = 0..;
@@ -61,14 +58,14 @@ pub(crate) fn restore(
         save(&dir, &repos)?;
     }
     let (mut places, mut files) = (vec![], vec![]);
-    for (repo, copies) in repos.iter_mut().zip(copies) {
+    for repo in &mut repos {
         files.extend(repo.files.iter_mut().map(|file| (places.len(), file)));
         let made = repo.made.iter().map(|name| lower(name));
         places.push(Place {
             gone: chosen.is_none().then(|| made.collect()),
             root: &repo.root,
             made: &mut repo.made,
-            copies,
+            copies: Copies::open(&dir.join(&repo.git), &repo.root),
             unsaved,
         });
     }
@@ -142,7 +139,7 @@ impl File {
 struct Place<'a> {
     root: &'a Path,
     made: &'a mut BTreeSet<PathBuf>,
-    copies: Copies,
+    copies: Result<Copies>,
     unsaved: &'a [PathBuf],
     /// Files and folders that would be gone by now, in lower case. With this nothing is written.
     gone: Option<HashSet<String>>,
@@ -182,8 +179,9 @@ impl Place<'_> {
             "It has unsaved edits in the editor."
         );
         let (from, to) = file.sides(redo);
-        let from = self.copies.content(from)?;
-        let to = self.copies.content(to)?;
+        let copies = self.copies.as_mut().map_err(|e| anyhow!("{e:#}"))?;
+        let from = copies.content(from)?;
+        let to = copies.content(to)?;
         #[cfg(not(unix))]
         ensure!(
             [&from, &to]
@@ -326,7 +324,7 @@ impl Copies {
     fn open(dir: &Path, work: &Path) -> Result<Self> {
         // Not a link either, because that leads out of the folder.
         let is_dir = work.symlink_metadata().is_ok_and(|meta| meta.is_dir());
-        ensure!(is_dir, "This folder was moved or removed.");
+        ensure!(is_dir, "Its folder was moved or removed.");
         let mut cmd = command(dir, work, "before")?;
         cmd.args(["cat-file", "--batch"]);
         cmd.stdin(Stdio::piped())
