@@ -1006,7 +1006,7 @@ impl Session {
 
     /// What moves along with a waiting prompt, and where that begins afterwards. A prompt and
     /// its check stay next to each other.
-    fn steps(&self, from: usize, to: usize) -> (std::ops::Range<usize>, usize) {
+    pub fn steps(&self, from: usize, to: usize) -> (std::ops::Range<usize>, usize) {
         let start = from - usize::from(from > 0 && self.has_check(from - 1));
         let end = start + 1 + usize::from(self.has_check(start));
         // One step from either of the two goes past both.

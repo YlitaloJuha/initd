@@ -22,6 +22,7 @@ mod info;
 mod jump;
 mod keys;
 mod layout;
+mod leaks;
 mod live_chat;
 #[cfg(unix)]
 mod notifications;
@@ -34,8 +35,13 @@ mod project_commands;
 mod prompt_preview;
 #[cfg(unix)]
 mod provider_messages;
+mod pushes;
+mod reorder;
 #[cfg(unix)]
 mod reply_changes;
+#[cfg(unix)]
+mod requests;
+mod running_signs;
 #[cfg(unix)]
 mod saving;
 mod search;
@@ -45,6 +51,7 @@ mod session_projects;
 #[cfg(any(windows, target_os = "macos"))]
 mod side_panel;
 mod skillopt;
+mod slider;
 mod turns;
 use crate::provider::{Signal, StepUpdate};
 use egui::{
@@ -2261,6 +2268,7 @@ fn previews() -> Result<()> {
             "Duplicate preview name {name}"
         );
         let scale = if name.starts_with("plugins")
+            || name.starts_with("slider")
             || matches!(
                 name,
                 "demo" | "stacks-retina" | "collaboration" | "group-dark" | "group-light"
@@ -2314,6 +2322,8 @@ fn previews() -> Result<()> {
                 vec![key(Key::Enter)]
             } else if name.starts_with("search") && pass == 1 {
                 typed(["ship", "@ship"][usize::from(name.contains("mention"))])
+            } else if name.starts_with("reorder-") {
+                reorder::held(&ctx, pass)
             } else if let Some(at) = marker {
                 let mut events = hover(at);
                 if name.starts_with("lines") && matches!(pass, 3 | 4) {
@@ -2395,6 +2405,7 @@ fn previews() -> Result<()> {
                 continue;
             }
             if pass < 3
+                || (name.starts_with("reorder-") && pass < 6)
                 || ((activity
                     || name == "automation-picker"
                     || ["find", "lines", "jump-links", "recall"]
@@ -2496,6 +2507,9 @@ fn previews() -> Result<()> {
     }
     if std::env::var("INITD_SHOTS").is_ok_and(|s| s.starts_with("turns")) {
         return turns::previews(&mut draw);
+    }
+    if std::env::var("INITD_SHOTS").is_ok_and(|s| s.starts_with("dots")) {
+        return running_signs::previews(&mut draw);
     }
     if std::env::var("INITD_SHOTS").as_deref() == Ok("learning") {
         app.dialog = Dialog::Learning;
@@ -2685,6 +2699,9 @@ export function total(cart: Cart) {
         }
         return Ok(());
     }
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("reorder-")) {
+        return reorder::shots(&ctx, &mut draw);
+    }
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("keys-")) {
         use crate::store::Scheme;
         let p = Provider::Claude;
@@ -2714,12 +2731,26 @@ export function total(cart: Cart) {
         }
         return Ok(());
     }
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("slider-")) {
+        return slider::shots(&ctx, &mut draw);
+    }
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("jump-")) {
         return jump::shots(&mut draw);
     }
     #[cfg(unix)]
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("commits-")) {
         return commit_files::shots(&mut draw);
+    }
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("leaks-")) {
+        return leaks::shots(&mut draw);
+    }
+    #[cfg(unix)]
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("push-")) {
+        return pushes::shots(&mut draw);
+    }
+    #[cfg(unix)]
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("request-")) {
+        return requests::shots(&mut draw);
     }
     #[cfg(unix)]
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("comments-")) {
@@ -3550,7 +3581,8 @@ fn paint(
             }
             for y in area.min.y as u32..(area.max.y.ceil() as u32).min(size[1]) {
                 for x in area.min.x as u32..(area.max.x.ceil() as u32).min(size[0]) {
-                    let p = egui::pos2(x as f32 + 0.5, y as f32 + 0.5);
+                    // Beside the center, so that two triangles rarely share a pixel.
+                    let p = egui::pos2(x as f32 + 0.501, y as f32 + 0.5);
                     let u = cross(b - p, c - p) / total;
                     let w = cross(c - p, a - p) / total;
                     let t = 1. - u - w;

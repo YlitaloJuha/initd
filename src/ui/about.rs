@@ -191,6 +191,9 @@ impl App {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(page));
                 }
             }
+            if self.checking_initd {
+                dots::show(ui, Sign::Load);
+            }
             check
         });
         if check {

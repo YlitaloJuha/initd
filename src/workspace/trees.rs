@@ -81,7 +81,7 @@ pub(super) fn root(p: &Path) -> Result<()> {
     );
     Ok(())
 }
-fn branch(p: &Path) -> Result<String> {
+pub(super) fn branch(p: &Path) -> Result<String> {
     // --short turns "v1" into "heads/v1" once a tag has the same name.
     let name = git(p, &["symbolic-ref", "HEAD"]).context("Check out a local branch first")?;
     let name = name
@@ -89,7 +89,7 @@ fn branch(p: &Path) -> Result<String> {
         .context("Check out a local branch first")?;
     Ok(name.to_owned())
 }
-fn head(p: &Path) -> Result<String> {
+pub(super) fn head(p: &Path) -> Result<String> {
     git(p, &["rev-parse", "--verify", "HEAD^{commit}"]).context("Commit the initial project first")
 }
 pub(super) fn admin(p: &Path) -> Result<PathBuf> {

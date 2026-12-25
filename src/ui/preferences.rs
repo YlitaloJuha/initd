@@ -104,8 +104,6 @@ pub(super) fn setting_slider<T: egui::emath::Numeric>(
         let width = (ui.max_rect().width() - 208.).clamp(72., 148.);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let style = ui.style_mut();
-            style.spacing.slider_width = width;
-            style.spacing.slider_rail_height = 4.;
             style.spacing.item_spacing.x = 12.;
             style.spacing.interact_size = vec2(66., 21.);
             style.spacing.button_padding = vec2(6., 3.);
@@ -115,7 +113,6 @@ pub(super) fn setting_slider<T: egui::emath::Numeric>(
             let c = colors();
             let visuals = &mut style.visuals;
             visuals.override_text_color = Some(c.fg);
-            visuals.selection.bg_fill = c.control;
             let widgets = &mut visuals.widgets;
             widgets.inactive.bg_fill = mix(c.bar, c.muted, 0.30);
             widgets.hovered.bg_fill = c.bar;
@@ -125,21 +122,12 @@ pub(super) fn setting_slider<T: egui::emath::Numeric>(
                 &mut widgets.hovered,
                 &mut widgets.active,
             ] {
-                state.fg_stroke = Stroke::new(1.5_f32, c.control);
                 state.corner_radius = 5.into();
             }
-            widgets.inactive.expansion = -2.;
-            widgets.hovered.expansion = -1.;
-            widgets.active.expansion = -1.5;
-            let rail = ui
-                .add(
-                    egui::Slider::new(value, range.clone())
-                        .step_by(step)
-                        .show_value(false)
-                        .handle_shape(egui::style::HandleShape::Circle)
-                        .trailing_fill(true),
-                )
-                .labelled_by(label.id);
+            let rail = motion::slider::Slider::new(name, range.clone(), step)
+                .width(width)
+                .text(|value| format!("{value:.0}{suffix}"))
+                .live(ui, value);
             let start = range.start().to_f64();
             let end = range.end().to_f64();
             let mut number = value.to_f64();

@@ -5,9 +5,12 @@ mod diff;
 mod files;
 mod graph;
 mod inspection;
+mod leaks;
 mod outbox;
 mod reply;
+mod request;
 mod review;
+mod ship;
 use super::*;
 use crate::workspace::history::{self as git, Commit, Log};
 pub(super) use commit::Draft;
@@ -16,6 +19,7 @@ pub(super) use inspection::Inspection;
 pub(super) use outbox::Outbox;
 pub(super) use reply::Past;
 pub(super) use review::Review;
+pub(super) use ship::Push;
 
 const PAGE: usize = 100;
 const ROW_HEIGHT: f32 = 43.;
@@ -207,7 +211,7 @@ impl View {
         }
         let Some(graph) = &self.graph else {
             if self.pending.is_some() {
-                ui.label(label("Reading commits…"));
+                dots::line(ui, Sign::Load, label("Reading commits…"));
             }
             return None;
         };
@@ -233,9 +237,14 @@ impl View {
                             } else {
                                 "Load more commits"
                             };
-                            more = ui
-                                .add_enabled(self.pending.is_none(), egui::Button::new(caption))
-                                .clicked();
+                            ui.horizontal(|ui| {
+                                more = ui
+                                    .add_enabled(self.pending.is_none(), egui::Button::new(caption))
+                                    .clicked();
+                                if self.pending.is_some() {
+                                    dots::show(ui, Sign::Load);
+                                }
+                            });
                             break;
                         }
                         let commit = &commits[i];

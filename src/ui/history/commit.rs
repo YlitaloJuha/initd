@@ -1,6 +1,18 @@
 //! Choosing changed files and committing them.
-use super::{comments::Notes, files::Files, outbox::Go, *};
-use crate::workspace::commit::{self, Order, Stamp};
+use super::{
+    comments::Notes,
+    files::Files,
+    leaks::{self, Mark},
+    outbox::Go,
+    *,
+};
+use crate::{
+    secrets::{Fine, Id},
+    workspace::{
+        commit::{self, Done, Order, Stamp},
+        leaks::Report,
+    },
+};
 use std::{
     collections::BTreeSet,
     sync::{
@@ -13,6 +25,8 @@ pub(super) enum Ask {
     Refresh,
     Commit(Order),
     Comments(Go),
+    Fine(Id),
+    Push,
 }
 
 /// A commit being prepared for one repository. It outlives the dialog.
@@ -25,6 +39,10 @@ pub(in crate::ui) struct Draft {
     /// Stops the commit that runs now.
     stop: Option<Arc<AtomicBool>>,
     said: Option<Reply<String>>,
+    /// What holds the next commit until the person has looked at it.
+    held: Option<Report>,
+    /// What was committed all the same, because a hook added it.
+    leaked: Option<Report>,
     /// A file to look at again before anything is committed.
     pub(super) again: Option<String>,
     /// Puts the keyboard in the message.
@@ -32,12 +50,27 @@ pub(in crate::ui) struct Draft {
 }
 
 impl Draft {
+    #[cfg(test)]
+    pub(in crate::ui) fn begun() -> Self {
+        Self {
+            stop: Some(Default::default()),
+            ..Default::default()
+        }
+    }
     pub(in crate::ui) fn running(&self) -> bool {
         self.stop.is_some()
     }
     pub(in crate::ui) fn stop(&self) {
         if let Some(stop) = &self.stop {
             stop.store(true, Ordering::Release);
+        }
+    }
+    pub(super) fn forget(&mut self, id: Id) {
+        for report in [&mut self.held, &mut self.leaked] {
+            report.take_if(|report| {
+                report.forget(id);
+                report.clear()
+            });
         }
     }
     /// Forget chosen files that have no changes any more.
@@ -54,14 +87,15 @@ impl Draft {
         partly: &[&str],
         unsaved: &[&str],
         off: Option<&str>,
-    ) -> Option<Order> {
-        let mut order = None;
+    ) -> Option<Ask> {
+        let mut ask = None;
         let row = vec2(ui.available_width(), 28.);
         let side = egui::Layout::right_to_left(egui::Align::Center);
         ui.allocate_ui_with_layout(row, side, |ui| {
             let mut ink = colors().muted;
             let name = file_name(&repo.root);
             let text = match self.ticks.len() {
+                _ if self.held.is_some() => "Commit anyway".into(),
                 0 => "Commit".into(),
                 n => format!("Commit {}", model::count(n, "file")),
             };
@@ -75,19 +109,27 @@ impl Draft {
             } else {
                 off
             };
+            let button = if self.held.is_some() {
+                danger(&text)
+            } else {
+                primary(&text)
+            };
             let button = ui
-                .add_enabled(missing.is_none(), primary(&text))
+                .add_enabled(missing.is_none(), button)
                 .on_disabled_hover_text(missing.unwrap_or_default());
-            if button.clicked() {
+            // The check can answer before the second click of a double-click.
+            if button.clicked() && !(self.held.is_some() && repeated(ui)) {
                 let files = self.ticks.iter();
-                order = Some(Order {
+                ask = Some(Ask::Commit(Order {
                     root: repo.root.clone(),
                     branch: repo.branch.clone(),
                     files: files
                         .map(|f| (f.clone(), self.seen.get(f).copied()))
                         .collect(),
                     message: self.message.trim().into(),
-                });
+                    anyway: self.held.clone(),
+                    fine: Fine::default(),
+                }));
             }
             let text = if let Some(stopping) = stopping {
                 // Beside the other button, so that a second click never lands on that.
@@ -136,7 +178,18 @@ impl Draft {
         if let Some(Ok(text)) = &self.said
             && self.ticks.is_empty()
         {
-            note(text.clone(), colors().good);
+            ui.horizontal(|ui| {
+                ui.with_layout(side, |ui| {
+                    let next = workspace::push::offered() && !self.running();
+                    if next && ui.button("Push…").clicked() {
+                        ask = Some(Ask::Push);
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(label(text).color(colors().good)).truncate())
+                            .on_hover_text(text);
+                    });
+                });
+            });
         }
         let lines = self.message.split('\n').count().clamp(2, 5);
         let height = lines as f32 * 17. + 10.;
@@ -158,6 +211,47 @@ impl Draft {
                 });
         });
         let mut dismiss = false;
+        let held = self.held.is_some();
+        if let Some(report) = self.held.as_ref().or(self.leaked.as_ref()) {
+            let title = match () {
+                () if held && report.leaks.is_empty() => {
+                    "Nothing was committed, because it could not be checked"
+                }
+                () if held => "Nothing was committed. This looks like a key or password",
+                () if report.leaks.is_empty() => "The commit was made",
+                () => "This is in the commit and looks like a key. Take it out before you push",
+            };
+            // Leave some of the files in sight.
+            let most = (ui.available_height() - 110.).max(60.);
+            let height = (leaks::height(report) + 46.).min(most);
+            ui.allocate_ui_with_layout(vec2(row.x, height), down, |ui| {
+                inset().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.with_layout(side, |ui| {
+                            dismiss = Icon::Close.button(ui, 20., false, "Dismiss").clicked();
+                            let left = egui::Layout::left_to_right(egui::Align::Center);
+                            ui.with_layout(left, |ui| {
+                                let title = RichText::new(title).color(colors().warn);
+                                ui.add(egui::Label::new(title).truncate());
+                            });
+                        });
+                    });
+                    let room = height - 46.;
+                    match leaks::show(ui, ("commit held", &repo.root), report, false, room) {
+                        Some(Mark::Fine(id)) => ask = Some(Ask::Fine(id)),
+                        Some(Mark::Show(file)) => self.again = Some(file),
+                        None => {}
+                    }
+                });
+            });
+            if dismiss && held {
+                self.held = None;
+            } else if dismiss {
+                self.leaked = None;
+            }
+            dismiss = false;
+        }
         if let Some(Err(text)) = &self.said {
             let ink = colors().fg;
             let text = RichText::new(text).monospace().size(12.).color(ink);
@@ -189,7 +283,7 @@ impl Draft {
         if dismiss {
             self.said = None;
         }
-        order
+        ask
     }
 }
 
@@ -221,10 +315,7 @@ impl App {
             return;
         };
         let unsaved = self.unsaved();
-        let root = std::slice::from_ref(&review.root);
-        let undoing = "Off while files are put back in this folder.";
-        let off = self.worker(root);
-        let off = off.or_else(|| self.undoing(root).then(|| undoing.into()));
+        let off = self.held_up(&review.root);
         let offer = self.offer(ctx);
         let draft = self.drafts.entry(review.root.clone()).or_default();
         let ex = &self.explorer[&i];
@@ -243,15 +334,19 @@ impl App {
         match ask {
             Some(Ask::Comments(ask)) => go = Some(ask),
             Some(Ask::Refresh) => self.refresh(ctx, i),
-            Some(Ask::Commit(order)) => {
+            Some(Ask::Commit(mut order)) => {
+                order.fine = Fine::load(&self.store.dir);
                 let stop = Arc::new(AtomicBool::new(false));
                 draft.stop = Some(stop.clone());
                 draft.said = None;
+                draft.held = None;
                 self.background(ctx, move || {
                     let result = commit::commit(&order, &stop).map_err(|e| format!("{e:#}"));
                     Message::Committed(order, result)
                 });
             }
+            Some(Ask::Fine(id)) => self.not_secret(id),
+            Some(Ask::Push) => return self.open_push(ctx, review.root),
             None => {}
         }
         self.review = Some(review);
@@ -273,15 +368,13 @@ impl App {
         Some(format!("Off while “{who}” works in this folder."))
     }
 
-    pub(in crate::ui) fn committed(
-        &mut self,
-        ctx: &Context,
-        order: Order,
-        result: Reply<Option<String>>,
-    ) {
+    pub(in crate::ui) fn committed(&mut self, ctx: &Context, order: Order, result: Reply<Done>) {
         let draft = self.drafts.entry(order.root.clone()).or_default();
         let said = match result {
-            Ok(None) => {
+            Ok(Done::Committed(report)) => {
+                if !report.clear() {
+                    draft.leaked = Some(report);
+                }
                 draft.ticks.clear();
                 draft.message.clear();
                 if let Some(review) = self.review.as_mut().filter(|r| r.root == order.root) {
@@ -292,34 +385,33 @@ impl App {
                     }
                 }
                 let files = model::count(order.files.len(), "file");
-                Ok(format!("Committed {files} to {}.", order.branch))
+                Some(Ok(format!("Committed {files} to {}.", order.branch)))
             }
-            Ok(Some(file)) => {
+            Ok(Done::Changed(file)) => {
                 let text =
                     format!("{file} changed after you looked at it. Check it, then commit again.");
                 draft.again = Some(file);
-                Err(text)
+                Some(Err(text))
             }
-            Err(e) => Err(e),
+            Ok(Done::Held(report)) => {
+                draft.held = Some(report);
+                None
+            }
+            Err(e) => Some(Err(e)),
         };
         let shown = self.review.as_ref().is_some_and(|r| r.root == order.root);
         if !shown || self.dialog != Dialog::Review {
             let name = file_name(&order.root);
             self.notice = match &said {
-                Ok(text) => text.clone(),
-                Err(_) => {
-                    format!("Nothing was committed in {name}. Open Review changes to see why.")
+                Some(Ok(_)) if draft.leaked.is_some() => {
+                    format!("Look at the commit in {name}. Open Review changes to see why.")
                 }
+                Some(Ok(text)) => text.clone(),
+                _ => format!("Nothing was committed in {name}. Open Review changes to see why."),
             };
         }
         draft.stop = None;
-        draft.said = Some(said);
+        draft.said = said;
         self.refresh(ctx, self.desk.active);
-    }
-
-    /// Whether a commit runs in one of these folders. Agents wait for it.
-    pub(in crate::ui) fn committing(&self, folders: &[PathBuf]) -> bool {
-        let mut roots = self.drafts.iter().filter(|(_, d)| d.running());
-        roots.any(|(root, _)| folders.iter().any(|f| trees::overlap(f, root)))
     }
 }

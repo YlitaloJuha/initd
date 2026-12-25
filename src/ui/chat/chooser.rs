@@ -373,20 +373,99 @@ fn reasoning(ui: &mut Ui, profile: &mut model::Profile, model: Option<&model::Mo
     {
         profile.effort.clear();
     }
-    if let Some(m) = model {
-        for e in &m.efforts {
-            let name = model::effort_name(e);
-            if row(ui, &name, *e == profile.effort, false, None)
-                .0
-                .on_hover_text(format!("/effort {e}"))
-                .clicked()
+    let Some(m) = model else {
+        ui.add(egui::Label::new(label("Choose a model to see available levels.").size(12.)).wrap());
+        return;
+    };
+    match m.efforts.as_slice() {
+        [] => {}
+        // Nothing to slide between.
+        [only] => {
+            if row(
+                ui,
+                &model::effort_name(only),
+                *only == profile.effort,
+                false,
+                None,
+            )
+            .0
+            .on_hover_text(format!("/effort {only}"))
+            .clicked()
             {
-                profile.effort.clone_from(e);
+                profile.effort.clone_from(only);
             }
         }
-    } else {
-        ui.add(egui::Label::new(label("Choose a model to see available levels.").size(12.)).wrap());
+        levels => scale(ui, profile, levels, m.default_effort.as_ref()),
     }
+    if !profile.effort.is_empty() && !m.efforts.contains(&profile.effort) {
+        ui.add_space(6.);
+        let text = format!(
+            "{} is no longer available for this model.",
+            model::effort_name(&profile.effort)
+        );
+        ui.horizontal(|ui| {
+            ui.add_space(8.);
+            ui.add(egui::Label::new(RichText::new(text).size(12.).color(colors().warn)).wrap());
+        });
+    }
+}
+
+/// The levels from the lowest to the highest, with the name of the current
+/// one above. The level counts from the release, not on the way there.
+fn scale(ui: &mut Ui, profile: &mut model::Profile, levels: &[String], default: Option<&String>) {
+    let c = colors();
+    let place = |effort: &String| levels.iter().position(|e| e == effort).map(|n| n as f64);
+    let level = |at: f64| &levels[at as usize];
+    let name = |at: f64| model::effort_name(level(at));
+    let default = default.and_then(place);
+    ui.add_space(6.);
+    let width = ui.available_width();
+    let line = |ui: &mut Ui, height| {
+        let (_, r) = ui.allocate_space(vec2(width, height));
+        r.shrink2(vec2(8., 0.))
+    };
+    let title = line(ui, 22.);
+    let slid = ui
+        .horizontal(|ui| {
+            ui.add_space(4.);
+            motion::slider::Slider::new("Reasoning", 0.0..=(levels.len() - 1) as f64, 1.)
+                .width(width - 8.)
+                .text(name)
+                .rest(default, "Default")
+                .show(ui, place(&profile.effort))
+        })
+        .inner;
+    if let Some(at) = slid.picked {
+        profile.effort.clone_from(level(at));
+    }
+    if let Some(over) = slid.over {
+        let hint = format!("{} · /effort {}", name(over), level(over));
+        slid.response.on_hover_text(hint);
+    }
+
+    let small = FontId::proportional(11.5);
+    let right = |ui: &Ui, r: Rect, text: String| {
+        let align = Align2::RIGHT_CENTER;
+        let p = ui.painter();
+        p.text(r.right_center(), align, text, small.clone(), c.muted)
+            .left()
+    };
+    let (text, font, ink) = match slid.at {
+        Some(at) => (name(at), FontId::new(15., bold()), c.fg),
+        None => (
+            default.map_or_else(|| "Choose a level".into(), name),
+            FontId::proportional(14.),
+            c.muted,
+        ),
+    };
+    let mut free = title;
+    if let Some(at) = slid.at {
+        free.max.x = right(ui, title, format!("{} / {}", at + 1., levels.len())) - 6.;
+    }
+    chrome::line(ui.painter(), free, &text, font, ink);
+    let mut ends = line(ui, 16.);
+    ends.max.x = right(ui, ends, name((levels.len() - 1) as f64)) - 6.;
+    chrome::line(ui.painter(), ends, &name(0.), small.clone(), c.muted);
 }
 
 /// Measure the longer name so changing a mode cannot move the next action.

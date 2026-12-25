@@ -150,6 +150,6 @@ impl Review {
         if let Some(go) = go {
             return Some(Ask::Comments(go));
         }
-        order.inner.map(Ask::Commit).or(refresh)
+        order.inner.or(refresh)
     }
 }

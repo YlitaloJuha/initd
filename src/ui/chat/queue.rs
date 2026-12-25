@@ -2,6 +2,7 @@
 //! text is editable. Until Save the original is still what goes to disk.
 use super::*;
 use model::Session;
+use motion::reorder::{self, Axis, Reorder};
 
 #[derive(Clone)]
 struct Edit {
@@ -152,18 +153,43 @@ fn rows(ui: &mut Ui, s: &Session, size: f32, job: Option<&Job>) -> Option<Action
         .max_height((fits as f32 + peek) * height)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.;
-            let (list, width, top) = (ui.id(), ui.available_width(), ui.cursor().top());
-            let mut line = None;
-            for (i, p) in s.queue.iter().enumerate() {
-                let (r, _) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
-                let place = |i: usize| list.with((i, count, &p.draft.text));
-                let key = place(i);
+            let (list, width) = (egui::Id::new(("queue", &s.id)), ui.available_width());
+            let space = vec2(width, count as f32 * height);
+            let (all, _) = ui.allocate_exact_size(space, egui::Sense::hover());
+            // A grip stays with its prompt while others come and go. Which of two
+            // with the same text is which is only sure while nothing changes.
+            let grip_id = |i: usize, p: &Pending| {
+                let text = &p.draft.text;
+                let twin = s.queue.iter().filter(|q| q.draft.text == *text).count() > 1;
+                list.with((text, twin.then_some((i, count))))
+            };
+            let grips: Vec<_> = (s.queue.iter().enumerate())
+                .map(|(i, p)| grip_id(i, p))
+                .collect();
+            let order = Reorder::new(
+                ui,
+                list,
+                Axis::Down,
+                all.top(),
+                height,
+                ui.clip_rect(),
+                &grips,
+                |from, to| s.steps(from, to),
+            );
+            if let Some((from, to)) = order.dropped() {
+                action = Some(Action::Move(from, to));
+            }
+            for i in order.rows() {
+                let p = &s.queue[i];
+                let r = egui::Rect::from_min_size(all.min, vec2(width, height))
+                    .translate(vec2(0., i as f32 * height) + order.shift(i));
+                let key = list.with((i, count, &p.draft.text));
                 let editable = editable(p);
                 let mut target = r;
                 let handle = (count > 1).then(|| {
                     let area = r.with_max_x(r.left() + 20.);
                     target.min.x = area.right();
-                    let grip = ui.interact(area, key.with("grip"), egui::Sense::drag());
+                    let grip = reorder::grip(ui, area, grips[i]);
                     art::named(grip, "Drag to reorder · or press ↑ and ↓")
                         .on_hover_cursor(egui::CursorIcon::Grab)
                 });
@@ -198,10 +224,11 @@ fn rows(ui: &mut Ui, s: &Session, size: f32, job: Option<&Job>) -> Option<Action
                         .collect::<Vec<_>>()
                         .join(" ")
                 };
-                let dragged = handle.as_ref().is_some_and(Response::dragged);
+                let dragged = order.held(i);
                 if ui.is_rect_visible(r) {
                     let paint = ui.painter();
                     let hot = editable && (row.hovered() || row.has_focus());
+                    order.ground(ui, i, r, colors().surface);
                     if dragged {
                         paint.rect_filled(r, 6., colors().select);
                     } else if editable {
@@ -270,24 +297,9 @@ fn rows(ui: &mut Ui, s: &Session, size: f32, job: Option<&Job>) -> Option<Action
                         });
                     }
                 }
-                if let Some(handle) = handle {
-                    let pointer = ui.ctx().pointer_interact_pos();
-                    if (dragged || handle.drag_stopped())
-                        && let Some(at) = pointer
-                    {
-                        let gap = ((at.y - top) / height).round().clamp(0., count as f32);
-                        let to = gap as usize - usize::from(gap as usize > i);
-                        if handle.drag_stopped() {
-                            action = (to != i).then_some(Action::Move(i, to));
-                        } else {
-                            line = (to != i).then_some(top + gap * height);
-                            let clip = ui.clip_rect();
-                            let past = (clip.top() - at.y).max(0.) - (at.y - clip.bottom()).max(0.);
-                            ui.scroll_with_delta(vec2(0., past.clamp(-6., 6.)));
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                        }
-                    }
-                    if handle.has_focus() {
+                if let Some(handle) = handle
+                    && handle.has_focus()
+                {
                         let arrows = egui::EventFilter {
                             vertical_arrows: true,
                             ..Default::default()
@@ -301,11 +313,11 @@ fn rows(ui: &mut Ui, s: &Session, size: f32, job: Option<&Job>) -> Option<Action
                                 && let Some(to) = to
                             {
                                 action = Some(Action::Move(i, to));
-                                let next = place(s.landing(i, to)).with("grip");
+                                order.glide(ui.ctx(), s.steps(i, to).0);
+                                let next = grip_id(s.landing(i, to), p);
                                 ui.memory_mut(|m| m.request_focus(next));
                             }
                         }
-                    }
                 }
                 let details = format!("{}\n\n{}", p.order.describe(), chrome::short(&text, 600));
                 if editable {
@@ -327,10 +339,6 @@ fn rows(ui: &mut Ui, s: &Session, size: f32, job: Option<&Job>) -> Option<Action
                 if art::named(dismiss, "Remove from queue").clicked() {
                     action = Some(Action::Remove(i));
                 }
-            }
-            if let Some(y) = line {
-                let x = ui.min_rect().x_range().shrink(4.);
-                ui.painter().hline(x, y, Stroke::new(2_f32, colors().accent));
             }
         });
     action
@@ -414,7 +422,8 @@ fn editor(ui: &mut Ui, s: &Session, edit: &mut Edit, size: f32, keys: bool) -> O
 #[derive(Default)]
 pub(super) struct Hold {
     pub background: bool,
-    pub commit: bool,
+    /// A commit or push that runs in the chat's folders.
+    pub git: Option<&'static str>,
     pub undo: bool,
     pub automations: bool,
 }
@@ -477,7 +486,8 @@ pub(super) fn show(
             (true, _) => "Automations paused",
             (_, true) => "Queue paused",
             _ if s.staged || !hold.background => "",
-            _ if hold.commit => "Waiting for the commit",
+            _ if hold.git == Some("commit") => "Waiting for the commit",
+            _ if hold.git.is_some() => "Waiting for the push",
             _ if hold.undo => "Waiting for files to be put back",
             _ => "Waiting for background work",
         };

@@ -6,9 +6,9 @@
 
 ## The workspace
 
-Flick, the fox on the app icon, waves when you open a new chat. Flick types beside the current step while an agent works and curls up below short replies when all agents are idle. Turn on **Reduce motion** in **Settings → Appearance** to keep Flick still. The fox on the left opens Agents, the terminal icon opens a shell, and the blinking cursor indicates work in progress.
+Flick, the fox on the app icon, waves when you open a new chat. Flick sits beside the current step while an agent works and curls up below short replies when all agents are idle. Turn on **Reduce motion** in **Settings → Appearance** to keep Flick still. The fox on the left opens Agents, the terminal icon opens a shell, and the blinking cursor indicates work in progress.
 
-Each top tab has its own draft, folder list and side panel. Tabs pointing to the same folder edit the same files. Manage folders in the **Files** sidebar. Use the folder-plus icon to add folders or **×** beside a folder to detach it from the session. Detaching leaves files on disk. A session with previous turns, queued work or schedules keeps its original folders. Selecting new folders then starts another session.
+Each top tab has its own draft, folder list and side panel. Drag a tab to change the order. Tabs pointing to the same folder edit the same files. Manage folders in the **Files** sidebar. Use the folder-plus icon to add folders or **×** beside a folder to detach it from the session. Detaching leaves files on disk. A session with previous turns, queued work or schedules keeps its original folders. Selecting new folders then starts another session.
 
 The folder list grows to fit your projects while leaving space for the file tree. Drag the divider below the list to adjust how many folders are visible. Double-click the divider to restore automatic sizing. Files and Git changes remember separate adjustments for each session while initd is open.
 
@@ -37,7 +37,7 @@ Files and Git open on the left. Use **Add file** in the Files header to create a
 
 Open **Agents** to see background work across sessions. Use the chevron to collapse a session or select its name to switch to it. Each running agent shows elapsed time. The stop icon beside a task stops that agent when supported. **Stop all Codex work in this session** or **Stop all Claude work in this session** stops all background work for that provider in that session.
 
-The [thumbnail stack and agent list](../chat-thumbnail-stack.md) sit inside chat. Thumbnails appear on the right when there’s space and form a compact row on narrow screens. Select one to preview the image or return to its message. The running turn’s status, with a spinner, sits directly above the composer, and the send button becomes **Stop** until the turn ends. The agent list shows each agent’s running time and a Stop control, and finished agents fold into one row. It sits in the right margin above the thumbnails, or above the composer when the chat is too narrow for a margin. Notices float just above the composer until you dismiss them, so nothing moves when one appears. Select an agent to see its status and recent steps. **Settings → Chat** shows or hides each one. Click the magnifying glass on the left or use **Ctrl+K** (**⌘K** on macOS) for search.
+The [thumbnail stack and agent list](../chat-thumbnail-stack.md) sit inside chat. Thumbnails appear on the right when there’s space and form a compact row on narrow screens. Select one to preview the image or return to its message. The running turn’s status sits directly above the composer. A small grid of dots shows that something runs, with the same meaning everywhere: a wave when an agent thinks or writes, a circle when a command runs or something changes, and a diagonal when data loads. During a turn, the send button becomes **Stop**. The agent list shows each agent’s running time and a Stop control, and finished agents fold into one row. It sits in the right margin above the thumbnails, or above the composer when the chat is too narrow for a margin. Notices float just above the composer until you dismiss them, so nothing moves when one appears. Select an agent to see its status and recent steps. **Settings → Chat** shows or hides each one. Click the magnifying glass on the left or use **Ctrl+K** (**⌘K** on macOS) for search.
 
 Search, `@` in the composer and the side panel list the closest file name first. An exact name leads, with or without its extension. Then come names that start with your text, names with a word that does, and names that contain it. Files that only match by folder come last, and shorter paths go before longer ones. Type a slash, as in `ui/chat`, to match the whole path. In search, an action goes first once you type a word of its name.
 
@@ -139,9 +139,65 @@ The status bar shows the current branch beside the Git status. Right-click the b
 
 Right-click a changed file in **Files** or **Git changes** and choose **Review changes** to read what was added and removed since the last commit, with staged and unstaged changes together. Select another file on the left to step through the rest. You can also click a deleted file, or the **+** and **−** count above an open file. New files show every line as added. Binary files and changes over 2 MiB show a short message instead. Each line has its number before and after the change. The text is read-only and leaves out unsaved edits. It follows the folder as agents finish and you save files, and keeps your place. Choose **Refresh** in the view to check sooner.
 
-To commit, choose **Review and commit…** above the changed files. Tick the files, write a message and press **Commit 2 files**. The line beside the button names the branch and repository. initd commits exactly the ticked files as they are on disk, and leaves what you staged for other files as it is. It never pushes or amends. If you staged only part of a ticked file, the whole file is committed. When a file changed after you read its changes, initd shows it again and waits for another press. The button is off while an agent works in that folder or files are [put back](chat.md#sending-and-reviewing) there, and messages you send there wait until the commit ends.
+To commit, choose **Review and commit…** above the changed files. Tick the files, write a message and press **Commit 2 files**. The line beside the button names the branch and repository. initd commits exactly the ticked files as they are on disk, and leaves what you staged for other files as it is. It never amends, and a commit never pushes by itself. If you staged only part of a ticked file, the whole file is committed. When a file changed after you read its changes, initd shows it again and waits for another press. The button is off while an agent works in that folder or files are [put back](chat.md#sending-and-reviewing) there, and messages you send there wait until the commit ends.
 
 Your Git hooks and signing run as they do in a terminal, except that nothing can ask a question there. Use a graphical prompt for your signing key. You can close the view while the commit runs, or choose **Stop**. If it fails, the message stays and the view shows what Git or the hook reported, or the end of a very long report. The message and the ticks are kept until you quit initd.
+
+### Keys and passwords
+
+Before a commit, a push or a pull request, initd looks for keys and passwords in what is about to go out. If it finds something, nothing is committed, pushed or created yet. You see the file, the line and the kind, such as **GitHub token**. For a push you also see the commit, and for a pull request whether it is in the title or the description.
+
+- Take the value out of the file and commit again. For a push, change the commit that added it, because a later commit that removes it does not take it out of the history.
+- **Not a secret** is for a value that is only an example. initd does not ask about that value again, in any project. For a file that counts by its name, it means the file with that path and content.
+- **Commit anyway**, **Push anyway** or **Create anyway** goes on with what is on the list. If something new turns up, it asks again. The list ends after 1,000 finds. Then, and when initd could not check the files, **Commit anyway** counts only while they stay as they are.
+
+A Git hook can add something while the commit is made, or make more commits. Then the commit exists, and a warning stays in the view so that you can take it out before you push.
+
+If a key was pushed before, replace it where it was made. Taking it out of the files is not enough.
+
+This is a help and not a guarantee:
+
+- initd knows the usual formats of 29 kinds of keys, passwords in web addresses, and tokens in an `Authorization` header.
+- It also finds values that look random beside a word such as `password` or `token`. In code they need quotes and 16 characters. On a line of its own in scripts and settings, such as `.sh`, `.yml`, `.ini` or a `Dockerfile`, 12 characters without quotes are enough. The same goes for commit messages and pull requests. In a file such as `.env` any value beside such a word counts, except placeholders. Paths, `arn:` names and values such as `steps.auth.outputs.token` only say where a secret is and do not count.
+- It does not find a password made of words, a value without a digit or without a letter, or a key of an unknown kind that stands alone. When the name and the value are on two lines, such as `name: API_TOKEN` and `value: …` in a Kubernetes file, it finds the value only if it is one of the known kinds. A few random values also look like words, about 6 in 100 of those with 16 characters.
+- A file such as `.env`, `.netrc`, `id_rsa` or `*.p12` counts by its name when it is new or gets that name. All but `.env` files also count when they change.
+- Only added lines, the names of new files and the commit message are read, not the names of authors. A merge counts only for what is in none of the branches it joins.
+- Files in Git LFS and in submodules are not read, and neither are archives.
+- **Not checked for keys and passwords** means that Git could not show initd everything. Nothing is committed or pushed until you agree to that. Git does not show a picture or another binary file that a merge changed. A partial clone may not have a file, and initd does not download it. In that case run `git show` with the ID of the commit in a terminal, then press **Ask the server again** and push. You can also push anyway.
+- What an agent commits is checked when you push it with initd. What an agent or a terminal pushes is not checked.
+
+### Push
+
+Choose **Push…** under **Git changes**, or after a commit in **Review changes**. initd asks the server what it has and lists the commits that are new there. **Push 3 commits** sends exactly those to the branch in the heading, with your own Git, so it works with GitHub, GitLab, Bitbucket, Gitea, Forgejo, Azure DevOps and any other Git server. It never sends tags, never replaces commits on the server and never creates a pull request by itself. The new commits are [checked for keys and passwords](#keys-and-passwords) first. If something is new since you looked, you see it and press again.
+
+- Git's settings say which remote is used. When they do not, or when the branch follows one of another name, you choose. The choice is for that branch only.
+- The server's default branch needs a tick at **Push straight to main** first, again for every push.
+- When the server has commits that you do not have, push is off. Pull or merge in a terminal, or ask an agent.
+- Your `pre-push` hooks run. They get the commit's ID where a push in a terminal gives the local branch name. A hook that looks only at that name may skip its check.
+- Nothing can ask a question there. SSH keys must be in an agent, and passwords in a credential helper. If the sign-in fails, `git push` in a terminal shows what it asks.
+- Push is off while an agent works in that folder, and messages you send there wait until it ends.
+- After **Stop** or a broken connection, the server can still have taken the push. initd asks it again and says what it found. If the server does not answer or someone else changed the branch meanwhile, it says that it does not know.
+- Some servers print the address of a page to open a pull or merge request. It is shown in full and opens when you click it.
+
+### Pull and merge requests
+
+When a branch is on the server, the view **Push** asks the Git host whether there is a pull request for it. An open one is shown with **Open #42**. Otherwise there is a form with the target, title and description. They start with your commits, or with the template of the project. Nothing is sent before you press the button.
+
+| Host | What the button does |
+| --- | --- |
+| GitHub and GitLab, with their tool `gh` or `glab` installed and signed in | **Create pull request** or **Create merge request** creates it from initd |
+| GitHub, GitLab and Gitea without a tool | **Open on …** opens the form in your browser with branches, title and description |
+| Forgejo, Codeberg, Azure DevOps, Bitbucket | The same with the branches only |
+| Any other server | Opens the page of the repository when initd knows it. A link that the server prints after a push is shown too. |
+
+- initd uses the sign-in of `gh` or `glab` and never sees it. It installs neither, and shows the commands to do it yourself. A token that is only set as a variable in a terminal may not count as signed in.
+- For your own server initd asks **What runs on git.example.com?** once, unless a signed-in tool knows it. With an SSH address it may also ask where the web pages are. **Change** corrects both.
+- From a fork you choose the original or the fork as the target. On GitHub a tick lets the maintainers of the original push to your branch. Through the workflows of the fork they may then also reach its secrets. Without `gh`, add the original as a remote named `upstream`. On GitLab, Azure DevOps and Bitbucket you choose the original in the browser.
+- GitLab runs description lines that start with a command such as `/label`. The view names them.
+- The title and description are [checked for keys and passwords](#keys-and-passwords) before they go to the host or into the address for your browser. A find stops that, with **Create anyway** or **Open anyway**. What you paste with **Copy description** is not checked.
+- Checks, comments, merging and closing are on the page of the host.
+
+initd gives agents no tool to push or to create a pull request. An agent can still run `git push` or `gh` in its own shell when its permissions allow that.
 
 Select a repository in the vertical list under **Git changes**. The **Commit tree** below the working files shows branches, merges and the current checkout. Drag its upper divider to resize it, click its heading to collapse it, or switch between all locally known branches and the current branch. Select a commit to inspect its message and individual file diffs, or copy its SHA. Merge diffs use the first parent. History reads local objects only. Use **Refresh** to pick up new commits.
 

@@ -10,10 +10,10 @@ const GAP: f32 = preferences::GAP;
 struct State {
     text: String,
     warn: bool,
-    busy: bool,
+    busy: Option<Sign>,
 }
 
-fn state(text: impl Into<String>, warn: bool, busy: bool) -> State {
+fn state(text: impl Into<String>, warn: bool, busy: Option<Sign>) -> State {
     State {
         text: text.into(),
         warn,
@@ -35,19 +35,19 @@ impl App {
     fn account(&self, p: Provider) -> State {
         let info = &self.setup.info[p as usize];
         if self.setup.connections[p as usize].running() {
-            state("Setup in progress", false, true)
+            state("Setup in progress", false, Some(Sign::Work))
         } else if !self.installed(p) {
             if self.checking(p) {
-                state("Checking…", false, true)
+                state("Checking…", false, Some(Sign::Load))
             } else {
-                state("Not found", true, false)
+                state("Not found", true, None)
             }
         } else if !info.signed_in {
-            state("Check sign-in", true, false)
+            state("Check sign-in", true, None)
         } else if info.models.is_empty() {
-            state("No models", true, false)
+            state("No models", true, None)
         } else {
-            state("Signed in", false, false)
+            state("Signed in", false, None)
         }
     }
 
@@ -60,28 +60,28 @@ impl App {
         let tags = &self.desk.news.channels[i];
         let checking = self.checking(p) || matches!(versions, VersionCheck::Checking);
         if self.setup.updating[i] {
-            state("Installing update…", false, true)
+            state("Installing update…", false, Some(Sign::Work))
         } else if result.is_some_and(Result::is_err) {
-            state("Update failed", true, false)
+            state("Update failed", true, None)
         } else if checking && result.is_some() {
-            state("Verifying installation…", false, true)
+            state("Verifying installation…", false, Some(Sign::Load))
         } else if checking {
-            state("Checking for updates…", false, true)
+            state("Checking for updates…", false, Some(Sign::Load))
         } else if info.version.is_empty() {
-            state("Version unavailable", false, false)
+            state("Version unavailable", false, None)
         } else if let VersionCheck::Failed(_) = versions {
-            state("Couldn’t check for updates. Try again.", true, false)
+            state("Couldn’t check for updates. Try again.", true, None)
         } else if versions.fresh() {
             match tags.compare_installed(&info.version) {
                 Some(std::cmp::Ordering::Less) => {
-                    state(format!("{} is out", tags.latest), false, false)
+                    state(format!("{} is out", tags.latest), false, None)
                 }
-                Some(std::cmp::Ordering::Equal) => state("Up to date", false, false),
-                Some(std::cmp::Ordering::Greater) => state("Ahead of latest", false, false),
-                None => state("Can’t compare versions", true, false),
+                Some(std::cmp::Ordering::Equal) => state("Up to date", false, None),
+                Some(std::cmp::Ordering::Greater) => state("Ahead of latest", false, None),
+                None => state("Can’t compare versions", true, None),
             }
         } else {
-            state("Not checked", false, false)
+            state("Not checked", false, None)
         }
     }
 
@@ -172,7 +172,7 @@ impl App {
         let notice = &self.setup.info[p as usize].notice;
         let action = self.setup.connect_action(p);
         let offer = action.is_none() && self.updatable(p);
-        let ready = !account.warn && !account.busy;
+        let ready = !account.warn && account.busy.is_none();
         let (about, warn) = if !ready {
             (account.text, account.warn)
         } else if !notice.is_empty() {
@@ -183,19 +183,25 @@ impl App {
         } else {
             (release.text, release.warn)
         };
-        let dot = if account.busy {
+        let dot = if account.busy.is_some() {
             c.faint
         } else if ready && notice.is_empty() {
             c.good
         } else {
             c.warn
         };
+        // Of what the words are about.
+        let busy = match ready {
+            true => release.busy.filter(|_| notice.is_empty()),
+            false => account.busy,
+        };
         let (icon, ink) = Icon::route(Route::Single(p));
         let row = line(p.name())
             .about(&about)
             .warn(warn)
             .icon(icon, ink)
-            .dot(dot);
+            .dot(dot)
+            .busy(busy);
         let (row, asked) = row.open(ui, End::Page, |ui| {
             if let Some(action) = action {
                 if ui.add(primary(action)).clicked() {
@@ -256,7 +262,10 @@ impl App {
                 _ => String::new(),
             };
             ui.add_enabled_ui(!busy, |ui| {
-                let (check, ()) = line("Check now").about(&last).open(ui, End::Again, |_| {});
+                let (check, ()) = line("Check now")
+                    .about(&last)
+                    .busy(busy.then_some(Sign::Load))
+                    .open(ui, End::Again, |_| {});
                 if check.clicked() {
                     self.setup.update_result[i] = None;
                     self.inspect(p, true, ctx);
@@ -290,8 +299,8 @@ impl App {
                 } else if let VersionCheck::Failed(error) = &self.setup.versions[i] {
                     provider_status::details(ui, error);
                 }
-                if release.busy {
-                    provider_status::indicator(ui, true, colors().muted);
+                if let Some(sign) = release.busy {
+                    dots::show(ui, sign);
                 }
                 asked
             });
@@ -402,7 +411,10 @@ impl App {
                 _ => "Not checked yet".into(),
             };
             ui.add_enabled_ui(!busy, |ui| {
-                let row = line("Check now").about(&last).open(ui, End::Again, |_| {});
+                let row = line("Check now")
+                    .about(&last)
+                    .busy(busy.then_some(Sign::Load))
+                    .open(ui, End::Again, |_| {});
                 if row.0.clicked() {
                     self.feeds(ctx);
                 }

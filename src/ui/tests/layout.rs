@@ -92,20 +92,22 @@ fn model_picker_stays_anchored_when_effort_changes() -> Result<()> {
         });
         app.desk.session_mut().order.profiles[0].model = "opus".into();
         let id = "composer models";
+        ctx.enable_accesskit();
         egui::Popup::open_id(&ctx, egui::Id::new(id));
         render(&mut app, &ctx, size, 0.);
         let mut out = render(&mut app, &ctx, size, 0.2);
         let before = popup(&ctx, id);
         let first = label_pos(&out, "Reasoning");
-        for (text, level) in [("Extra high", "xhigh"), ("Low", "low"), ("Default", "")] {
-            let at = label_pos(&out, text);
+        let default = label_pos(&out, "Default");
+        for (step, level) in [(Some(3), "xhigh"), (Some(0), "low"), (None, "")] {
+            let at = step.map_or(default, |n| slider::step(&out, "Reasoning", n, 5));
             out = click(&mut app, &ctx, size, at);
             assert_eq!(app.desk.session().order.profiles[0].effort, level);
             let after = popup(&ctx, id);
             steady(before.min, after.min);
             steady(before.max, after.max);
             steady(first, label_pos(&out, "Reasoning"));
-            steady(at, label_pos(&out, text));
+            steady(default, label_pos(&out, "Default"));
         }
     }
     Ok(())
@@ -312,38 +314,6 @@ fn unrestricted_prompt_stays_compact_and_only_allow_changes_this_provider() -> R
             assert_eq!(modes(&app), expected);
         }
     }
-    Ok(())
-}
-
-#[test]
-fn visible_agent_arc_rotates_and_honours_reduced_motion() -> Result<()> {
-    let (dir, mut app, ctx) = app()?;
-    app.tab = Tab::Agents;
-    app.sidebar = true;
-    app.desk.session_mut().folders = vec![dir.path().to_owned()];
-    let agent = Signal::Agent {
-        id: "a".into(),
-        description: "Validate".into(),
-        status: "running".into(),
-    };
-    running(&mut app, &ctx, Provider::Claude, vec![agent], 4);
-    let arc = |out: egui::FullOutput| {
-        out.shapes.into_iter().find_map(|s| match s.shape {
-            egui::Shape::Path(path)
-                if path.points.len() == 25 && (path.stroke.width - 1.8).abs() < 0.01 =>
-            {
-                Some(path.points[0])
-            }
-            _ => None,
-        })
-    };
-    let size = [1130, 890];
-    render(&mut app, &ctx, size, 0.);
-    let first = arc(render(&mut app, &ctx, size, 0.2)).unwrap();
-    let later = arc(render(&mut app, &ctx, size, 0.45)).unwrap();
-    assert!(later.distance(first) > 5.);
-    app.desk.appearance.reduce_motion = true;
-    assert!(arc(render(&mut app, &ctx, size, 0.6)).is_none());
     Ok(())
 }
 

@@ -247,6 +247,7 @@ fn appearance_changes_are_live_and_restore_neutral() -> Result<()> {
 #[test]
 fn appearance_switches_and_width_slider_update_the_saved_values() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
     let size = [1100, 1070];
     app.dialog = Dialog::Appearance;
     render(&mut app, &ctx, size, 0.);
@@ -269,24 +270,11 @@ fn appearance_switches_and_width_slider_update_the_saved_values() -> Result<()> 
     ] {
         out = click(&mut app, &ctx, size, label_pos(&out, name));
     }
-    let y = label_pos(&out, "Chat width").y;
-    let rail = out
-        .shapes
-        .iter()
-        .find_map(|s| match &s.shape {
-            egui::Shape::Rect(r)
-                if (r.rect.center().y - y).abs() < 2. && (r.rect.width() - 148.).abs() < 4. =>
-            {
-                Some(r.rect)
-            }
-            _ => None,
-        })
-        .expect("chat width slider");
     click(
         &mut app,
         &ctx,
         size,
-        rail.right_center() - egui::vec2(4., 0.),
+        slider::step(&out, "Chat width", 26, 27),
     );
     let prefs = app.desk.appearance;
     assert!(prefs.reduce_motion && !prefs.thumbnails && !prefs.agents && !prefs.keep_details);
@@ -834,7 +822,13 @@ pub(super) fn pictures(
         app.page = Some(page);
         app.setup.confirm_update = Some(codex);
         shot(&mut app, "provider-update")?;
+        app.setup.confirm_update = None;
+        app.setup.checking[1] = true;
+        app.page = Some(page);
+        shot(&mut app, "provider-busy")?;
         app.page = None;
+        shot(&mut app, "providers-busy")?;
+        app.setup.checking[1] = false;
         app.setup.info[0].signed_in = false;
         app.setup.info[1] = Default::default();
         shot(&mut app, "providers-setup")?;

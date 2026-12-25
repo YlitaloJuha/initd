@@ -24,8 +24,13 @@ pub(super) fn show(ui: &mut Ui) {
         }
     }
     if let Some(message) = status {
-        ui.add(egui::Label::new(label(&message)).truncate())
-            .on_hover_text(message);
+        ui.horizontal(|ui| {
+            if !idle {
+                dots::show(ui, Sign::Work);
+            }
+            ui.add(egui::Label::new(label(&message)).truncate())
+                .on_hover_text(message);
+        });
     }
 }
 

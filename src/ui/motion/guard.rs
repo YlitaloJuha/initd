@@ -27,23 +27,37 @@ const RULES: &[Rule] = &[
         left: &[],
     },
     Rule {
-        find: &["Sense::drag()"],
-        instead: "the reordering that opens a gap",
-        // A divider, and the window itself.
-        fine: &[("dock/mod.rs", 1), ("session_tabs.rs", 1)],
-        left: &[("chat/queue.rs", 1)],
+        find: &["Sense::drag()", "click_and_drag()", "Sense::DRAG", "dnd_"],
+        instead: "motion::reorder",
+        fine: &[
+            // Dividers, and the window itself.
+            ("dock/mod.rs", 1),
+            ("panels.rs", 1),
+            ("session_tabs.rs", 1),
+            // Marks on a picture or a page.
+            ("dock/annotation.rs", 1),
+            ("paint.rs", 1),
+            // Selected text and lines.
+            ("dock/browser.rs", 1),
+            ("history/diff.rs", 1),
+            ("terminal.rs", 1),
+            // Keeps the pointer from what is behind the comment box.
+            ("transcript/quote/comment.rs", 1),
+        ],
+        left: &[],
     },
     Rule {
-        find: &["egui::Spinner", "Vec2::angled(angle"],
-        instead: "the dot matrix",
-        fine: &[],
-        left: &[("agents.rs", 1), ("provider_status.rs", 1)],
+        find: &["Spinner", ".spinner()", "Vec2::angled("],
+        instead: "the dot matrix, dots::show or dots::paint",
+        // The round corner of a frame.
+        fine: &[("theme.rs", 1)],
+        left: &[],
     },
     Rule {
         find: &["egui::Slider"],
-        instead: "the slider that snaps",
+        instead: "motion::slider::Slider",
         fine: &[],
-        left: &[("paint.rs", 1), ("preferences.rs", 1)],
+        left: &[],
     },
     Rule {
         find: &["egui::Modal::new"],

@@ -80,6 +80,7 @@ pub(super) struct Line<'a> {
     warn: bool,
     icon: Option<(Icon, Color32)>,
     dot: Option<Color32>,
+    busy: Option<Sign>,
 }
 
 pub(super) fn line(name: &str) -> Line<'_> {
@@ -111,6 +112,12 @@ impl<'a> Line<'a> {
         self
     }
 
+    /// What runs. It takes the place of the dot or of the sign to do it again.
+    pub fn busy(mut self, busy: Option<Sign>) -> Self {
+        self.busy = busy;
+        self
+    }
+
     fn said(&self) -> String {
         match self.about {
             "" => self.name.to_owned(),
@@ -127,7 +134,12 @@ impl<'a> Line<'a> {
             text.min.x = r.left() + 35.;
         }
         if let Some(dot) = self.dot {
-            p.circle_filled(egui::pos2(text.left() + 4., r.center().y), 3.5, dot);
+            let at = egui::pos2(text.left() + 4., r.center().y);
+            if let Some(sign) = self.busy {
+                dots::late(p, ui.id().with(self.name), at, dots::SMALL, sign);
+            } else {
+                p.circle_filled(at, 3.5, dot);
+            }
             text.min.x += 15.;
         }
         let font = FontId::new(13., bold());
@@ -192,7 +204,10 @@ impl<'a> Line<'a> {
             End::Again => Icon::Refresh,
         };
         let at = r.right_center() - vec2(17., 0.);
-        icon.draw(ui.painter(), at, 13., colors().muted);
+        match (end, self.busy) {
+            (End::Again, Some(sign)) => dots::late(ui.painter(), resp.id, at, dots::SIZE, sign),
+            _ => icon.draw(ui.painter(), at, 13., colors().muted),
+        }
         let (edge, inner) = right(ui, r.with_max_x(r.right() - 34.), controls);
         self.draw(ui, r, edge);
         let mut resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);

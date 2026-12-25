@@ -1365,7 +1365,7 @@ pub(super) mod demo {
             "Plugin telemetry",
             "Privacy",
             "Security default",
-            "Spinner verbs",
+            "Word lists",
             "Steady feature flags",
             "You should know",
         ]

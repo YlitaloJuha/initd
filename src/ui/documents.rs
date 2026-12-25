@@ -161,7 +161,7 @@ impl Documents {
         if let Some(job) = self.jobs.get(&s.id) {
             match &job.step {
                 Step::Running(_, install) => {
-                    ui.spinner();
+                    dots::show(ui, Sign::Work);
                     ui.label(label(if *install {
                         "Setting up…"
                     } else {

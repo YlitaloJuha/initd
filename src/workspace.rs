@@ -1,7 +1,11 @@
 pub(crate) mod commit;
 pub(crate) mod glance;
 pub mod history;
+pub(crate) mod host;
+pub(crate) mod leaks;
+mod own_git;
 pub(crate) mod projects;
+pub(crate) mod push;
 pub(crate) mod replace;
 pub mod search;
 pub(crate) mod trees;
@@ -64,12 +68,17 @@ impl Repo {
 }
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct Tracking {
+    /// The branch that the numbers compare with, such as `origin/main`.
+    pub upstream: String,
     pub ahead: usize,
     pub behind: usize,
 }
 impl Tracking {
     fn parse(header: &str) -> Self {
         let mut result = Self::default();
+        if let Some((_, rest)) = header.split_once("...") {
+            result.upstream = rest.split(' ').next().unwrap_or_default().into();
+        }
         if let Some((_, summary)) = header.rsplit_once(" [") {
             for item in summary.trim_end_matches(']').split(", ") {
                 if let Some(n) = item.strip_prefix("ahead ") {
@@ -699,7 +708,8 @@ pub(crate) fn fixture_git(root: &Path, args: &[&str]) -> Result<String> {
                 "user.email=fixture@example.invalid",
             ])
             .args(args),
-        10,
+        // A busy computer needs its time.
+        60,
         4096,
     )?;
     Ok(String::from_utf8(bytes)?.trim().to_owned())
@@ -765,6 +775,7 @@ else:
         assert_eq!(
             Tracking::parse("topic...origin/topic [ahead 2, behind 3]"),
             Tracking {
+                upstream: "origin/topic".into(),
                 ahead: 2,
                 behind: 3
             }

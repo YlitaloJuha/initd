@@ -8,6 +8,7 @@ mod code;
 mod palette;
 mod trees;
 use art::{Flick, Icon};
+use motion::dots::{self, Sign};
 mod automation;
 mod awake;
 mod dialogs;
@@ -101,9 +102,22 @@ enum Message {
     Saved(usize, PathBuf, Reply<Document>),
     UpdatedDocs(usize, u64, Vec<(PathBuf, Reply<Document>)>),
     Texture(PathBuf, bool, Reply<image::RgbaImage>),
-    Committed(workspace::commit::Order, Reply<Option<String>>),
     /// Where the lines of comments are, just before they are sent.
     Looked(Vec<crate::review::Found>, Vec<String>),
+    Committed(workspace::commit::Order, Reply<workspace::commit::Done>),
+    Pushed(Box<workspace::push::Order>, Reply<workspace::push::Done>),
+    /// Whether an earlier push is on the server now, and whether that was the last look.
+    Landed(
+        PathBuf,
+        Box<workspace::push::Plan>,
+        workspace::push::There,
+        bool,
+    ),
+    Requested(
+        PathBuf,
+        Box<workspace::host::Order>,
+        Reply<workspace::host::Done>,
+    ),
     Restored(String, bool, Reply<workspace::turns::Outcome>),
     Plugins(Provider, plugins::Event),
     /// How the folders and files of a chat look now, and when to look again.
@@ -150,6 +164,7 @@ enum Dialog {
     Stats,
     Commit,
     Review,
+    Push,
     Reply,
     Schedule,
     GitHub,
@@ -344,6 +359,11 @@ pub struct App {
     undoing: Option<Vec<PathBuf>>,
     drafts: HashMap<PathBuf, history::Draft>,
     outbox: history::Outbox,
+    pushes: HashMap<PathBuf, history::Push>,
+    /// The checkout in the Push view.
+    pushing: Option<PathBuf>,
+    /// The tools of Git hosts. None looks for them when they are needed.
+    tools: Option<workspace::host::Tools>,
     explorer: HashMap<usize, Explorer>,
     tab: Tab,
     sidebar: bool,
@@ -387,6 +407,9 @@ pub struct App {
     closed: Vec<(usize, Option<PathBuf>)>,
     /// A press of the mouse button for back, or else forward, and its place.
     side_button: Option<(bool, egui::Pos2)>,
+    /// The pointer is on a tab, where a drag must not move the window.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    on_tab: bool,
     suggestions: suggest::Suggestions,
     hide_editor: bool,
     hide_chat: bool,
@@ -443,6 +466,9 @@ impl App {
             undoing: None,
             drafts: Default::default(),
             outbox: Default::default(),
+            pushes: Default::default(),
+            pushing: None,
+            tools: None,
             explorer: HashMap::new(),
             tab: Tab::Files,
             sidebar: true,
@@ -480,6 +506,7 @@ impl App {
             dialog_return_focus: None,
             closed: vec![],
             side_button: None,
+            on_tab: false,
             suggestions: Default::default(),
             hide_editor: false,
             hide_chat: false,
@@ -507,9 +534,13 @@ impl App {
         ctx.request_repaint();
     }
     /// Start a save that is due. Edits during a save wait for it and then go
-    /// together, so there is never more than one copy on its way.
+    /// together, so there is never more than one copy on its way. A slider
+    /// saves once, when it is let go.
     fn save_due(&mut self, ctx: &Context) {
-        if self.save_at.is_some_and(|t| Instant::now() >= t) && !self.store.saving() {
+        if self.save_at.is_some_and(|t| Instant::now() >= t)
+            && !self.store.saving()
+            && !motion::slider::held(ctx)
+        {
             self.start_save(ctx);
         }
     }
@@ -766,6 +797,7 @@ impl App {
         self.show_tab(ctx, Tab::Files);
     }
     fn messages(&mut self, ctx: &Context) {
+        self.check_pushes(ctx);
         while let Ok(m) = self.rx.try_recv() {
             match m {
                 Message::Trees(result) => self.tree_result(ctx, result),
@@ -780,6 +812,11 @@ impl App {
                 }
                 Message::Committed(order, result) => self.committed(ctx, order, result),
                 Message::Looked(found, failed) => self.looked(ctx, &found, &failed),
+                Message::Pushed(order, result) => self.pushed(ctx, order, result),
+                Message::Landed(root, plan, landed, last) => {
+                    self.landed(ctx, root, plan, landed, last)
+                }
+                Message::Requested(root, order, result) => self.requested(root, &order, result),
                 Message::Restored(id, redo, result) => self.restored(ctx, &id, redo, result),
                 Message::Imported(p, result) => self.stats.finish_import(p, result),
                 Message::Quota(result) => self.stats.finish_quota(result),
@@ -1418,7 +1455,7 @@ impl App {
         let Some(next) = s.queue.front() else {
             return false;
         };
-        if self.committing(&s.folders) || self.undoing(&s.folders) {
+        if self.git_work(&s.folders).is_some() || self.undoing(&s.folders) {
             return true;
         }
         let p = next.order.primary();
@@ -1901,6 +1938,8 @@ impl App {
                 .any(onboarding::Connection::running)
             && !self.github.busy
             && !self.drafts.values().any(history::Draft::running)
+            && !self.pushes.values().any(history::Push::running)
+            && !self.pushes.values().any(history::Push::asking_host)
             && self.undoing.is_none()
     }
     fn dirty(&self) -> bool {
@@ -1931,7 +1970,8 @@ pub(super) fn scroll_speed(input: &mut egui::RawInput, percent: u16) {
 }
 
 impl eframe::App for App {
-    fn raw_input_hook(&mut self, _ctx: &Context, raw_input: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &Context, raw_input: &mut egui::RawInput) {
+        motion::reorder::escape(ctx, raw_input);
         scroll_speed(raw_input, self.desk.appearance.scroll);
         // Taken out here, or a press would move the caret of the text below it.
         use egui::PointerButton::{Extra1, Extra2};
@@ -1966,6 +2006,8 @@ impl eframe::App for App {
             }
         }
         self.render(ctx);
+        #[cfg(target_os = "macos")]
+        webview::window_moves(self.dock.native_parent, !self.on_tab);
         let awake = self.stay_awake();
         self.awake.set(awake);
     }

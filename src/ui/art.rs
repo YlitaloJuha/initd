@@ -72,6 +72,22 @@ impl Flick {
     }
 
     pub fn draw(self, p: &Painter, center: Pos2, size: f32) {
+        let blink = self == Self::Working && motion::on(p.ctx());
+        let dim = if blink {
+            p.ctx().request_repaint_after(Duration::from_millis(600));
+            p.ctx().input(|i| (i.time / 0.6) as u64 % 2 == 1)
+        } else {
+            false
+        };
+        self.pixels(p, center, size, dim);
+    }
+
+    /// Without a movement of its own, beside something that moves.
+    pub fn still(self, p: &Painter, center: Pos2, size: f32) {
+        self.pixels(p, center, size, false);
+    }
+
+    fn pixels(self, p: &Painter, center: Pos2, size: f32, dim: bool) {
         let light = colors().light;
         let pixels = match self {
             Self::Tail if light => TAIL_LIGHT,
@@ -83,13 +99,6 @@ impl Flick {
             Self::Failed => colors().red,
             Self::Tail => colors().detail,
             Self::Working => Color32::from_gray(162),
-        };
-        let blink = self == Self::Working && motion::on(p.ctx());
-        let dim = if blink {
-            p.ctx().request_repaint_after(Duration::from_millis(600));
-            p.ctx().input(|i| (i.time / 0.6) as u64 % 2 == 1)
-        } else {
-            false
         };
         let zoom = p.ctx().pixels_per_point();
         let unit = size / 16.;

@@ -1,7 +1,14 @@
 //! Commit chosen files as they are on disk, with the person's own hooks and signing.
 //! `git commit --only` keeps what is staged for other files out of it.
-use super::{Change, changes, history, process, trees};
+use super::{
+    Change, changes, history,
+    leaks::{self, Report},
+    own_git::{self, Env, OwnGit},
+    process, trees,
+};
+use crate::{provider::interaction::visible, secrets::Fine};
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     fs,
@@ -10,8 +17,6 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant, SystemTime},
 };
-
-const MINUTES: u64 = 30;
 
 /// Tells whether a file was written again. A deleted file has none.
 pub(crate) type Stamp = Option<(u64, SystemTime)>;
@@ -26,18 +31,28 @@ pub(crate) struct Order {
     /// Each file with its stamp from when its changes were shown, if they were.
     pub files: Vec<(String, Option<Stamp>)>,
     pub message: String,
+    /// What the check found before and the person commits anyway.
+    pub anyway: Option<Report>,
+    pub fine: Fine,
 }
 
-/// Returns the first file that changed after it was shown. Then nothing is committed.
-pub(crate) fn commit(order: &Order, stop: &AtomicBool) -> Result<Option<String>> {
+#[derive(Debug)]
+pub(crate) enum Done {
+    /// The report has what a hook added after the first check.
+    Committed(Report),
+    /// The first file that changed after it was shown. Nothing was committed.
+    Changed(String),
+    /// Something looks like a key or password. Nothing was committed.
+    Held(Report),
+}
+
+pub(crate) fn commit(order: &Order, stop: &AtomicBool) -> Result<Done> {
+    ensure!(order.root.is_dir(), "This folder is no longer there.");
+    commit_with(order, own_git::shell(), stop)
+}
+
+fn commit_with(order: &Order, env: Env, stop: &AtomicBool) -> Result<Done> {
     let root = &order.root;
-    ensure!(root.is_dir(), "This folder is no longer there.");
-    // In a terminal the PATH is the person's own already. The shell can take seconds to
-    // start, so what the person has seen is compared with the disk only after it.
-    #[cfg(unix)]
-    let path = std::env::var_os("SHELL")
-        .filter(|_| std::env::var_os("TERM").is_none())
-        .and_then(|shell| process::shell_path(Path::new(&shell)));
     trees::root(root)
         .ok()
         .context("This folder is no longer a Git repository.")?;
@@ -60,38 +75,12 @@ pub(crate) fn commit(order: &Order, stop: &AtomicBool) -> Result<Option<String>>
     let chosen = choose(root, &order.files, &rows)?;
     for (file, seen) in &order.files {
         if seen.is_some_and(|seen| seen != stamp(&root.join(file))) {
-            return Ok(Some(file.clone()));
+            return Ok(Done::Changed(file.clone()));
         }
     }
 
-    let exe = process::locate("git").context("Git is missing")?;
-    let run = |args: &[&str]| -> Result<String> {
-        let mut cmd = process::detached(&exe);
-        cmd.current_dir(root).args(args);
-        for name in [
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_INDEX_FILE",
-            "GIT_LITERAL_PATHSPECS",
-            "GIT_ICASE_PATHSPECS",
-            "GPG_TTY",
-        ] {
-            cmd.env_remove(name);
-        }
-        #[cfg(unix)]
-        if let Some(path) = &path {
-            cmd.env("PATH", path);
-        }
-        let (status, text) = process::run(cmd, MINUTES * 60, stop)?;
-        let text = plain(&text);
-        match status {
-            Some(status) if status.success() => Ok(text),
-            Some(status) if text.is_empty() => bail!("Git gave no reason ({status})."),
-            Some(_) => bail!(text),
-            None if stop.load(Ordering::Acquire) => bail!("Stopped."),
-            None => bail!("Stopped after {MINUTES} minutes.\n{text}"),
-        }
-    };
+    let git = OwnGit::new(root, env.clone(), stop)?;
+    let run = |args: &[&str]| git.run(args);
     for who in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {
         if run(&["var", who]).is_err() {
             ensure!(!stop.load(Ordering::Acquire), "Stopped.");
@@ -104,9 +93,10 @@ pub(crate) fn commit(order: &Order, stop: &AtomicBool) -> Result<Option<String>>
     }
 
     let temp = tempfile::tempdir()?;
-    let message = temp.path().join("message");
-    fs::write(&message, &order.message)?;
-    let message = format!("--file={}", message.display());
+    let text = temp.path().join("message");
+    fs::write(&text, &order.message)?;
+    let text = text.to_str().context("Git needs a Unicode path")?;
+    let message = format!("--file={text}");
     // Names go through a file, because a long list does not fit on a command line.
     let list = |names: &mut dyn Iterator<Item = &[u8]>| -> Result<String> {
         let file = temp.path().join("files");
@@ -118,6 +108,27 @@ pub(crate) fn commit(order: &Order, stop: &AtomicBool) -> Result<Option<String>>
         fs::write(&file, bytes)?;
         Ok(format!("--pathspec-from-file={}", file.display()))
     };
+    let seen = order.anyway.clone().unwrap_or_default();
+    // A file that was only staged and is gone from the disk adds nothing.
+    let mut there = chosen.iter().filter(|c| c.state != "AD").peekable();
+    if there.peek().is_some() {
+        let files = chosen.iter().map(|c| (&c.raw, stamp(&root.join(&c.path))));
+        let asked = format!("{:?}", (files.collect::<Vec<_>>(), &order.message));
+        let asked = format!("{:x}", Sha256::digest(asked));
+        let planned = list(&mut there.map(|c| &*c.raw))
+            .and_then(|files| leaks::planned(root, &env, &files, text, &order.fine, stop));
+        ensure!(!stop.load(Ordering::Acquire), "Stopped.");
+        let report = planned.unwrap_or_else(|e| Report {
+            unread: vec![visible(&format!("{e:#}"), &[])],
+            // Git has no ID for them, so their names and stamps have to do.
+            tree: asked,
+            ..Report::default()
+        });
+        let new = report.clone().except(&seen);
+        if !new.clear() || new.more {
+            return Ok(Done::Held(report));
+        }
+    }
     let head = history::head(root)?;
     // Git commits only names it knows, so new files are announced first.
     let mut new = chosen.iter().filter(|c| c.state == "??").peekable();
@@ -175,7 +186,29 @@ pub(crate) fn commit(order: &Order, stop: &AtomicBool) -> Result<Option<String>>
             let files = list(&mut names.filter(|n| !n.is_empty() && !kept.contains(n)))?;
             git(&["reset", "--quiet", &files, "--pathspec-file-nul"])
         });
-        return Ok(None);
+        // A hook can also add lines, and nothing is undone when this fails.
+        let never = AtomicBool::new(false);
+        // Or make more commits.
+        let mut news = vec!["rev-list".to_owned(), "HEAD".into()];
+        news.extend((!head.is_empty()).then(|| format!("^{head}")));
+        let news: Vec<_> = news.iter().map(|arg| &**arg).collect();
+        let report = git(&news)
+            .and_then(|ids| {
+                let ids = String::from_utf8(ids)?;
+                let ids: Vec<_> = ids.lines().map(str::to_owned).collect();
+                let tree = git(&["rev-parse", "HEAD^{tree}"])?;
+                let tree = String::from_utf8(tree)?.trim().to_owned();
+                let report = leaks::commits(root, &ids, &order.fine, &never)?;
+                Ok(Report { tree, ..report })
+            })
+            .map_or_else(
+                |e| Report {
+                    unread: vec![format!("{e:#}")],
+                    ..Report::default()
+                },
+                |report| report.except(&seen),
+            );
+        return Ok(Done::Committed(report));
     };
     if cfg!(windows) && stop.load(Ordering::Acquire) {
         // Git is ended there without a chance to remove its lock.
@@ -268,28 +301,6 @@ fn restore(
     result
 }
 
-/// The words that a terminal would show, without colours and other control codes.
-fn plain(text: &str) -> String {
-    let mut out = String::new();
-    let text = text.replace("\r\n", "\n");
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\x1b' => match chars.next() {
-                Some('[') => drop(chars.find(|c| ('@'..='~').contains(c))),
-                // A link or a title, up to its end mark.
-                Some(']') => drop(chars.find(|c| matches!(c, '\x07' | '\\'))),
-                _ => {}
-            },
-            // Progress goes back to the start of its line.
-            '\r' => out.push('\n'),
-            c if !c.is_control() || matches!(c, '\n' | '\t') => out.push(c),
-            _ => {}
-        }
-    }
-    out.trim().into()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,11 +334,17 @@ mod tests {
             branch: "main".into(),
             files: files.iter().map(|f| ((*f).into(), None)).collect(),
             message: "#1 is fixed\n\nAll of it.".into(),
+            anyway: None,
+            fine: Fine::default(),
         }
     }
 
     fn go(order: &Order) -> Result<Option<String>> {
-        commit(order, &AtomicBool::new(false))
+        match commit(order, &AtomicBool::new(false))? {
+            Done::Committed(report) if report.clear() => Ok(None),
+            Done::Changed(file) => Ok(Some(file)),
+            other => bail!("{other:?}"),
+        }
     }
 
     #[test]
@@ -412,6 +429,39 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn personal_settings_count_and_odd_ones_do_no_harm() -> Result<()> {
+        let (temp, root) = repo()?;
+        for key in ["core.hooksPath", "user.name", "user.email"] {
+            fixture_git(&root, &["config", "--unset", key])?;
+        }
+        hook(&root, "echo > \"$HOOK\"")?;
+        let settings = temp.path().join("settings");
+        let hooks = root.join(".git/hooks");
+        let text = format!(
+            "[user]\nname = Juno\nemail = juno@example.invalid\n[core]\nhooksPath = {}\n\
+             quotePath = true\npager = false\neditor = false\n[color]\nui = always\n\
+             [commit]\nverbose = true\nstatus = true\n[alias]\ncommit = log\nadd = log\n\
+             [diff]\nnoprefix = true\nmnemonicPrefix = true\n[status]\nshort = true\n",
+            hooks.display()
+        );
+        fs::write(&settings, text)?;
+        fs::write(root.join("ä"), "1\n")?;
+        let ran = temp.path().join("ran");
+        let env = vec![
+            ("GIT_CONFIG_NOSYSTEM", "1".into()),
+            ("GIT_CONFIG_GLOBAL", settings.into()),
+            ("HOOK", ran.clone().into()),
+        ];
+        commit_with(&order(&root, &["ä"]), env, &AtomicBool::new(false))?;
+        assert!(ran.exists(), "their hook runs");
+        let show = ["log", "-z", "--format=%an %s", "--name-only"];
+        assert_eq!(fixture_git(&root, &show)?, "Juno #1 is fixed\0\nä\0");
+        assert_eq!(fixture_git(&root, &["status", "--porcelain"])?, "");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_refused_or_stopped_commit_puts_the_index_back() -> Result<()> {
         let (_temp, root) = repo()?;
         let index = root.join(".git/index");
@@ -442,13 +492,25 @@ mod tests {
         fixture_git(&root, &["add", "new"])?;
         let before = (fs::read(&index)?, fs::metadata(&index)?.modified()?);
         let files = order(&root, &["folder", "folder/file"]);
-        // Tools that set changes aside while they check have to put them back.
-        let tidy =
-            "trap 'kill $!; sleep 0.3; echo > tidied; exit 1' INT; sleep 30 & echo > started; wait";
+        // Tools that set changes aside while they check have to put them back. This is no shell
+        // script, because the shell of macOS misses a signal once in a few thousand times.
+        let tidy = r#"exec python3 -c '
+import signal, sys, time
+def tidy(*_):
+    time.sleep(0.3)
+    open("tidied", "w").close()
+    sys.exit(1)
+signal.signal(signal.SIGINT, tidy)
+open("started", "w").close()
+for _ in range(600):
+    time.sleep(0.05)
+'"#;
         hook(&root, tidy)?;
         let start = Instant::now();
         assert_eq!(stopped(&files), "Stopped.");
-        assert!(root.join("tidied").exists() && start.elapsed() < Duration::from_secs(25));
+        let took = start.elapsed();
+        assert!(root.join("tidied").exists(), "gone after {took:?}");
+        assert!(took < Duration::from_secs(25), "{took:?}");
         assert_eq!(
             (fs::read(&index)?, fs::metadata(&index)?.modified()?),
             before
@@ -561,6 +623,184 @@ mod tests {
         refused(&a, "This folder is no longer a Git repository.");
         fs::remove_dir_all(&root)?;
         refused(&a, "This folder is no longer there.");
+        Ok(())
+    }
+
+    /// A made-up token, in parts so that no check reports this file.
+    fn key(end: &str) -> String {
+        ["ghp_", "Zq7Rk2Wm9Xc4Vb8Nj3Lp6Tf1Hd5Gs0YaAb", end].concat()
+    }
+
+    #[test]
+    fn a_key_holds_the_commit_until_the_person_says_otherwise() -> Result<()> {
+        let (_temp, root) = repo()?;
+        fs::write(root.join("old"), format!("1\n{}\n", key("01")))?;
+        save(&root, "base")?;
+        // Only what the chosen files add counts.
+        fs::write(root.join("old"), format!("2\n{}\n", key("01")))?;
+        fs::write(root.join("new"), format!("1\n{}\n", key("02")))?;
+        fs::write(root.join("other"), key("03"))?;
+        fixture_git(&root, &["add", "other"])?;
+        let state = || -> Result<_> {
+            let objects = fixture_git(&root, &["count-objects"])?;
+            Ok((
+                fs::read(root.join(".git/index"))?,
+                objects,
+                history::head(&root)?,
+            ))
+        };
+        let before = state()?;
+        let stop = AtomicBool::new(false);
+        let mut order = order(&root, &["old", "new"]);
+        order.message += &key("04");
+        let Done::Held(report) = commit(&order, &stop)? else {
+            panic!("nothing held it");
+        };
+        let places: Vec<_> = report.leaks.iter().map(|l| l.place()).collect();
+        assert_eq!(places, ["message, line 3", "new:2"]);
+        assert!(state()? == before, "the repository was touched");
+
+        // What was not on the list holds it again.
+        order.anyway = Some(report);
+        fs::write(root.join("new"), format!("{}\n{}\n", key("05"), key("02")))?;
+        let Done::Held(report) = commit(&order, &stop)? else {
+            panic!("a new key went along");
+        };
+        assert_eq!(report.leaks.len(), 3);
+        order.anyway = Some(report);
+        let Done::Committed(report) = commit(&order, &stop)? else {
+            panic!("the person agreed to all of it");
+        };
+        assert!(report.clear() && history::head(&root)? != before.2);
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_that_is_gone_again_does_not_hide_a_key() -> Result<()> {
+        let (_temp, root) = repo()?;
+        fs::write(root.join("base"), "1\n")?;
+        save(&root, "base")?;
+        fs::write(root.join("ghost"), "1\n")?;
+        fixture_git(&root, &["add", "ghost"])?;
+        fs::remove_file(root.join("ghost"))?;
+        fs::write(root.join("a"), key("11"))?;
+        let Done::Held(report) = commit(&order(&root, &["a", "ghost"]), &false.into())? else {
+            panic!("nothing held it");
+        };
+        assert_eq!(report.leaks[0].place(), "a:1");
+        assert!(report.unread.is_empty());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_commit_that_could_not_be_checked_waits_for_the_person() -> Result<()> {
+        let (_temp, root) = repo()?;
+        // It fails only in the place where the check makes its own commit.
+        let clean = "test -z \"$GIT_OBJECT_DIRECTORY\" && cat";
+        fixture_git(&root, &["config", "filter.odd.clean", clean])?;
+        fixture_git(&root, &["config", "filter.odd.required", "true"])?;
+        fs::write(root.join(".gitattributes"), "*.odd filter=odd\n")?;
+        save(&root, "base")?;
+        fs::write(root.join("a.odd"), key("12"))?;
+        let head = history::head(&root)?;
+        let mut order = order(&root, &["a.odd"]);
+        let Done::Held(report) = commit(&order, &false.into())? else {
+            panic!("it went on without a check");
+        };
+        assert!(report.leaks.is_empty() && report.unread.len() == 1);
+        assert_eq!(history::head(&root)?, head);
+        order.anyway = Some(report);
+        // That was about this file and nothing else.
+        fs::write(root.join("b.odd"), key("14"))?;
+        order.files.push(("b.odd".into(), None));
+        assert!(matches!(commit(&order, &false.into())?, Done::Held(_)));
+        order.files.pop();
+        fs::write(root.join("a.odd"), key("012"))?;
+        let Done::Held(report) = commit(&order, &false.into())? else {
+            panic!("another text went along");
+        };
+        order.anyway = Some(report);
+        let Done::Committed(report) = commit(&order, &false.into())? else {
+            panic!("the person agreed");
+        };
+        assert_eq!(report.leaks[0].place(), "a.odd:1");
+        Ok(())
+    }
+
+    #[test]
+    fn agreeing_to_a_list_with_more_counts_for_the_same_files_only() -> Result<()> {
+        let (_temp, root) = repo()?;
+        let all: String = (0..1100).map(|n| key(&format!("{n:04}\n"))).collect();
+        fs::write(root.join("a"), &all)?;
+        let mut order = order(&root, &["a"]);
+        let held = |order: &Order| match commit(order, &false.into())? {
+            Done::Held(report) => anyhow::Ok(Some(report)),
+            Done::Committed(report) => {
+                assert!(report.leaks.is_empty() && !report.more);
+                Ok(None)
+            }
+            other => bail!("{other:?}"),
+        };
+        order.anyway = held(&order)?;
+        assert!(order.anyway.as_ref().unwrap().more);
+        fs::write(root.join("a"), format!("{all}{}\n", key("LAST")))?;
+        order.anyway = held(&order)?;
+        assert!(order.anyway.is_some(), "a key that no list had went along");
+        assert!(held(&order)?.is_none());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn every_commit_that_a_hook_makes_is_looked_at() -> Result<()> {
+        let (_temp, root) = repo()?;
+        fs::write(root.join("a"), "1\n")?;
+        let script = format!(
+            "[ -e .git/once ] && exit 0; : > .git/once\necho {} > b; git add b; git commit -qm two\n\
+             echo 1 > c; git add c; git commit -qm three",
+            key("13")
+        );
+        hook(&root, &script)?;
+        let hooks = root.join(".git/hooks");
+        fs::rename(hooks.join("pre-commit"), hooks.join("post-commit"))?;
+        let Done::Committed(report) = commit(&order(&root, &["a"]), &false.into())? else {
+            panic!("the hook ran only afterwards");
+        };
+        assert_eq!(fixture_git(&root, &["rev-list", "--count", "HEAD"])?, "3");
+        assert_eq!(report.leaks[0].place(), "b:1");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_key_that_a_hook_adds_is_told_after_the_commit() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let (_temp, root) = repo()?;
+        fs::write(root.join("a"), "1\n")?;
+        let hook = root.join(".git/hooks/pre-commit");
+        fs::create_dir_all(hook.parent().unwrap())?;
+        let script = format!("#!/bin/sh\necho {} >> a\ngit add a\n", key("06"));
+        fs::write(&hook, script)?;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
+        // The first commit of all has nothing before it.
+        let Done::Committed(report) = commit(&order(&root, &["a"]), &false.into())? else {
+            panic!("the hook ran only afterwards");
+        };
+        assert_eq!(report.leaks[0].place(), "a:2");
+        assert_eq!(report.leaks[0].commit, history::head(&root)?);
+        Ok(())
+    }
+
+    /// Git encrypts such a file on its way into the repository.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_filter_makes_of_a_file_is_what_counts() -> Result<()> {
+        let (_temp, root) = repo()?;
+        fixture_git(&root, &["config", "filter.lock.clean", "tr a-zA-Z0-9 x"])?;
+        fs::write(root.join(".gitattributes"), "*.lock filter=lock\n")?;
+        fs::write(root.join("a.lock"), key("07"))?;
+        assert_eq!(go(&order(&root, &["a.lock", ".gitattributes"]))?, None);
         Ok(())
     }
 }

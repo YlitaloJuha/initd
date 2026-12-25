@@ -330,10 +330,7 @@ impl View {
         }
         match &item.read.look {
             Look::Unread | Look::Loading => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(label("Reading…"));
-                });
+                dots::line(ui, Sign::Load, label("Reading…"));
             }
             Look::Failed(_) => {}
             Look::Ready(details) => match &details.news {

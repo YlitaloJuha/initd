@@ -112,8 +112,8 @@ impl View {
             art::field_name(&field, "Search plugins");
             if self.sides.iter().any(|side| side.loading) {
                 let (r, _) = ui.allocate_exact_size(vec2(28., 28.), Sense::hover());
-                let at = Rect::from_center_size(r.center(), vec2(15., 15.));
-                provider_status::indicator(&mut within(ui, at), true, colors().muted);
+                let at = Rect::from_center_size(r.center(), egui::Vec2::splat(dots::SIZE));
+                dots::named(&mut within(ui, at), Sign::Load, "Loading the plugins");
             } else {
                 let button = Icon::Refresh.button(ui, 28., false, "Check for updates");
                 if button.on_hover_text(self.checked()).clicked() {
@@ -142,6 +142,9 @@ impl View {
                 .as_deref()
                 .and_then(|page| Some(url::Url::parse(page).ok()?.host_str()?.to_owned()));
             ui.horizontal_wrapped(|ui| {
+                if host.is_none() {
+                    dots::show(ui, Sign::Load);
+                }
                 ui.label(match host {
                     Some(host) => format!(
                         "Sign in to {} at {host} in your browser.",
@@ -233,6 +236,7 @@ impl View {
                     let text = if there {
                         label(self.summary(p))
                     } else if setup.checking[i] {
+                        dots::show(ui, Sign::Load);
                         label("Checking…")
                     } else {
                         label("Not set up").color(c.warn)
@@ -733,7 +737,7 @@ impl View {
             }
         };
         if read.loading() {
-            fact(ui, "Adds", "Reading…", End::Nothing);
+            fact(ui, "Adds", "Reading…", End::Busy);
         }
         if let Some(details) = read.details() {
             if details.note.is_empty() {
@@ -1003,8 +1007,8 @@ fn controls(
             text,
             c.muted,
         );
-        let at = slot(15.);
-        provider_status::indicator(&mut within(ui, at), true, c.muted);
+        let at = slot(dots::SIZE);
+        dots::show(&mut within(ui, at), Sign::Work);
         return (edge, None);
     }
     let mut hit = None;
@@ -1049,6 +1053,8 @@ fn controls(
 /// What a line of facts does when it is selected.
 enum End<'a> {
     Nothing,
+    /// It is on its way.
+    Busy,
     /// Whether its list is open.
     List(bool),
     Page(&'a str),
@@ -1059,7 +1065,7 @@ fn fact(ui: &mut Ui, name: &str, value: &str, end: End) -> bool {
     let c = colors();
     let first = first(ui);
     let (sense, kind) = match end {
-        End::Nothing => (Sense::hover(), egui::WidgetType::Label),
+        End::Nothing | End::Busy => (Sense::hover(), egui::WidgetType::Label),
         End::List(_) => (Sense::click(), egui::WidgetType::Button),
         End::Page(_) => (Sense::click(), egui::WidgetType::Link),
     };
@@ -1074,7 +1080,7 @@ fn fact(ui: &mut Ui, name: &str, value: &str, end: End) -> bool {
             .accesskit_node_builder(resp.id, |node| node.set_expanded(open));
     }
     if ui.is_rect_visible(r) {
-        if !matches!(end, End::Nothing) {
+        if sense.senses_click() {
             choice_background(ui, r, &resp, false, Color32::TRANSPARENT);
         }
         let p = ui.painter();
@@ -1093,17 +1099,20 @@ fn fact(ui: &mut Ui, name: &str, value: &str, end: End) -> bool {
         let at = r.with_min_x(r.left() + NAMES).with_max_x(r.right() - 34.);
         chrome::line(p, at, value, font, c.fg);
         let icon = match end {
-            End::Nothing => None,
+            End::Nothing | End::Busy => None,
             End::List(true) => Some(Icon::Down),
             End::List(false) => Some(Icon::Right),
             End::Page(_) => Some(Icon::Globe),
         };
         if let Some(icon) = icon {
             icon.draw(p, r.right_center() - vec2(17., 0.), 13., c.muted);
+        } else if matches!(end, End::Busy) {
+            let at = r.right_center() - vec2(17., 0.);
+            dots::late(p, resp.id, at, dots::SIZE, Sign::Load);
         }
     }
     match end {
-        End::Nothing => false,
+        End::Nothing | End::Busy => false,
         End::List(_) => resp
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked(),

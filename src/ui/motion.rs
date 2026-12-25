@@ -3,8 +3,11 @@
 //!
 //! `guard` fails when a screen brings its own version instead.
 
+pub(super) mod dots;
 #[cfg(test)]
 mod guard;
+pub(super) mod reorder;
+pub(super) mod slider;
 
 use super::*;
 use egui::Id;

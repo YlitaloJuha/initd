@@ -1664,6 +1664,7 @@ dependencies = [
  "portable-pty",
  "pulldown-cmark",
  "raw-window-handle",
+ "regex",
  "rfd",
  "ruzstd",
  "semver",
