@@ -65,7 +65,8 @@ pub(super) fn requests(
     ours.map(|value| request(value, into)).collect()
 }
 
-pub(super) fn create(api: &Api, order: &Order, stop: &AtomicBool) -> Result<Request> {
+/// The new merge request, and whether it is from the branch and commit of the plan.
+pub(super) fn create(api: &Api, order: &Order, stop: &AtomicBool) -> Result<(Request, bool)> {
     let title = order.title.trim();
     // GitLab knows a draft by its title.
     let title = if order.draft && !title.starts_with("Draft:") {
@@ -81,5 +82,11 @@ pub(super) fn create(api: &Api, order: &Order, stop: &AtomicBool) -> Result<Requ
         "target_project_id": order.into.id,
     });
     let path = format!("projects/{}/merge_requests", order.page.repo.id);
-    request(&api.call("POST", &path, Some(&body), stop)?, &order.into)
+    let made = api.call("POST", &path, Some(&body), stop)?;
+    let plan = &order.plan;
+    let right = made["source_project_id"] == order.page.repo.id
+        && made["source_branch"] == plan.name.as_str()
+        // GitLab can look for the commit after it has answered.
+        && (made["sha"].is_null() || made["sha"] == plan.head.as_str());
+    Ok((request(&made, &order.into)?, right))
 }

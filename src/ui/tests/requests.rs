@@ -88,7 +88,8 @@ fn fill(app: &mut App, ctx: &Context, field: &str, text: &str) {
 #[test]
 fn a_pull_request_is_created_only_by_the_button_and_with_what_the_fields_say() -> Result<()> {
     let (dir, shop, mut app, ctx) = pushed(GITHUB)?;
-    let answers = vec![(THERE, 0, json!([])), (MAKE, 0, pull("open", "1"))];
+    let head = fixture_git(&shop, &["rev-parse", "HEAD"])?;
+    let answers = vec![(THERE, 0, json!([])), (MAKE, 0, pull("open", &head))];
     let gh = gh(&mut app, dir.path(), answers)?;
     app.open_push(&ctx, shop.clone());
     let out = wait_for(&mut app, &ctx, "Create pull request");
@@ -135,7 +136,8 @@ fn a_pull_request_is_created_only_by_the_button_and_with_what_the_fields_say() -
 #[test]
 fn the_tick_for_maintainers_is_off_at_first() -> Result<()> {
     let (dir, shop, mut app, ctx) = pushed(GITHUB)?;
-    let answers = vec![(THERE, 0, json!([])), (MAKE, 0, pull("open", "1"))];
+    let head = fixture_git(&shop, &["rev-parse", "HEAD"])?;
+    let answers = vec![(THERE, 0, json!([])), (MAKE, 0, pull("open", &head))];
     let gh = gh(&mut app, dir.path(), answers)?;
     app.open_push(&ctx, shop);
     wait_for(&mut app, &ctx, "Create pull request");
@@ -248,6 +250,34 @@ fn another_remote_with_the_same_commit_gets_its_own_look() -> Result<()> {
     let out = wait_for(&mut app, &ctx, "Open on GitHub");
     label_pos(&out, "github.com:acme/other");
     assert!(!shows(&out, "Create pull request") && !mentions(&out, "acme/shop"));
+    Ok(())
+}
+
+#[test]
+fn a_pull_request_from_another_branch_is_not_taken_for_this_one() -> Result<()> {
+    let (dir, shop, mut app, ctx) = pushed(GITHUB)?;
+    let head = fixture_git(&shop, &["rev-parse", "HEAD"])?;
+    let mut other = pull("open", &head);
+    other["head"]["repo"]["full_name"] = "acme/shop".into();
+    gh(
+        &mut app,
+        dir.path(),
+        vec![(THERE, 0, json!([])), (MAKE, 0, other)],
+    )?;
+    app.open_push(&ctx, shop);
+    wait_for(&mut app, &ctx, "Create pull request");
+    press(&mut app, &ctx, SIZE, "Create pull request");
+    wait_for(
+        &mut app,
+        &ctx,
+        "#42 is not from this branch and commit. Check it.",
+    );
+    let link = opens(&mut app, &ctx, "Open #42");
+    assert_eq!(
+        link.as_deref(),
+        Some("https://github.com/acme/shop/pull/42")
+    );
+    assert!(!shows(&now(&mut app, &ctx, SIZE), "Create pull request"));
     Ok(())
 }
 
@@ -369,12 +399,13 @@ pub(super) fn shots(draw: provider_messages::Draw) -> Result<()> {
             };
             let (dir, shop, mut app, ctx) = pushed(GITHUB)?;
             app.desk.appearance.scheme = scheme;
+            let head = fixture_git(&shop, &["rev-parse", "HEAD"])?;
             let refused = json!({ "message": "Validation Failed",
                 "errors": [{ "message": "No commits between main and totals" }] });
             let answers = vec![
                 (THERE, 0, json!([])),
                 (MAKE, 422, refused),
-                (MAKE, 0, pull("open", "1")),
+                (MAKE, 0, pull("open", &head)),
             ];
             gh(&mut app, dir.path(), answers)?;
             app.open_push(&ctx, shop.clone());

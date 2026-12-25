@@ -48,6 +48,12 @@ fn request(value: &Value) -> Result<Request> {
     })
 }
 
+/// Two forks of one owner can have the same branch name.
+fn ours(value: &Value, from: &Repo, branch: &str) -> bool {
+    let name = value["head"]["repo"]["full_name"].as_str();
+    name.is_some_and(|name| name.eq_ignore_ascii_case(&from.name)) && value["head"]["ref"] == branch
+}
+
 fn owner(repo: &Repo) -> &str {
     repo.name.split('/').next().unwrap_or_default()
 }
@@ -59,12 +65,7 @@ pub(super) fn requests(
     branch: &str,
     stop: &AtomicBool,
 ) -> Result<Vec<Request>> {
-    // Two forks of one owner can have the same branch name.
-    let ours = |value: &&Value| {
-        let name = value["head"]["repo"]["full_name"].as_str();
-        name.is_some_and(|name| name.eq_ignore_ascii_case(&from.name))
-            && value["head"]["ref"] == branch
-    };
+    let ours = |value: &&Value| ours(value, from, branch);
     let path = format!("repos/{}/pulls?state=all", into.name);
     if !from.twin {
         // `gh` would put something else in place of a plain `:branch` or `{owner}`.
@@ -91,7 +92,8 @@ pub(super) fn requests(
     Ok(vec![])
 }
 
-pub(super) fn create(api: &Api, order: &Order, stop: &AtomicBool) -> Result<Request> {
+/// The new pull request, and whether it is from the branch and commit of the plan.
+pub(super) fn create(api: &Api, order: &Order, stop: &AtomicBool) -> Result<(Request, bool)> {
     let from = &order.page.repo;
     let fork = order.into.name != from.name;
     let mut body = json!({
@@ -110,5 +112,8 @@ pub(super) fn create(api: &Api, order: &Order, stop: &AtomicBool) -> Result<Requ
         body["maintainer_can_modify"] = order.edits.into();
     }
     let path = format!("repos/{}/pulls", order.into.name);
-    request(&api.call("POST", &path, Some(&body), stop)?)
+    let made = api.call("POST", &path, Some(&body), stop)?;
+    let plan = &order.plan;
+    let right = ours(&made, from, &plan.name) && made["head"]["sha"] == plan.head.as_str();
+    Ok((request(&made)?, right))
 }

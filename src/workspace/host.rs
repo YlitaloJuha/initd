@@ -1013,6 +1013,8 @@ pub(crate) struct Order {
 #[derive(Clone, Debug)]
 pub(crate) enum Done {
     Made(Request),
+    /// The host made it, but not from the branch and commit that the person saw.
+    Strange(Request),
     /// It failed for this reason, but it may be there or still come.
     Unsure(String),
     /// The check found something. Nothing was sent.
@@ -1073,11 +1075,16 @@ fn address(kind: Kind, order: &Order) -> (String, bool) {
     let (from, base) = (value(branch), value(&order.base));
     let fork = order.into.name != order.page.repo.name;
     // A server in a subfolder has more in front of it.
-    let owner = order.page.repo.name.rsplit('/').nth(1).unwrap_or_default();
-    let head = if fork {
-        format!("{}:{}", path(owner), path(branch))
-    } else {
+    let owner = |repo: &Repo| repo.name.rsplit('/').nth(1).unwrap_or_default().to_owned();
+    let mine = owner(&order.page.repo);
+    let head = if !fork {
         path(branch)
+    } else if kind == Kind::GitHub && mine.eq_ignore_ascii_case(&owner(&order.into)) {
+        // The owner alone would name the original.
+        let name = order.page.repo.name.rsplit('/').next().unwrap_or_default();
+        format!("{}:{}:{}", path(&mine), path(name), path(branch))
+    } else {
+        format!("{}:{}", path(&mine), path(branch))
     };
     let compare = format!("{web}/compare/{}...{head}", path(&order.base));
     let (start, title, text) = match kind {
@@ -1162,7 +1169,8 @@ fn create_with(order: &Order, check: Option<Check>, stop: &AtomicBool) -> Result
         _ => gitlab::create(api, order, stop),
     };
     let why = match made {
-        Ok(request) => return Ok(Done::Made(request)),
+        Ok((request, true)) => return Ok(Done::Made(request)),
+        Ok((request, false)) => return Ok(Done::Strange(request)),
         Err(e) => e,
     };
     // It may be there all the same, for example after a broken connection.

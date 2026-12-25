@@ -522,6 +522,11 @@ impl App {
                 let title = format!("{} is open.", kind.number(request.number));
                 (title, String::new())
             }
+            Ok(Done::Strange(request)) => {
+                let number = kind.number(request.number);
+                let title = format!("{number} is not from this branch and commit. Check it.");
+                (title, String::new())
+            }
             Ok(Done::Unsure(why)) => {
                 let title = format!("initd does not know whether the {noun} was created.");
                 (title, why.clone())
@@ -552,6 +557,11 @@ impl App {
                     page.found = Some(request);
                 }
                 return;
+            }
+            Ok(Done::Strange(request)) => {
+                if let Some(Ok(page)) = &mut section.page {
+                    page.found = Some(request);
+                }
             }
             // Look whether it is there before the next try.
             Ok(Done::Unsure(_)) => section.again(),

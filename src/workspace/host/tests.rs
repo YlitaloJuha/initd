@@ -481,6 +481,13 @@ fn every_host_gets_its_own_form_in_the_browser() -> Result<()> {
     let start = "https://github.com/acme/shop/compare/main...mira:fix?quick_pull=1&title=";
     assert!(formed(&order).0.starts_with(start), "{}", formed(&order).0);
 
+    // Inside one organization the owner alone would name the original.
+    order.page.repo.name = "Acme/shop-fork".into();
+    let start =
+        "https://github.com/acme/shop/compare/main...Acme:shop-fork:fix?quick_pull=1&title=";
+    assert!(formed(&order).0.starts_with(start), "{}", formed(&order).0);
+    order.page.repo.name = "mira/shop".into();
+
     // Too long for an address, but not lost.
     let title = order.title.clone();
     order.title = "ä".repeat(1000);
@@ -791,7 +798,8 @@ mod with_tools {
     #[test]
     fn a_fork_inside_one_organization_is_named_in_full() -> Result<()> {
         let shop = Shop::new("git@github.com:acme/shop-fork.git", "fix")?;
-        let from = |name: &str| json!({ "ref": "fix", "sha": "1", "repo": { "full_name": name } });
+        let head = shop.git(&["rev-parse", "HEAD"])?;
+        let from = |name: &str| json!({ "ref": "fix", "sha": head, "repo": { "full_name": name } });
         let page = |repo: &str, n| {
             format!("GET github.com repos/acme/{repo}/pulls?state=all&per_page=100&page={n}")
         };
@@ -820,7 +828,7 @@ mod with_tools {
         assert_eq!((&page.found, &page.trouble), (&None, &None));
         let mut order = order(shop.plan()?, page);
         order.edits = false;
-        create(&order, &NO)?;
+        assert!(matches!(create(&order, &NO)?, Done::Made(_)));
         let (_, body) = &sent(&tool)[0];
         assert_eq!(
             (&body["head"], &body["head_repo"]),
@@ -828,6 +836,22 @@ mod with_tools {
         );
         let found = shop.look(gh(tool))?.found.unwrap();
         assert_eq!(found.number, 7);
+        // An old server may not know `head_repo` and take the branch of the original.
+        let (fork, new) = ("acme/shop-fork", head.as_str());
+        for (name, branch, sha) in [
+            ("acme/shop", "fix", new),
+            (fork, "x", new),
+            (fork, "fix", "1"),
+        ] {
+            let head = json!({ "ref": branch, "sha": sha, "repo": { "full_name": name } });
+            let answers = vec![(make, 0, pull(8, "open", None, head))];
+            shop.tool("gh", &["github.com"], answers)?;
+            let made = create(&order, &NO)?;
+            assert!(
+                matches!(&made, Done::Strange(r) if r.number == 8),
+                "{made:?}"
+            );
+        }
         Ok(())
     }
 
@@ -877,6 +901,7 @@ mod with_tools {
         let shop = Shop::new("ssh://git@git.example.com:2222/a/b/shop.git", "fix/#1")?;
         let mut own = project(7, "a/b/shop");
         own["forked_from_project"] = project(3, "acme/shop");
+        let head = shop.git(&["rev-parse", "HEAD"])?;
         let there = |id: u64| {
             format!(
                 "GET git.example.com projects/{id}/merge_requests?scope=all&state=all&per_page=50&source_branch=fix%2F%231"
@@ -885,7 +910,7 @@ mod with_tools {
         let request = |iid: u64, from: u64, state: &str| {
             json!({ "iid": iid, "title": "Round totals", "state": state,
             "web_url": format!("https://git.example.com/acme/shop/-/merge_requests/{iid}"), "draft": state == "opened",
-            "source_project_id": from, "target_branch": "trunk", "sha": "1", "closed_at": "2026-12-02T10:00:00Z" })
+            "source_project_id": from, "source_branch": "fix/#1", "target_branch": "trunk", "sha": head, "closed_at": "2026-12-02T10:00:00Z" })
         };
         let make = "POST git.example.com projects/7/merge_requests";
         let tool = shop.tool(
@@ -926,6 +951,20 @@ mod with_tools {
                 })
             )]
         );
+        let wrong = [
+            ("source_project_id", json!(3)),
+            ("source_branch", json!("x")),
+            ("sha", json!("1")),
+            ("sha", Value::Null),
+        ];
+        for (field, value) in wrong {
+            let mut made = request(6, 7, "opened");
+            made[field] = value.clone();
+            shop.tool("glab", &["git.example.com"], vec![(make, 0, made)])?;
+            let strange = matches!(create(&order, &NO)?, Done::Strange(_));
+            // GitLab can look for the commit after it has answered.
+            assert_eq!(strange, !value.is_null(), "{field}");
+        }
         Ok(())
     }
 
