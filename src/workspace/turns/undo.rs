@@ -239,7 +239,7 @@ impl Place<'_> {
         };
         if self.expected(name, &from, &to)? {
             match from {
-                None => new.persist_noclobber(&path)?,
+                None => replace::create(new, &path)?,
                 Some(_) => replace::checked(new, &path, same)?,
             }
         }

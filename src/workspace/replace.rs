@@ -2,9 +2,10 @@
 use anyhow::{Context, Error, Result, ensure};
 use std::{
     fs::{self, File},
+    io::ErrorKind,
     path::Path,
 };
-use tempfile::{NamedTempFile, TempPath};
+use tempfile::{NamedTempFile, PathPersistError, TempPath};
 
 pub(crate) fn existing(tmp: NamedTempFile, path: &Path) -> Result<()> {
     dress(tmp.as_file(), path)?;
@@ -84,6 +85,20 @@ pub(crate) fn checked(
     place(new, path)
 }
 
+/// Puts a file or link where there is none.
+pub(crate) fn create(new: TempPath, path: &Path) -> Result<(), PathPersistError> {
+    let Err(failed) = new.persist_noclobber(path) else {
+        return Ok(());
+    };
+    // ExFAT and some network disks cannot do that in one step.
+    let kind = path.symlink_metadata().map_err(|e| e.kind());
+    match failed.error.kind() {
+        ErrorKind::AlreadyExists => Err(failed),
+        _ if kind.is_err_and(|kind| kind == ErrorKind::NotFound) => failed.path.persist(path),
+        _ => Err(failed),
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn swap(one: &Path, two: &Path) -> bool {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
@@ -108,7 +123,7 @@ pub(crate) fn remove(path: &Path, check: impl Fn(&Path) -> Result<()>) -> Result
 
 /// Returns a file to its place. When something else is there by now it stays beside it.
 fn back(aside: TempPath, path: &Path, reason: Error) -> Error {
-    let Err(failed) = aside.persist_noclobber(path) else {
+    let Err(failed) = create(aside, path) else {
         return reason;
     };
     match failed.path.keep() {
