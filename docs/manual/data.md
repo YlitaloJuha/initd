@@ -18,6 +18,8 @@ When you use code intelligence, `code-usage.json` keeps daily counts by caller a
 
 `plugins-claude.json` and `plugins-codex.json` keep the last lists of plugins that the two CLIs offer, so that [Plugins](chat.md#plugins) opens at once. They hold public names, descriptions and addresses, and nothing about your account. You can delete them at any time. The plugins themselves, their settings and their logins stay with the CLIs.
 
+`secrets.json` remembers what you marked as **Not a secret** in a [commit, push or pull request](workspace.md#keys-and-passwords). It holds hashes with a random salt and not the values, names or projects. Delete it while initd is closed to be asked about everything again.
+
 ### Windows profile permissions
 
 When you open initd on Windows, it restricts the profile folder to your Windows account, SYSTEM and local Administrators. New files inherit these permissions. At startup initd also checks the session indexes, lock, recovery exports, history, media and legacy workflow records, including files moved back from a backup. Older files in third-party browser caches and reader installations can have separate permissions. The app does not change the permissions on LocalAppData or your project folders.

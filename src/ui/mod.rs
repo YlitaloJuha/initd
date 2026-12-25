@@ -97,9 +97,22 @@ enum Message {
     Saved(usize, PathBuf, Reply<Document>),
     UpdatedDocs(usize, u64, Vec<(PathBuf, Reply<Document>)>),
     Texture(PathBuf, bool, Reply<image::RgbaImage>),
-    Committed(workspace::commit::Order, Reply<Option<String>>),
     /// Where the lines of comments are, just before they are sent.
     Looked(Vec<crate::review::Found>, Vec<String>),
+    Committed(workspace::commit::Order, Reply<workspace::commit::Done>),
+    Pushed(Box<workspace::push::Order>, Reply<workspace::push::Done>),
+    /// Whether an earlier push is on the server now, and whether that was the last look.
+    Landed(
+        PathBuf,
+        Box<workspace::push::Plan>,
+        workspace::push::There,
+        bool,
+    ),
+    Requested(
+        PathBuf,
+        Box<workspace::host::Order>,
+        Reply<workspace::host::Done>,
+    ),
     Restored(String, bool, Reply<workspace::turns::Outcome>),
     Plugins(Provider, plugins::Event),
     /// How the folders and files of a chat look now, and when to look again.
@@ -144,6 +157,7 @@ enum Dialog {
     Stats,
     Commit,
     Review,
+    Push,
     Reply,
     Schedule,
     GitHub,
@@ -320,6 +334,11 @@ pub struct App {
     undoing: Option<Vec<PathBuf>>,
     drafts: HashMap<PathBuf, history::Draft>,
     outbox: history::Outbox,
+    pushes: HashMap<PathBuf, history::Push>,
+    /// The checkout in the Push view.
+    pushing: Option<PathBuf>,
+    /// The tools of Git hosts. None looks for them when they are needed.
+    tools: Option<workspace::host::Tools>,
     explorer: HashMap<usize, Explorer>,
     tab: Tab,
     sidebar: bool,
@@ -416,6 +435,9 @@ impl App {
             undoing: None,
             drafts: Default::default(),
             outbox: Default::default(),
+            pushes: Default::default(),
+            pushing: None,
+            tools: None,
             explorer: HashMap::new(),
             tab: Tab::Files,
             sidebar: true,
@@ -737,6 +759,7 @@ impl App {
         self.show_tab(ctx, Tab::Files);
     }
     fn messages(&mut self, ctx: &Context) {
+        self.check_pushes(ctx);
         while let Ok(m) = self.rx.try_recv() {
             match m {
                 Message::Trees(result) => self.tree_result(ctx, result),
@@ -751,6 +774,11 @@ impl App {
                 }
                 Message::Committed(order, result) => self.committed(ctx, order, result),
                 Message::Looked(found, failed) => self.looked(ctx, &found, &failed),
+                Message::Pushed(order, result) => self.pushed(ctx, order, result),
+                Message::Landed(root, plan, landed, last) => {
+                    self.landed(ctx, root, plan, landed, last)
+                }
+                Message::Requested(root, order, result) => self.requested(root, &order, result),
                 Message::Restored(id, redo, result) => self.restored(ctx, &id, redo, result),
                 Message::Imported(p, result) => self.stats.finish_import(p, result),
                 Message::Quota(result) => self.stats.finish_quota(result),
@@ -1389,7 +1417,7 @@ impl App {
         let Some(next) = s.queue.front() else {
             return false;
         };
-        if self.committing(&s.folders) || self.undoing(&s.folders) {
+        if self.git_work(&s.folders).is_some() || self.undoing(&s.folders) {
             return true;
         }
         let p = next.order.primary();
@@ -1872,6 +1900,8 @@ impl App {
                 .any(onboarding::Connection::running)
             && !self.github.busy
             && !self.drafts.values().any(history::Draft::running)
+            && !self.pushes.values().any(history::Push::running)
+            && !self.pushes.values().any(history::Push::asking_host)
             && self.undoing.is_none()
     }
     fn dirty(&self) -> bool {

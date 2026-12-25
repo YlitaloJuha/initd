@@ -12,6 +12,7 @@ mod plugins;
 mod process;
 mod provider;
 mod review;
+mod secrets;
 pub mod sleep;
 mod store;
 mod text;

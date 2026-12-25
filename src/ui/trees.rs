@@ -4,7 +4,7 @@ use workspace::trees::{self as git, Review, Tree};
 
 #[derive(Default)]
 pub(super) struct Manager {
-    owned: Vec<Tree>,
+    pub(super) owned: Vec<Tree>,
     selected: HashSet<PathBuf>,
     switching: bool,
     label: String,
@@ -136,6 +136,9 @@ impl App {
                 && s.queue.is_empty(),
             "Finish active work and resolve queued messages before switching."
         );
+        if let Some(work) = self.git_work(&s.folders) {
+            bail!("Wait until the {work} in this folder ends.");
+        }
         ensure!(
             s.comments
                 .iter()
@@ -442,6 +445,9 @@ impl App {
                     .any(|other| overlap(&other.source, &t.path)),
             "Another worktree depends on this checkout"
         );
+        if let Some(work) = self.git_work(&[t.path.clone(), t.source.clone()]) {
+            bail!("Wait until the {work} in this folder ends.");
+        }
         Ok(())
     }
     pub(super) fn tree_dialog(&mut self, ui: &mut Ui, ctx: &Context) {

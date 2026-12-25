@@ -22,6 +22,7 @@ mod info;
 mod jump;
 mod keys;
 mod layout;
+mod leaks;
 mod live_chat;
 #[cfg(unix)]
 mod notifications;
@@ -34,8 +35,11 @@ mod project_commands;
 mod prompt_preview;
 #[cfg(unix)]
 mod provider_messages;
+mod pushes;
 #[cfg(unix)]
 mod reply_changes;
+#[cfg(unix)]
+mod requests;
 #[cfg(unix)]
 mod saving;
 mod search;
@@ -2688,6 +2692,17 @@ export function total(cart: Cart) {
     #[cfg(unix)]
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("commits-")) {
         return commit_files::shots(&mut draw);
+    }
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("leaks-")) {
+        return leaks::shots(&mut draw);
+    }
+    #[cfg(unix)]
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("push-")) {
+        return pushes::shots(&mut draw);
+    }
+    #[cfg(unix)]
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("request-")) {
+        return requests::shots(&mut draw);
     }
     #[cfg(unix)]
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("comments-")) {

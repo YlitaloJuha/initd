@@ -414,7 +414,8 @@ fn editor(ui: &mut Ui, s: &Session, edit: &mut Edit, size: f32, keys: bool) -> O
 #[derive(Default)]
 pub(super) struct Hold {
     pub background: bool,
-    pub commit: bool,
+    /// A commit or push that runs in the chat's folders.
+    pub git: Option<&'static str>,
     pub undo: bool,
     pub automations: bool,
 }
@@ -477,7 +478,8 @@ pub(super) fn show(
             (true, _) => "Automations paused",
             (_, true) => "Queue paused",
             _ if s.staged || !hold.background => "",
-            _ if hold.commit => "Waiting for the commit",
+            _ if hold.git == Some("commit") => "Waiting for the commit",
+            _ if hold.git.is_some() => "Waiting for the push",
             _ if hold.undo => "Waiting for files to be put back",
             _ => "Waiting for background work",
         };

@@ -179,6 +179,9 @@ pub struct Desk {
     pub freehand_models: [std::collections::BTreeSet<String>; 2],
     #[serde(default)]
     pub prices: crate::usage::prices::Prices,
+    /// What the person said about the Git hosts that initd does not know.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<crate::workspace::host::Saved>,
 }
 impl Default for Desk {
     fn default() -> Self {
@@ -201,6 +204,7 @@ impl Default for Desk {
             favorite_models: Default::default(),
             freehand_models: Default::default(),
             prices: Default::default(),
+            hosts: vec![],
         }
     }
 }

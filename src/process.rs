@@ -3,7 +3,9 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::{
-    env, fs,
+    env,
+    ffi::OsStr,
+    fs,
     io::{BufRead, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -13,9 +15,12 @@ use std::{
 };
 
 pub fn locate(name: &str) -> Option<PathBuf> {
-    let mut dirs: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default())
-        .filter(|p| p.is_absolute())
-        .collect();
+    locate_with(name, &env::var_os("PATH").unwrap_or_default())
+}
+
+/// Look in the folders of this PATH first.
+pub(crate) fn locate_with(name: &str, path: &OsStr) -> Option<PathBuf> {
+    let mut dirs: Vec<_> = env::split_paths(path).filter(|p| p.is_absolute()).collect();
     if let Some(base) = directories::BaseDirs::new() {
         dirs.push(base.home_dir().join(".local/bin"));
         #[cfg(windows)]
@@ -26,6 +31,15 @@ pub fn locate(name: &str) -> Option<PathBuf> {
             // installed. Use its stable launcher, never a pinned release path.
             if name == "codex" {
                 dirs.push(base.data_local_dir().join("Programs/OpenAI/Codex/bin"));
+            }
+            // The same after an installation while initd runs.
+            let programs = ["ProgramFiles", "ProgramFiles(x86)"];
+            for programs in programs.iter().filter_map(env::var_os) {
+                match name {
+                    "gh" => dirs.push(PathBuf::from(programs).join("GitHub CLI")),
+                    "glab" => dirs.push(PathBuf::from(programs).join("glab")),
+                    _ => {}
+                }
             }
         }
     }
@@ -391,6 +405,26 @@ pub(crate) fn read_output(
     input: Stdio,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<Vec<u8>> {
+    let (status, out, err) = answer(cmd, seconds, limit, input, cancel)?;
+    if !status.success() {
+        bail!(
+            "{} exited with {status} · {}",
+            cmd.get_program().to_string_lossy(),
+            String::from_utf8_lossy(&err).trim()
+        )
+    }
+    Ok(out)
+}
+
+/// What a command printed and how it ended, also when it failed. Some tools explain an error in
+/// the output that is for programs. It is complete or refused.
+pub(crate) fn answer(
+    cmd: &mut Command,
+    seconds: u64,
+    limit: usize,
+    input: Stdio,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {
     let mut group = Group::start(cmd.stdin(input))?;
     let out = capture(group.child.stdout.take().unwrap(), limit);
     let err = capture(group.child.stderr.take().unwrap(), 4096);
@@ -402,18 +436,14 @@ pub(crate) fn read_output(
         );
         if let Some(status) = group.child.try_wait()? {
             if !status.success() {
-                let msg = err
-                    .recv_timeout(Duration::from_millis(300))
-                    .unwrap_or_default();
-                bail!(
-                    "{} exited with {status} · {}",
-                    cmd.get_program().to_string_lossy(),
-                    String::from_utf8_lossy(&msg).trim()
-                )
+                let wait = Duration::from_millis(300);
+                let err = err.recv_timeout(wait).unwrap_or_default();
+                let out = out.recv_timeout(wait).unwrap_or_default();
+                return Ok((status, out, err));
             }
             let bytes = out.recv_timeout(Duration::from_secs(2))?;
             ensure!(bytes.len() <= limit, TOO_LARGE);
-            return Ok(bytes);
+            return Ok((status, bytes, vec![]));
         }
         ensure!(
             start.elapsed() < Duration::from_secs(seconds),
@@ -430,13 +460,14 @@ pub(crate) fn read_output(
 /// command ends. Only then is there an exit code. Returning stops the command.
 pub(crate) fn stream<T: Send + 'static>(
     cmd: &mut Command,
+    input: Stdio,
     until: Instant,
     cancel: &std::sync::atomic::AtomicBool,
     read: impl FnMut(&mut dyn BufRead) -> Option<T> + Send + 'static,
     take: impl FnMut(T) -> bool,
 ) -> Result<Option<i32>> {
     follow(
-        Group::start(cmd.stdin(Stdio::null()))?,
+        Group::start(cmd.stdin(input))?,
         until,
         cancel,
         read,
@@ -570,16 +601,31 @@ pub(crate) fn run(
     Ok((status, String::from_utf8_lossy(&text).into_owned()))
 }
 
-/// The PATH of the person's own shell. An app opened from the desktop gets a
-/// short one, where Git finds no hook tools or gpg from Homebrew and the like.
+/// Settings from the person's own shell, those that it has. An app opened from the desktop gets a
+/// short PATH, where Git finds no hook tools or gpg from Homebrew and the like.
 #[cfg(unix)]
-pub(crate) fn shell_path(shell: &Path) -> Option<std::ffi::OsString> {
+pub(crate) fn shell_env(
+    shell: &Path,
+    names: &[&'static str],
+) -> Vec<(&'static str, std::ffi::OsString)> {
     use std::os::unix::ffi::OsStringExt;
-    let print = "printf '\\ninitd-path:%s\\n' \"$PATH\"";
-    let text = output(detached(shell).args(["-ilc", print]), 10, 1024 * 1024).ok()?;
-    let mut lines = text.split(|b| *b == b'\n').rev();
-    let path = lines.find_map(|line| line.strip_prefix(b"initd-path:"))?;
-    Some(std::ffi::OsString::from_vec(path.into()))
+    // The person's shell only starts another one. With `set -u` in a startup file a name that is
+    // not set would end it, and PATH would be lost. After `exec` nothing else there can fail
+    // either. `env -0` would do, but macOS has it only since 12.3.
+    let values = names.iter().map(|name| format!(" \"{name}=${{{name}-}}\""));
+    let values: String = values.collect();
+    let print = format!("exec /bin/sh -c 'printf \"%s\\0\" \"\" initd-env{values}'");
+    let text = output(detached(shell).args(["-ilc", &print]), 10, 4 * 1024 * 1024);
+    let text = text.unwrap_or_default();
+    let all = text.split(|b| *b == 0).skip_while(|e| *e != b"initd-env");
+    let all: Vec<_> = all.skip(1).collect();
+    let value = |name: &str| {
+        let mut values = all.iter().filter_map(|e| e.strip_prefix(name.as_bytes()));
+        let value = values.find_map(|e| e.strip_prefix(b"="))?;
+        (!value.is_empty()).then(|| std::ffi::OsString::from_vec(value.into()))
+    };
+    let found = names.iter().filter_map(|name| Some((*name, value(name)?)));
+    found.collect()
 }
 
 pub(crate) const HIDDEN: &str = "Provider details hidden. Check sign-in and settings in Providers.";
@@ -879,16 +925,22 @@ mod tests {
 
         let temp = tempfile::tempdir()?;
         let shell = temp.path().join("shell");
-        let script = "#!/bin/sh\necho Welcome back\nPATH=/tools:$PATH\neval \"$2\"\necho Bye\n";
+        // A strict startup file, and one that fails at the end.
+        let script = "#!/bin/sh\nset -eu\ntrap 'exit 3' EXIT\necho Welcome back\n\
+            PATH=/tools:$PATH\nexport INITD_AGENT='/tmp/two words'\neval \"$2\"\n";
         fs::write(&shell, script)?;
         fs::set_permissions(&shell, fs::Permissions::from_mode(0o755))?;
-        let path = shell_path(&shell).unwrap();
-        assert_eq!(env::split_paths(&path).next(), Some("/tools".into()));
+        let found = shell_env(&shell, &["PATH", "INITD_NOT_SET", "INITD_AGENT"]);
+        let [("PATH", path), ("INITD_AGENT", agent)] = &found[..] else {
+            panic!("{found:?}");
+        };
+        assert_eq!(agent, "/tmp/two words");
+        assert_eq!(env::split_paths(path).next(), Some("/tools".into()));
         assert_eq!(
-            env::split_paths(&path).count(),
+            env::split_paths(path).count(),
             1 + env::split_paths(&env::var_os("PATH").unwrap()).count()
         );
-        assert!(shell_path(Path::new("/usr/bin/false")).is_none());
+        assert!(shell_env(Path::new("/usr/bin/false"), &["PATH"]).is_empty());
         Ok(())
     }
 
@@ -977,7 +1029,7 @@ mod tests {
             cmd.args(["-c", "echo $$; exec /bin/sleep 30"]);
             let line = |out: &mut dyn BufRead| out.lines().next()?.ok()?.parse().ok();
             let until = Instant::now() + Duration::from_secs(seconds);
-            let result = stream(&mut cmd, until, &stop, line, |n| {
+            let result = stream(&mut cmd, Stdio::null(), until, &stop, line, |n| {
                 pid = n;
                 more()
             });
