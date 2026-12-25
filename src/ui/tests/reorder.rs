@@ -160,6 +160,111 @@ fn escape_or_a_drop_beside_the_queue_puts_the_prompt_back() -> Result<()> {
 }
 
 #[test]
+fn a_drag_goes_on_outside_the_window_and_ends_there() -> Result<()> {
+    let gone = || vec![Event::PointerGone];
+    let (_dir, mut app, ctx) = tabs(3)?;
+    let before = rest(&mut app, &ctx);
+    let at = tab(&before, "Cart");
+    let step = tab(&before, "Refunds").x - at.x;
+    let above = pos2(at.x + step, -12.);
+    // What the system says of the button when the window hears nothing of it.
+    let button = |down: bool| {
+        let mut input = egui::RawInput::default();
+        motion::reorder::watch(&ctx, &mut input, || down);
+        input.events
+    };
+
+    // Out over the top edge, a while without a word, and in again.
+    let leave = |app: &mut App| {
+        hold(app, &ctx, at, above - at);
+        next(app, &ctx, gone());
+        let out = rest(app, &ctx);
+        assert_eq!(tab(&out, "Cart").x, above.x);
+        assert_eq!(tab(&out, "Refunds").x, at.x);
+        assert!(app.on_tab && wait(&out) > Duration::ZERO);
+        assert_eq!(app.desk.open_tabs, [0, 1, 2]);
+    };
+    leave(&mut app);
+    let back = at + vec2(2. * step, 0.);
+    next(&mut app, &ctx, hover(back));
+    next(&mut app, &ctx, vec![primary(back, false)]);
+    assert_eq!(app.desk.open_tabs, [1, 2, 0]);
+
+    // Let go outside, close to the tabs or far from them.
+    for (end, expected) in [(above, [1, 0, 2]), (pos2(above.x, -200.), [0, 1, 2])] {
+        app.desk.open_tabs = vec![0, 1, 2];
+        rest(&mut app, &ctx);
+        leave(&mut app);
+        next(&mut app, &ctx, vec![primary(end, false)]);
+        next(&mut app, &ctx, gone());
+        assert_eq!(app.desk.open_tabs, expected);
+        let out = rest(&mut app, &ctx);
+        assert!(!app.on_tab && wait(&out) > Duration::ZERO);
+    }
+    // The button goes up before the pointer moves again, and only the system knows.
+    app.desk.open_tabs = vec![0, 1, 2];
+    rest(&mut app, &ctx);
+    assert!(button(false).is_empty());
+    hold(&mut app, &ctx, at, above - at);
+    assert!(button(false).is_empty(), "its release is on its way");
+    next(&mut app, &ctx, hover(at));
+    next(&mut app, &ctx, vec![primary(at, false)]);
+    rest(&mut app, &ctx);
+    leave(&mut app);
+    assert!(button(true).is_empty());
+    let released = button(false);
+    assert_eq!(released, [primary(above, false)]);
+    next(&mut app, &ctx, released);
+    assert_eq!(app.desk.open_tabs, [1, 0, 2]);
+    rest(&mut app, &ctx);
+    assert!(button(false).is_empty());
+
+    // The queue, with another window coming to the front.
+    let (_dir, mut app, ctx) = waiting("one two three")?;
+    let (at, step) = grip(&mut app, &ctx, "one");
+    let before = rest(&mut app, &ctx);
+    let by = vec2(0., step);
+    hold(&mut app, &ctx, at, by);
+    next(&mut app, &ctx, gone());
+    let out = rest(&mut app, &ctx);
+    assert!((row(&out, "two") - row(&before, "one")).abs() < 0.6);
+    next(&mut app, &ctx, vec![Event::WindowFocused(false)]);
+    let out = rest(&mut app, &ctx);
+    assert_eq!(row(&out, "two"), row(&before, "two"));
+    next(&mut app, &ctx, hover(at + by));
+    next(&mut app, &ctx, vec![primary(at + by, false)]);
+    rest(&mut app, &ctx);
+    assert_eq!(queue(&app), "one two three");
+    Ok(())
+}
+
+#[test]
+fn a_held_row_shows_a_closed_hand() -> Result<()> {
+    use egui::CursorIcon::{Grab, Grabbing, PointingHand};
+    let cursor = |out: &egui::FullOutput| out.platform_output.cursor_icon;
+    let (_dir, mut app, ctx) = waiting("one two three")?;
+    let (at, step) = grip(&mut app, &ctx, "one");
+    next(&mut app, &ctx, hover(at));
+    assert_eq!(cursor(&next(&mut app, &ctx, vec![])), Grab);
+    let by = vec2(0., step);
+    assert_eq!(cursor(&hold(&mut app, &ctx, at, by)), Grabbing);
+    assert_eq!(cursor(&rest(&mut app, &ctx)), Grabbing);
+    next(&mut app, &ctx, vec![primary(at + by, false)]);
+    assert_eq!(cursor(&rest(&mut app, &ctx)), Grab);
+
+    let (_dir, mut app, ctx) = tabs(3)?;
+    let at = tab(&rest(&mut app, &ctx), "Cart");
+    next(&mut app, &ctx, hover(at));
+    assert_eq!(cursor(&next(&mut app, &ctx, vec![])), PointingHand);
+    let by = vec2(60., 0.);
+    assert_eq!(cursor(&hold(&mut app, &ctx, at, by)), Grabbing);
+    assert_eq!(cursor(&rest(&mut app, &ctx)), Grabbing);
+    next(&mut app, &ctx, vec![primary(at + by, false)]);
+    assert_eq!(cursor(&rest(&mut app, &ctx)), PointingHand);
+    Ok(())
+}
+
+#[test]
 fn a_queue_that_changes_during_a_drag_never_moves_another_prompt() -> Result<()> {
     type Change = fn(&mut App);
     let sent: Change = |app| drop(app.desk.session_mut().queue.pop_front());
@@ -207,7 +312,7 @@ fn a_queue_that_changes_during_a_drag_never_moves_another_prompt() -> Result<()>
     for (change, expected) in [(sent, "two three four"), (replaced, "two three four new")] {
         let (_dir, mut app, ctx) = waiting("one two three four")?;
         let (at, step) = grip(&mut app, &ctx, "four");
-        let to = at - vec2(0., step);
+        let to = at - vec2(0., 2. * step);
         hold(&mut app, &ctx, at, to - at);
         change(&mut app);
         next(&mut app, &ctx, vec![primary(to, false)]);

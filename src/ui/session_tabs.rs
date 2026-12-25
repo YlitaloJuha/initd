@@ -383,7 +383,9 @@ impl App {
                                         )
                                     });
                                     let tab = tab
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .on_hover_cursor(
+                                            order.cursor(n, egui::CursorIcon::PointingHand),
+                                        )
                                         .on_hover_ui(|ui| {
                                             ui.strong(s.name());
                                             for (state, _) in &states {

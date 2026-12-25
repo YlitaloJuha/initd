@@ -1974,7 +1974,12 @@ pub(super) fn scroll_speed(input: &mut egui::RawInput, percent: u16) {
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &Context, raw_input: &mut egui::RawInput) {
-        motion::reorder::escape(ctx, raw_input);
+        // Windows reports the button also when it goes up outside. The tests have
+        // no real button.
+        #[cfg(all(target_os = "macos", not(test)))]
+        motion::reorder::watch(ctx, raw_input, webview::button_down);
+        #[cfg(any(not(target_os = "macos"), test))]
+        motion::reorder::watch(ctx, raw_input, || true);
         scroll_speed(raw_input, self.desk.appearance.scroll);
         // Taken out here, or a press would move the caret of the text below it.
         use egui::PointerButton::{Extra1, Extra2};
