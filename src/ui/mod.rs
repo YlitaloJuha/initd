@@ -435,8 +435,8 @@ impl App {
         });
     }
     fn changed(&mut self, ctx: &Context) {
-        self.save_at
-            .get_or_insert_with(|| Instant::now() + Duration::from_millis(650));
+        let due = Instant::now() + Duration::from_millis(650);
+        self.save_at = Some(self.save_at.map_or(due, |t| t.min(due)));
         ctx.request_repaint_after(Duration::from_millis(700));
     }
     /// Save in the background, as soon as any earlier save has ended.
@@ -465,7 +465,9 @@ impl App {
             && !self.jobs.is_empty()
         {
             // A running turn can be silent for long after it named its conversation.
-            self.changed(ctx);
+            let wait = Duration::from_secs(5);
+            self.save_at.get_or_insert_with(|| Instant::now() + wait);
+            ctx.request_repaint_after(wait);
         }
     }
     /// Save and wait for it, before something that relies on it.
@@ -1403,7 +1405,7 @@ impl App {
         if self.store.saving() {
             return false;
         }
-        if std::mem::take(&mut job.paired) {
+        if job.paired {
             self.background_jobs.remove(&guest);
         }
         job.give_back(s);

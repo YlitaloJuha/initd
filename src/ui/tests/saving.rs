@@ -199,7 +199,9 @@ fn a_running_turn_saves_its_conversation_once_there_is_room() -> Result<()> {
     // The provider says nothing more, but a restart must find the conversation.
     std::fs::remove_dir(blocked)?;
     let index = app.store.dir.join("sessions.json");
-    let end = Instant::now() + Duration::from_secs(5);
+    assert!(app.save_at.is_some_and(|t| t > Instant::now()));
+    app.save_at = Some(Instant::now());
+    let end = Instant::now() + Duration::from_secs(20);
     while !std::fs::read_to_string(&index)?.contains("claude-thread") {
         assert!(Instant::now() < end, "never saved");
         app.dispatch(&ctx);
@@ -227,5 +229,46 @@ fn a_turn_that_never_began_is_not_named_beside_another() -> Result<()> {
     until(&mut app, &ctx, |a| !a.jobs.contains_key(&1));
     assert_eq!(app.desk.session().queue.len(), 1);
     assert_eq!(app.jobs[&0].beside, [""; 0]);
+    Ok(())
+}
+
+#[test]
+fn an_edit_does_not_wait_for_the_retry_of_a_failed_save() -> Result<()> {
+    let (_f, _dir, mut app, ctx) = stand_in()?;
+    let far = Instant::now() + Duration::from_secs(60);
+    app.save_at = Some(far);
+    app.changed(&ctx);
+    let first = app.save_at.unwrap();
+    assert!(first < far);
+    thread::sleep(Duration::from_millis(5));
+    app.changed(&ctx);
+    assert_eq!(app.save_at, Some(first), "typing never puts a save off");
+    Ok(())
+}
+
+#[test]
+fn the_window_wakes_up_when_a_save_has_ended() -> Result<()> {
+    let (_f, _dir, mut app, ctx) = stand_in()?;
+    assert!(app.save_now());
+    let (entered, resume) = app.store.hold_publication();
+    app.save_soon(&ctx);
+    // Only a window at rest needs to be woken.
+    let end = Instant::now() + Duration::from_secs(20);
+    let mut time = 1.;
+    while render(&mut app, &ctx, [990, 650], time).viewport_output[&egui::ViewportId::ROOT]
+        .repaint_delay
+        .is_zero()
+    {
+        assert!(Instant::now() < end, "the window never rests");
+        time += 0.1;
+    }
+    entered.recv_timeout(Duration::from_secs(5))?;
+    let (woken, wake) = mpsc::channel();
+    ctx.set_request_repaint_callback(move |_| {
+        let _ = woken.send(());
+    });
+    assert!(wake.try_recv().is_err());
+    resume.send(())?;
+    wake.recv_timeout(Duration::from_secs(5))?;
     Ok(())
 }

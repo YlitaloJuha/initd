@@ -456,6 +456,7 @@ impl Job {
 
     /// The message is on disk, so the provider can have it. Whether the turn ended at once.
     pub fn begin(&mut self, s: &mut Session) -> bool {
+        self.started = Instant::now();
         let Some(Err(e)) = self.held.take().map(|held| (held.start)()) else {
             return false;
         };

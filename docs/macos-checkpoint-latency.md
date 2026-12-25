@@ -39,6 +39,6 @@ Saving no longer holds up the window when a turn starts or ends, on any system. 
 
 - **One batch.** The UI thread serializes the new rows, large results and index. A thread writes them in the old publication order, with the same flushes. The cursors and the desk change only once the index is published, so a failed batch is simply built again.
 - **A turn waits for its message.** The chat shows the turn at once and it can be stopped, but the provider gets nothing until the cursor covers the message. If the save fails, the message leaves the history and the prompt returns to the front of the paused queue. This also covers follow-ups to background work and both participants of a group chat.
-- **Still waited for.** Closing the window, steering, `/clear` in an idle chat, worktrees and Sleep settings save before they go on.
+- **Still waited for.** Closing the window, steering, `/clear` ahead of a held queue, worktrees and Sleep settings save before they go on.
 
 Median of 200 saves in a release build on the same Mac, idle, with 20 sessions of 250 rows and about 2 KB per new row: the UI thread was held up for 16.0 ms before and 0.17 ms after (p95 19.3 to 22.0 ms and 0.19 to 0.20 ms over three runs). The save itself still takes about 15.6 ms.
