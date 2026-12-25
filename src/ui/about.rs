@@ -3,7 +3,7 @@ use super::*;
 const GITHUB: &str = "https://github.com/YlitaloJuha/initd";
 
 /// Every text that has to come with the app.
-const LICENSES: [(&str, &str, &str); 4] = [
+const LICENSES: [(&str, &str, &str); 5] = [
     ("initd", "MIT", include_str!("../../LICENSE")),
     (
         "JetBrains Mono",
@@ -12,6 +12,11 @@ const LICENSES: [(&str, &str, &str); 4] = [
     ),
     ("Inter", "Font", include_str!("../../licenses/Inter.txt")),
     ("Lucide", "Icons", include_str!("../../licenses/Lucide.txt")),
+    (
+        "Noto Emoji",
+        "Font",
+        include_str!("../../licenses/NotoEmoji.txt"),
+    ),
 ];
 
 pub(super) fn show(app: &mut App, ui: &mut Ui, ctx: &Context) {

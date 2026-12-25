@@ -201,7 +201,9 @@ fn fonts(ctx: &Context) {
         FontTweak,
     };
     let mut defs = FontDefinitions::default();
-    // egui's fallbacks, less the characters that a font before them always has.
+    // egui's fallbacks with a newer Noto Emoji, less the characters that a font before
+    // them always has. egui draws each character by itself, so in this Noto Emoji what
+    // only changes an emoji, as a skin tone does, has no width and no picture.
     let both = [Monospace, Proportional];
     for (name, data, scale, families) in [
         (
@@ -218,7 +220,7 @@ fn fonts(ctx: &Context) {
         ),
         (
             "NotoEmoji-Regular",
-            epaint_default_fonts::NOTO_EMOJI_REGULAR,
+            include_bytes!("../../assets/fonts/NotoEmoji-Regular.ttf").as_slice(),
             0.81,
             &both,
         ),

@@ -1050,12 +1050,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "epaint_default_fonts"
-version = "0.33.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5c4fbe202b6578d3d56428fa185cdf114a05e49da05f477b3c7f0fbb221f1862"
-
-[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1650,7 +1644,6 @@ dependencies = [
  "block2 0.6.2",
  "directories",
  "eframe",
- "epaint_default_fonts",
  "fs2",
  "ignore",
  "image",
@@ -1679,6 +1672,7 @@ dependencies = [
  "tree-sitter-python",
  "tree-sitter-rust",
  "tree-sitter-typescript",
+ "unicode-segmentation",
  "url",
  "uuid",
  "vt100",

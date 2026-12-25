@@ -12,7 +12,6 @@ arboard = { version = "3", default-features = false, features = ["image-data"] }
 base64 = "0.22"
 jiff = "1"
 directories = "6"
-epaint_default_fonts = "0.33"
 fs2 = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 ignore = "0.4"
@@ -27,6 +26,7 @@ sha2 = "0.10"
 shell-words = "1"
 similar = "2"
 tempfile = "3"
+unicode-segmentation = "1"
 uuid = { version = "1", features = ["v4"] }
 url = "2"
 walkdir = "2"
