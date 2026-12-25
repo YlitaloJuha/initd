@@ -1396,7 +1396,9 @@ impl App {
             {
                 guest.begin(s);
             }
-            return job.begin(s);
+            let ended = job.begin(s);
+            self.introduce(i);
+            return ended;
         }
         if self.store.saving() {
             return false;
@@ -1603,7 +1605,6 @@ impl App {
                 Job::hold(prepared, ctx.clone(), Some(Box::new(pending)))
             };
             self.jobs.insert(i, job);
-            self.introduce(i);
             self.start_save(ctx);
             ctx.request_repaint();
         }

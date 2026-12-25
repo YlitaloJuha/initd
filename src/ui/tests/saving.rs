@@ -208,3 +208,24 @@ fn a_running_turn_saves_its_conversation_once_there_is_room() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_turn_that_never_began_is_not_named_beside_another() -> Result<()> {
+    let (_f, _dir, mut app, ctx) = stand_in()?;
+    send(&mut app, &ctx, Provider::Claude, "native-stop")?;
+    until(&mut app, &ctx, |a| {
+        a.desk
+            .session()
+            .thread(Provider::Claude, false)
+            .id
+            .is_some()
+    });
+    saved_soon(&mut app, &ctx);
+    app.desk.new_session(true);
+    block(&app)?;
+    send(&mut app, &ctx, Provider::Codex, "Draft a review")?;
+    until(&mut app, &ctx, |a| !a.jobs.contains_key(&1));
+    assert_eq!(app.desk.session().queue.len(), 1);
+    assert_eq!(app.jobs[&0].beside, [""; 0]);
+    Ok(())
+}
