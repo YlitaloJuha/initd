@@ -96,12 +96,10 @@ fn a_pull_request_is_created_only_by_the_button_and_with_what_the_fields_say() -
     label_pos(&out, "Title and description are not checked for keys");
     fill(&mut app, &ctx, "Title", ", tested");
     press(&mut app, &ctx, SIZE, "Draft");
-    press(
-        &mut app,
-        &ctx,
-        SIZE,
-        "People who maintain acme/shop may push to this branch",
-    );
+    let secrets = "Through workflows they may also reach the fork's secrets.";
+    let tick = "Let maintainers of acme/shop push to this branch";
+    assert!(!shows(&now(&mut app, &ctx, SIZE), secrets));
+    label_pos(&press(&mut app, &ctx, SIZE, tick), secrets);
     assert!(sent(&gh).is_empty());
     press(&mut app, &ctx, SIZE, "Create pull request");
     wait_for(&mut app, &ctx, "Open #42");
@@ -116,7 +114,7 @@ fn a_pull_request_is_created_only_by_the_button_and_with_what_the_fields_say() -
         (&body["draft"], &body["base"]),
         (&json!(true), &json!("main"))
     );
-    assert_eq!(body["maintainer_can_modify"], false);
+    assert_eq!(body["maintainer_can_modify"], true);
     // The form is gone, and the page is one click away.
     assert!(!shows(&now(&mut app, &ctx, SIZE), "Create pull request"));
     let link = opens(&mut app, &ctx, "Open #42");
@@ -130,6 +128,20 @@ fn a_pull_request_is_created_only_by_the_button_and_with_what_the_fields_say() -
     app.open_push(&ctx, shop);
     let out = wait_for(&mut app, &ctx, "Open on GitHub");
     assert!(!mentions(&out, "#42"));
+    Ok(())
+}
+
+/// They could change the workflows of the fork, and those can read its secrets.
+#[test]
+fn maintainers_may_push_only_after_a_tick() -> Result<()> {
+    let (dir, shop, mut app, ctx) = pushed(GITHUB)?;
+    let answers = vec![(THERE, 0, json!([])), (MAKE, 0, pull("open", "1"))];
+    let gh = gh(&mut app, dir.path(), answers)?;
+    app.open_push(&ctx, shop);
+    wait_for(&mut app, &ctx, "Create pull request");
+    press(&mut app, &ctx, SIZE, "Create pull request");
+    wait_for(&mut app, &ctx, "Open #42");
+    assert_eq!(sent(&gh)[0].1["maintainer_can_modify"], false);
     Ok(())
 }
 

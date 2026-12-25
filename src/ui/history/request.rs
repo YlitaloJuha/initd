@@ -37,8 +37,6 @@ impl Form {
         if self.branch != branch {
             *self = Self {
                 branch: branch.into(),
-                // As on the page of the host.
-                edits: true,
                 ..Self::default()
             };
         }
@@ -335,8 +333,12 @@ impl Section {
         });
         let into = page.into.get(form.into).unwrap_or(&page.repo).clone();
         if tool && kind.shares_branch() && into != page.repo {
-            let text = format!("People who maintain {} may push to this branch", into.name);
+            let text = format!("Let maintainers of {} push to this branch", into.name);
             ui.add_enabled(idle, egui::Checkbox::new(&mut form.edits, text));
+            if form.edits {
+                let text = "Through workflows they may also reach the fork's secrets.";
+                ui.colored_label(colors().warn, text);
+            }
         }
         let held = self
             .held
