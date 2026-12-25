@@ -436,6 +436,20 @@ fn recent_files_are_bounded_and_move_reopened_files_to_the_top() {
     assert_eq!(files, ["two", "four", "three"].map(PathBuf::from));
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn browser_settings_end_with_the_button_that_clears_its_data() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let size = [1100, 900];
+    app.dock.loaded_browser("https://example.org/");
+    let out = settled(&mut app, &ctx, size, 0.);
+    let out = click(&mut app, &ctx, size, button_pos(&out, "Browser settings"));
+    let clear = label_pos(&out, "Clear browser data…");
+    assert!(clear.y > label_pos(&out, "Brave").y);
+    Ok(())
+}
+
 #[test]
 fn browser_settings_persist_and_plain_text_searches_only_on_submit() -> Result<()> {
     use crate::store::SearchEngine;

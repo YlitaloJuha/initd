@@ -797,6 +797,8 @@ impl Browser {
                         app.changed(ui.ctx());
                     }
                 }
+                #[cfg(target_os = "macos")]
+                clear::show(ui);
             });
         });
         enabled != granted

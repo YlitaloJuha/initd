@@ -2,6 +2,8 @@
 //! A browser grant belongs to one visible tab and one main conversation.
 mod annotation;
 mod browser;
+#[cfg(target_os = "macos")]
+mod clear;
 mod commands;
 mod launcher;
 pub(super) mod preview;

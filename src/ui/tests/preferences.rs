@@ -773,7 +773,7 @@ pub(super) fn pictures(
 ) -> Result<()> {
     let (size, small) = ([1100, 720], [790, 570]);
     for (scheme, end) in [(Scheme::Dark, ""), (Scheme::Light, "-light")] {
-        let (_dir, mut app, _) = app()?;
+        let (_dir, mut app, clicks) = app()?;
         app.desk.appearance.scheme = scheme;
         app.changed(ctx);
         let mut shot = |app: &mut App, name: &str| -> Result<()> {
@@ -863,6 +863,13 @@ pub(super) fn pictures(
             notifications::attach(&mut app, true);
             shot(&mut app, "notifications-blocked")?;
         }
+        app.dialog = Dialog::None;
+        clicks.enable_accesskit();
+        app.dock.loaded_browser("https://example.org/");
+        let out = settled(&mut app, &clicks, size, 0.);
+        let settings = button_pos(&out, "Browser settings");
+        click(&mut app, &clicks, size, settings);
+        shot(&mut app, "browser")?;
     }
     Ok(())
 }

@@ -21,32 +21,6 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, ctx: &Context) {
         ui.set_width(ui.available_width());
         app.initd_settings(ui, ctx);
     });
-    #[cfg(target_os = "macos")]
-    {
-        ui.add_space(4.);
-        let key = egui::Id::new("web data removal status");
-        let status = ui.ctx().data(|d| d.get_temp::<String>(key));
-        ui.horizontal(|ui| {
-        if ui.add_enabled(status.as_deref() != Some("Clearing…"), egui::Button::new("Clear browser data…")).clicked()
-            && rfd::MessageDialog::new()
-                .set_title("Clear initd browser data?")
-                .set_description("Close all browser tabs first. This permanently removes cookies and website data from initd’s browser and signs you out of sites. Your projects and chat history stay on disk.")
-                .set_buttons(rfd::MessageButtons::YesNo).show() == rfd::MessageDialogResult::Yes {
-            let ctx=ui.ctx().clone();
-            ctx.data_mut(|d| d.insert_temp(key,"Clearing…".to_owned()));
-            if let Err(e) = crate::store::Store::path().and_then(|dir|
-                webview::clear_website_data(&dir.join(webview::PROFILE), move || {
-                    ctx.data_mut(|d| d.insert_temp(key,"Browser data cleared".to_owned()));
-                    ctx.request_repaint();
-                })) {
-                ui.ctx().data_mut(|d|d.insert_temp(key,format!("Could not clear website data: {e}")));
-            }
-        }
-        if let Some(message) = status {
-            ui.add(egui::Label::new(&message).truncate()).on_hover_text(message);
-        }
-        });
-    }
     ui.spacing_mut().item_spacing.y = 4.;
     ui.add_space(4.);
     ui.separator();
