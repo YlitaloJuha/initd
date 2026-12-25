@@ -45,6 +45,12 @@ fn sums(app: &App) -> Option<[usize; 3]> {
     last(app).map(|c| [c.files, c.added, c.removed])
 }
 
+/// What a screen reader calls the row under the last reply.
+fn row(app: &App) -> String {
+    let [files, added, removed] = sums(app).unwrap();
+    format!("{files} files changed +{added} −{removed}")
+}
+
 /// Every file with its content and time.
 fn all(dir: &Path) -> BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)> {
     let files = walkdir::WalkDir::new(dir).into_iter().flatten();
@@ -107,7 +113,8 @@ fn a_reply_shows_only_what_it_changed_itself() -> Result<()> {
         wait_while(&mut app, &ctx, |app| {
             app.explorer.get(&0).is_some_and(|e| e.loading)
         });
-        let out = press(&mut app, &ctx, SIZE, "3 files changed");
+        // A screen reader says all that the row shows.
+        let out = press(&mut app, &ctx, SIZE, "3 files changed +2 −2");
         assert!(mentions(&out, &format!("{}   ·   ", p.name())));
         wait_for(&mut app, &ctx, "Changed files   3");
         press(&mut app, &ctx, SIZE, "src/cart.ts");
@@ -242,7 +249,7 @@ fn another_chat_in_the_same_folder_is_named() -> Result<()> {
     )?;
     until(&mut app, &ctx, |a| !a.jobs.contains_key(&1));
     assert_eq!(app.jobs[&0].beside, ["“Rounding”"]);
-    press(&mut app, &ctx, SIZE, "1 file changed");
+    press(&mut app, &ctx, SIZE, "1 file changed +1");
     wait_for(
         &mut app,
         &ctx,
@@ -258,7 +265,7 @@ fn the_view_names_the_prompt_and_not_a_later_correction() -> Result<()> {
     let mut steer = Entry::output("You · Steered Claude", "Yes, go on");
     steer.input = true;
     app.desk.session_mut().history.insert(1, steer);
-    let out = press(&mut app, &ctx, SIZE, "1 file changed");
+    let out = press(&mut app, &ctx, SIZE, "1 file changed +1");
     assert!(mentions(&out, "   ·   “sh echo x > a.txt”"));
     Ok(())
 }
@@ -414,11 +421,11 @@ fn a_turn_never_waits_long_or_fails_because_of_the_copies() -> Result<()> {
     }
     run(&mut app, &ctx, p, "echo 3 | tee a.txt b.txt")?;
     wait_while(&mut app, &ctx, |_| copies.exists());
-    press(&mut app, &ctx, SIZE, "1 file changed");
+    press(&mut app, &ctx, SIZE, "1 file changed +1");
     let gone = "initd deleted its copies for this reply, so its changes cannot be shown any more.";
     wait_for(&mut app, &ctx, gone);
     press(&mut app, &ctx, SIZE, "Close");
-    press(&mut app, &ctx, SIZE, "2 files changed");
+    press(&mut app, &ctx, SIZE, "2 files changed +2 −1");
     wait_for(&mut app, &ctx, "+3");
     Ok(())
 }
@@ -504,7 +511,7 @@ fn an_undo_and_its_undo_bring_back_exactly_what_was_there() -> Result<()> {
     wait_while(&mut app, &ctx, |app| app.explorer[&0].docs.is_empty());
     let after = disk(&shop);
     let git = all(&shop.join(".git"));
-    let row = format!("{} files changed", last(&app).unwrap().files);
+    let row = row(&app);
     press(&mut app, &ctx, SIZE, &row);
     wait_for(&mut app, &ctx, "Changed files   12");
     let out = ask(&mut app, &ctx);
@@ -596,7 +603,7 @@ fn an_undo_never_touches_what_is_no_longer_the_work_of_the_reply() -> Result<()>
     wait_while(&mut app, &ctx, |app| app.explorer[&0].docs.is_empty());
     app.explorer.get_mut(&0).unwrap().docs[0].edit(|text| text.push_str("mine\n"));
 
-    let row = format!("{} files changed", last(&app).unwrap().files);
+    let row = row(&app);
     press(&mut app, &ctx, SIZE, &row);
     wait_for(&mut app, &ctx, "Undo these changes…");
     // The list is long, so it is read from the plan itself.
@@ -680,7 +687,7 @@ fn an_undo_waits_for_agents_and_can_be_tried_again() -> Result<()> {
         "echo after | tee docs.md locked/a.txt",
     )?;
     app.desk.session_mut().title = "Cart totals".into();
-    press(&mut app, &ctx, SIZE, "2 files changed");
+    press(&mut app, &ctx, SIZE, "2 files changed +2 −2");
     wait_for(&mut app, &ctx, "Undo these changes…");
 
     // The second click of a double-click lands on the button that confirms.
@@ -726,7 +733,7 @@ fn an_undo_waits_for_agents_and_can_be_tried_again() -> Result<()> {
     }
     fs::write(copies.join("changes.json"), record)?;
     press(&mut app, &ctx, SIZE, "Close");
-    press(&mut app, &ctx, SIZE, "2 files changed");
+    press(&mut app, &ctx, SIZE, "2 files changed +2 −2");
     let some = "This was cut short, so only some of the files were put back.";
     wait_for(&mut app, &ctx, some);
     wait_for(&mut app, &ctx, "Put them back");
@@ -774,7 +781,8 @@ pub(super) fn shots(draw: provider_messages::Draw) -> Result<()> {
             changes.others = vec!["../notes.md".into()];
             changes.beside = vec!["“Move the storefront to the new checkout service”".into()];
             draw(&mut app, "row-")?;
-            press(&mut app, &ctx, size, "4 files changed");
+            let row = row(&app);
+            press(&mut app, &ctx, size, &row);
             wait_for(&mut app, &ctx, "Changed files   4");
             press(&mut app, &ctx, size, "src/checkout.ts");
             wait_for(&mut app, &ctx, "+++ b/src/checkout.ts");

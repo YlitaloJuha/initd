@@ -778,14 +778,17 @@ fn reply(
 /// Opens what changed on disk during the turn.
 fn changed(ui: &mut Ui, changes: &model::Changes, action: &mut Option<Action>) {
     let files = format!("{} changed", model::count(changes.files, "file"));
-    let lines = [
-        (format!("+{}", changes.added), changes.added, colors().good),
-        (
-            format!("−{}", changes.removed),
-            changes.removed,
-            colors().red,
-        ),
-    ];
+    let mut parts = vec![(files, colors().fg)];
+    for (sign, lines, ink) in [
+        ("+", changes.added, colors().good),
+        ("−", changes.removed, colors().red),
+    ] {
+        if lines > 0 {
+            parts.push((format!("{sign}{lines}"), ink));
+        }
+    }
+    let name = parts.iter().map(|(text, _)| text.as_str());
+    let name = name.collect::<Vec<_>>().join(" ");
     let (r, resp) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.), egui::Sense::click());
     let base = mix(colors().canvas, colors().accent, 0.045);
@@ -795,13 +798,11 @@ fn changed(ui: &mut Ui, changes: &model::Changes, action: &mut Option<Action>) {
     let mut at = r.left_center() + egui::vec2(16., 0.);
     Icon::Pencil.draw(&p, at, 14., colors().muted);
     at.x += 11.;
-    for (text, count, ink) in [(files.clone(), 1, colors().fg)].into_iter().chain(lines) {
-        if count > 0 {
-            let text = p.text(at, egui::Align2::LEFT_CENTER, text, font.clone(), ink);
-            at.x = text.right() + 9.;
-        }
+    for (text, ink) in parts {
+        let text = p.text(at, egui::Align2::LEFT_CENTER, text, font.clone(), ink);
+        at.x = text.right() + 9.;
     }
-    let resp = art::named(resp, &files).on_hover_text("See what changed during this reply");
+    let resp = art::named(resp, &name).on_hover_text("See what changed during this reply");
     if resp.clicked() {
         *action = Some(Action::Changes(changes.id.clone()));
     }
