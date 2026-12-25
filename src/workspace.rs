@@ -1,4 +1,5 @@
 pub(crate) mod commit;
+pub(crate) mod glance;
 pub mod history;
 pub(crate) mod projects;
 pub(crate) mod replace;

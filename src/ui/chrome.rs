@@ -14,7 +14,7 @@ pub(super) fn line(p: &egui::Painter, rect: Rect, text: &str, font: FontId, colo
     fitted(p, rect, job, color);
 }
 
-fn fitted(p: &egui::Painter, rect: Rect, mut job: LayoutJob, color: Color32) {
+pub(super) fn fitted(p: &egui::Painter, rect: Rect, mut job: LayoutJob, color: Color32) {
     if rect.width() < 5. {
         return;
     }

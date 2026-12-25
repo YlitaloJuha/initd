@@ -17,6 +17,8 @@ mod compose;
 mod diff_comments;
 mod find;
 mod find_text;
+#[cfg(unix)]
+mod info;
 mod jump;
 mod keys;
 mod layout;
@@ -2271,6 +2273,8 @@ fn previews() -> Result<()> {
             "review-count" => Some("+2 −0"),
             "review" | "review-light" | "review-small" => Some("+++ b/src/cart.ts"),
             "review-long" => Some("+++ b/src/shipping/rates/international-express.ts"),
+            "info-closed" => None,
+            _ if name.starts_with("info-") => Some("+6"),
             _ if name.starts_with("text-files") => Some("cart.rsshop/src"),
             _ => None,
         };
@@ -2688,6 +2692,10 @@ export function total(cart: Cart) {
     #[cfg(unix)]
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("comments-")) {
         return diff_comments::shots(&mut draw);
+    }
+    #[cfg(unix)]
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("info-")) {
+        return info::shots(&mut draw);
     }
     #[cfg(unix)]
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("reply-")) {

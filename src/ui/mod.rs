@@ -18,6 +18,7 @@ mod editor;
 mod find;
 mod hints;
 mod history;
+mod info;
 mod mascot;
 mod notices;
 mod onboarding;
@@ -100,6 +101,13 @@ enum Message {
     Looked(Vec<crate::review::Found>, Vec<String>),
     Restored(String, bool, Reply<workspace::turns::Outcome>),
     Plugins(Provider, plugins::Event),
+    /// How the folders and files of a chat look now, and when to look again.
+    Glanced(
+        String,
+        Vec<PathBuf>,
+        Box<workspace::glance::Glance>,
+        Duration,
+    ),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -319,6 +327,7 @@ pub struct App {
     macro_form: MacroForm,
     learning: skillopt::Learning,
     plugins: plugins::View,
+    info: info::Info,
     session_editor: session_labels::Editor,
     dialog: Dialog,
     documents: documents::Documents,
@@ -416,6 +425,7 @@ impl App {
             macro_form: Default::default(),
             learning: Default::default(),
             plugins: Default::default(),
+            info: Default::default(),
             schedule: ScheduleForm::default(),
             session_editor: Default::default(),
             dialog: Dialog::None,
@@ -730,6 +740,9 @@ impl App {
             match m {
                 Message::Trees(result) => self.tree_result(ctx, result),
                 Message::Plugins(p, event) => self.plugin_event(ctx, p, event),
+                Message::Glanced(id, folders, glance, pause) => {
+                    self.glanced((id, folders), *glance, pause)
+                }
                 Message::Committed(order, result) => self.committed(ctx, order, result),
                 Message::Looked(found, failed) => self.looked(ctx, &found, &failed),
                 Message::Restored(id, redo, result) => self.restored(ctx, &id, redo, result),

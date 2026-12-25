@@ -96,6 +96,11 @@ fn slides(file: &Path) -> bool {
     read.is_ok() && start == *b"PK\x03\x04"
 }
 
+/// The same for a file on disk, by its path in the project.
+pub(crate) fn holds_keys_on_disk(file: &Path, name: &Path) -> bool {
+    holds_keys(&slashes(name)) && !slides(file)
+}
+
 /// Length and hash of what files for keys hold, with the hash of each line. This stays in memory.
 type Keys = HashMap<(u64, String), Lines>;
 type Lines = HashSet<[u8; 32]>;
@@ -669,7 +674,7 @@ fn conclude(before: &[Shot], store: &Path) -> Result<Option<(Changes, Vec<PathBu
         let changed = !lines(&keys).is_subset(&lines(&found));
         repos.iter_mut().for_each(|r| r.keys_changed = changed);
         save(&dir, &repos)?;
-        let paths = all(&repos).map(|(r, f)| r.root.join(&f.path)).collect();
+        let paths = paths(&repos);
         Ok(Some((changes, paths)))
     });
     if result.is_err() {
@@ -821,6 +826,10 @@ pub(crate) fn rows(repos: &[Repo]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Where every file is, or was.
+pub(crate) fn paths(repos: &[Repo]) -> Vec<PathBuf> {
+    all(repos).map(|(r, f)| r.root.join(&f.path)).collect()
+}
 pub(crate) fn path(repos: &[Repo], n: usize) -> PathBuf {
     let (repo, file) = all(repos).nth(n).unwrap();
     repo.root.join(&file.path)

@@ -27,6 +27,8 @@ pub(in crate::ui) struct Draft {
     said: Option<Reply<String>>,
     /// A file to look at again before anything is committed.
     pub(super) again: Option<String>,
+    /// Puts the keyboard in the message.
+    write: bool,
 }
 
 impl Draft {
@@ -148,7 +150,11 @@ impl Draft {
                         .desired_rows(2)
                         .interactive(self.stop.is_none())
                         .hint_text("Commit message");
-                    art::field_name(&ui.add(field), "Commit message");
+                    let field = ui.add(field);
+                    art::field_name(&field, "Commit message");
+                    if std::mem::take(&mut self.write) {
+                        field.request_focus();
+                    }
                 });
         });
         let mut dismiss = false;
@@ -196,6 +202,16 @@ impl App {
             self.outbox.opened();
             self.dialog = Dialog::Review;
             self.review = Some(review);
+        }
+    }
+
+    /// The same view, with the keyboard in the commit message.
+    pub(in crate::ui) fn commit_file(&mut self, path: &Path) {
+        self.review_file(path);
+        if let Some(review) = &self.review
+            && let Some(draft) = self.drafts.get_mut(&review.root)
+        {
+            draft.write = true;
         }
     }
 
