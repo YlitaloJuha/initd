@@ -423,7 +423,7 @@ fn heard(view: &WKWebView, state: &State, event: &NSEvent) -> bool {
     if event.r#type() != NSEventType::KeyDown {
         let at = view.convertPoint_fromView(event.locationInWindow(), None);
         if view.mouse_inRect(at, view.bounds()) {
-            state.lead.end();
+            state.lead.hand_over();
         }
         return false;
     }

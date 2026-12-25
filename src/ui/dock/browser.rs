@@ -217,6 +217,19 @@ impl Look {
             label => format!("{kind}, in the page's words: {}", json!(label)),
         }
     }
+    /// Where a click leads, for a link and for a button that sends a form.
+    fn leads(&self) -> Option<String> {
+        let to = self.0["to"].as_str().filter(|to| !to.is_empty())?;
+        let what = if self.0["sends"] == true {
+            "Sends a form to"
+        } else {
+            "Leads to"
+        };
+        Some(format!(
+            "{what}: {}",
+            chrome::short(&outgoing(to, 4096), 400)
+        ))
+    }
 }
 
 /// What the user said yes to, beyond the action itself.
@@ -830,6 +843,7 @@ impl Browser {
             Ok(dest) => {
                 self.lead_ends();
                 if let Some(view) = &self.view {
+                    view.lead().hand_over();
                     view.navigate(&dest);
                 }
                 self.coming(dest);
@@ -1072,12 +1086,12 @@ impl Browser {
                 lines.push(page);
                 lines
             }
-            Task::Click { selector } => vec![
-                format!("Click on {place}"),
-                control(),
-                format!("Selector: {selector}"),
-                page,
-            ],
+            Task::Click { selector } => {
+                let mut lines = vec![format!("Click on {place}"), control()];
+                lines.extend(look.and_then(Look::leads));
+                lines.extend([format!("Selector: {selector}"), page]);
+                lines
+            }
             Task::Type { selector, text } => vec![
                 format!("Fill in a field on {place}"),
                 control(),

@@ -97,6 +97,12 @@ fn serve() -> Result<u16> {
                     "/sandbox" => format!(
                         "<!doctype html><title>sandbox</title><iframe sandbox src='http://localhost:{port}/framed'></iframe>"
                     ),
+                    "/object" => format!(
+                        "<!doctype html><title>object</title><object type='text/html' width=300 height=200 data='http://localhost:{port}/framed'></object>"
+                    ),
+                    "/embed" => format!(
+                        "<!doctype html><title>embed</title><embed type='text/html' width=300 height=200 src='http://localhost:{port}/framed'>"
+                    ),
                     "/none" => {
                         return write!(
                             socket,
@@ -430,6 +436,21 @@ fn probe(lab: &mut Lab) -> Result<()> {
     )?;
     let answer = ask(lab)?;
     ensure!(answer == r#"{"link":true,"guarded":true}"#, "{answer}");
+    // A card field in a page inside this one.
+    for kind in ["iframe src", "object type=text/html data"] {
+        lab.open("second")?;
+        lab.page(&format!(
+            "document.body.insertAdjacentHTML('beforeend', '<{kind}=/second>'); \
+             document.body.lastElementChild.id = 'inner'"
+        ))?;
+        lab.rest(Duration::from_millis(500));
+        let guarded = |answer: String| answer.contains(r#""guarded":true"#);
+        ensure!(!guarded(ask(lab)?), "{kind}");
+        lab.page(
+            "inner.contentDocument.body.innerHTML = '<input autocomplete=cc-number value=1>'",
+        )?;
+        ensure!(guarded(ask(lab)?), "{kind}: a card field was missed");
+    }
     Ok(())
 }
 
@@ -468,6 +489,15 @@ fn frames(lab: &mut Lab) -> Result<()> {
             "{path}: a frame that did not stay"
         );
     }
+    for path in ["object", "embed"] {
+        lab.open(path)?;
+        ensure!(
+            lab.framed.iter().any(|at| at.starts_with(&other)),
+            "{path}: {:?}",
+            lab.framed
+        );
+        ensure!(lab.check(Duration::from_secs(20))?.foreign, "{path}");
+    }
     lab.open("second")?;
     ensure!(lab.framed.is_empty(), "the frames of the page before");
     Ok(())
@@ -477,33 +507,46 @@ fn frames(lab: &mut Lab) -> Result<()> {
 fn controls(lab: &mut Lab) -> Result<()> {
     lab.open("second")?;
     lab.page(
-        "document.body.insertAdjacentHTML('beforeend', '<button id=pay onclick=\"document.title += 1\"><svg><title>Eye</title></svg> Show\\n   password</button><label>Your name <input id=name></label><input type=submit id=send value=Send aria-label=Search>'); \
+        "document.body.insertAdjacentHTML('beforeend', '<button id=pay onclick=\"document.title += 1\"><svg><title>Eye</title></svg> Show\\n   password</button><label>Your name <input id=name></label><input type=submit id=send value=Send aria-label=Search>\
+         <p onclick=\"event.preventDefault(); document.title += 1\"><a id=away href=\"/next?q=1\"><b id=inner>Next</b></a></p>\
+         <form id=form action=\"/save\" onsubmit=\"event.preventDefault(); document.title += 1\"><input name=action><input name=getAttribute><button id=save>Save</button><button id=other formaction=\"/other\">Other</button><button id=plain type=button>Plain</button></form>'); \
          document.querySelectorAll = () => [document.body]; HTMLElement.prototype.click = () => {}",
     )?;
     let look =
         |lab: &mut Lab, selector: &str| lab.action(&json!({"action":"look", "selector":selector}));
+    let port = lab.port;
+    let at = |path: &str| format!("http://127.0.0.1:{port}{path}");
     for (selector, seen) in [
-        (
-            "#pay",
-            json!({"kind":"button", "label":"Show password · Eye"}),
-        ),
-        ("#name", json!({"kind":"text field", "label":"Your name"})),
-        ("#send", json!({"kind":"button", "label":"Send · Search"})),
+        ("#pay", json!(["button", "Show password · Eye", "", false])),
+        ("#name", json!(["text field", "Your name", "", false])),
+        ("#send", json!(["button", "Send · Search", "", false])),
+        ("#away", json!(["link", "Next", at("/next?q=1"), false])),
+        ("#inner", json!(["", "Next", at("/next?q=1"), false])),
+        ("#save", json!(["button", "Save", at("/save"), true])),
+        ("#other", json!(["button", "Other", at("/other"), true])),
+        ("#plain", json!(["button", "Plain", "", false])),
     ] {
         let found = look(lab, selector)?;
+        let found = json!([found["kind"], found["label"], found["to"], found["sends"]]);
         ensure!(found == seen, "{selector}: {found}");
     }
     ensure!(look(lab, "#none")?["error"].is_string());
-    let click = |look: &Value| json!({"action":"click", "selector":"#pay", "look":look});
-    for change in [
-        "pay.outerHTML = pay.outerHTML",
-        "pay.innerText = 'Delete everything'",
-        "pay.setAttribute('aria-label', 'Search')",
+    let click =
+        |selector: &str, look: &Value| json!({"action":"click", "selector":selector, "look":look});
+    for (selector, change) in [
+        ("#pay", "pay.outerHTML = pay.outerHTML"),
+        ("#pay", "pay.innerText = 'Delete everything'"),
+        ("#pay", "pay.setAttribute('aria-label', 'Search')"),
+        ("#away", "away.href = '/next?q=2'"),
+        ("#inner", "away.href = 'https://elsewhere.test/'"),
+        ("#save", "form.setAttribute('action', '/delete')"),
+        ("#save", "save.setAttribute('formaction', '/remove')"),
+        ("#plain", "plain.type = 'submit'"),
     ] {
-        let seen = look(lab, "#pay")?;
+        let seen = look(lab, selector)?;
         let before = lab.page("return document.title")?;
         lab.page(change)?;
-        let answer = lab.action(&click(&seen))?;
+        let answer = lab.action(&click(selector, &seen))?;
         let error = answer["error"].as_str().unwrap_or_default();
         ensure!(error.contains("changed after"), "{change}: {answer}");
         ensure!(
@@ -511,12 +554,17 @@ fn controls(lab: &mut Lab) -> Result<()> {
             "{change}: clicked"
         );
     }
-    let seen = look(lab, "#pay")?;
-    let before = lab.page("return document.title")?;
-    ensure!(lab.action(&click(&seen))?["clicked"] == true);
-    ensure!(lab.page("return document.title")? != before, "no click");
-    // One yes is one click.
-    ensure!(lab.action(&click(&seen))?["error"].is_string());
+    for selector in ["#pay", "#away", "#save"] {
+        let seen = look(lab, selector)?;
+        let before = lab.page("return document.title")?;
+        ensure!(lab.action(&click(selector, &seen))?["clicked"] == true);
+        ensure!(
+            lab.page("return document.title")? != before,
+            "{selector}: no click"
+        );
+        // One yes is one click.
+        ensure!(lab.action(&click(selector, &seen))?["error"].is_string());
+    }
     Ok(())
 }
 
@@ -547,6 +595,8 @@ fn opened_page(lab: &mut Lab) -> Result<()> {
     };
     lab.until(|lab| !chat(lab));
     ensure!(!chat(lab), "the page never had the keyboard");
+    // Back, Reload and the Agent switch end the lead. The user is still in the chat.
+    lab.view.lead().end();
     ensure!(!lab.key()? && chat(lab), "a key went to the opened page");
     // The user goes on in the page. A real click also gives it the keyboard.
     lab.press_mouse()?;

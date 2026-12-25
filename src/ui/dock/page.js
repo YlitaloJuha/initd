@@ -21,6 +21,26 @@
             const line = (text || "").replace(/\s+/g, " ").trim();
             return line.length > 80 ? line.slice(0, 80) + "…" : line;
         };
+        // Where a click leads by itself: the address of a link or of the form
+        // that it sends. The page's own code can still do something else.
+        const leads = el => {
+            // A form can hide its own properties behind the names of its fields.
+            const read = (from, name) => Element.prototype.getAttribute.call(from, name);
+            const near = el.closest("a,area,button,input,summary,label");
+            const at = near?.matches("label") ? near.control : near;
+            if (!at) return {to: "", sends: false};
+            const full = address => {
+                try { return new URL(address, at.baseURI).href; } catch { return address; }
+            };
+            if (at.matches("a,area")) {
+                const address = read(at, "href") ?? read(at, "xlink:href");
+                return {to: address === null ? "" : full(address), sends: false};
+            }
+            const form = at.matches("button,input") && ["submit", "image"].includes(at.type) ? at.form : null;
+            if (!form) return {to: "", sends: false};
+            const address = read(at, "formaction") || read(form, "action");
+            return {to: address ? full(address) : location.href, sends: true};
+        };
         const describe = el => {
             const pressed = "input[type=button],input[type=submit],input[type=reset],input[type=image]";
             const kind = el.matches("a[href]") ? "link" :
@@ -31,7 +51,8 @@
                 el.getAttribute("aria-label"), el.getAttribute("placeholder"), el.title, el.alt,
                 ...[...el.labels || []].map(label => label.innerText),
                 ...[...el.querySelectorAll("img[alt],svg title")].map(inner => inner.alt || inner.textContent)];
-            return {kind, label: [...new Set(said.map(words).filter(Boolean))].slice(0, 4).join(" · ")};
+            return {kind, label: [...new Set(said.map(words).filter(Boolean))].slice(0, 4).join(" · "),
+                ...leads(el)};
         };
         const locator = el => {
             const parts = [];
@@ -94,7 +115,7 @@
                     return now;
                 }
                 // The page can put something else here while the user reads.
-                if (window.initdTarget !== el || now.kind !== request.look?.kind || now.label !== request.look?.label)
+                if (window.initdTarget !== el || Object.keys(now).some(key => now[key] !== request.look?.[key]))
                     return {error:"The control changed after the user was asked about it. Inspect the page again."};
                 window.initdTarget = null;
                 if (request.action === "click") {

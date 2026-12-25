@@ -34,7 +34,7 @@ fn page_script(url: &str, action: Value) -> String {
 /// An action on one control, after the look that a question needs.
 fn used(url: &str, mut action: Value, kind: &str, label: &str) -> String {
     let look = page_script(url, json!({"action":"look","selector":action["selector"]}));
-    action["look"] = json!({"kind":kind,"label":label});
+    action["look"] = json!({"kind":kind,"label":label,"to":"","sends":false});
     format!("[{look},{}][1]", page_script(url, action))
 }
 

@@ -132,7 +132,7 @@ say => {
                 // A page that may run no script sends no events, so there we cannot know.
                 if (el.value === el.defaultValue || heard && ![...typed.values()].includes(el.value)) filled = true;
                 else found();
-            } else if (el.localName === "iframe" || el.localName === "frame") {
+            } else if (["iframe", "frame", "object", "embed"].includes(el.localName)) {
                 let inside = null;
                 try { inside = el.contentDocument; } catch {}
                 const box = el.getBoundingClientRect();

@@ -58,7 +58,7 @@ const LEAD: Duration = Duration::from_secs(60);
 pub(super) struct Lead {
     leader: RefCell<Option<Leader>>,
     /// An agent acted while the keyboard was elsewhere, so the page may not
-    /// keep it until the user takes over.
+    /// keep it until [`Self::hand_over`].
     borrowed: Cell<bool>,
 }
 struct Leader {
@@ -80,6 +80,11 @@ impl Lead {
     /// The user acts on the page or the toolbar.
     pub(super) fn end(&self) {
         self.leader.take();
+    }
+    /// The user clicks in the page or opens an address, so the page may also
+    /// have the keyboard. A toolbar button says nothing about that.
+    pub(super) fn hand_over(&self) {
+        self.end();
         self.borrowed.set(false);
     }
     /// A stricter mode or another setting counts at once.

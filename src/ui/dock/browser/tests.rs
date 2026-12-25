@@ -652,6 +652,21 @@ fn a_question_names_the_site_first_and_shows_which_control() {
     )));
     assert_eq!(detail.lines().count(), 5);
 
+    // Where a link or a form leads comes before what the agent wrote.
+    for (sends, words) in [(false, "Leads to"), (true, "Sends a form to")] {
+        let to = format!("https://leads-to.test/?q={}\n", "x".repeat(3000));
+        let _asked = tab.ask(Task::Click {
+            selector: "#go".into(),
+        });
+        tab.look(json!({"kind":"link", "label":"Go", "to":to, "sends":sends}));
+        let detail = &tab.questions[0].detail;
+        let lines: Vec<_> = detail.lines().collect();
+        assert!(lines[2].starts_with(&format!("{words}: https://leads-to.test/?q=xxx")));
+        assert!(lines[2].ends_with('…') && lines[2].chars().count() < 450);
+        assert_eq!((lines[3], lines.len()), ("Selector: #go", 5));
+        tab.say(Said::Decline);
+    }
+
     // Whether a control exists says something about the page. Only an agent
     // that may read it hears of that without a question.
     let mut tab = Tab::on(&address);

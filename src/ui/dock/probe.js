@@ -9,7 +9,7 @@ link => {
             if (el.value && !["hidden", "submit", "button", "checkbox", "radio"].includes(el.type) &&
                 card.test(names.join(" "))) return true;
         }
-        for (const frame of root.querySelectorAll("iframe")) {
+        for (const frame of root.querySelectorAll("iframe,frame,object")) {
             // Null for a frame of another site, which stays unseen.
             if (frame.contentDocument && guarded(frame.contentDocument)) return true;
         }
