@@ -870,10 +870,14 @@ fn known_name(host: String) -> Option<(Kind, String)> {
 fn words_for(plan: &Plan, kind: Kind, base: &str, stop: &AtomicBool) -> Result<(String, String)> {
     const LISTED: usize = 50;
     let commits = plan.brings(base, stop)?;
-    let title = commits
-        .first()
-        .map_or(&plan.name, |(subject, _)| subject)
-        .clone();
+    // Hosts take about 250 letters.
+    const TITLE: usize = 200;
+    let title = commits.first().map_or(&plan.name, |(subject, _)| subject);
+    let mut title = visible(title, &[]);
+    if let Some((end, _)) = title.char_indices().nth(TITLE) {
+        title.truncate(end);
+        title.push('…');
+    }
     // Where the names are looked up in capitals or not, both are common.
     let folders: Vec<_> = kind
         .templates()
@@ -915,7 +919,8 @@ fn words_for(plan: &Plan, kind: Kind, base: &str, stop: &AtomicBool) -> Result<(
             lines.join("\n")
         }
     };
-    Ok((title, text))
+    // A hidden character could make it read as something else.
+    Ok((title, visible(&text, &['\n', '\t'])))
 }
 
 fn repo(api: &Api, path: &str, stop: &AtomicBool) -> Result<(Repo, Option<Repo>)> {
@@ -1108,12 +1113,13 @@ fn address(kind: Kind, order: &Order) -> (String, bool) {
     if title.is_empty() {
         return (start, false);
     }
-    let start = format!("{start}&{title}={}", value(&order.title));
-    let whole = format!("{start}&{text}={}", value(&order.text));
-    if whole.len() > LONGEST {
-        (start, true)
-    } else {
-        (whole, false)
+    let titled = format!("{start}&{title}={}", value(&order.title));
+    let whole = format!("{titled}&{text}={}", value(&order.text));
+    let short = |address: &String| address.len() <= LONGEST;
+    match () {
+        () if short(&whole) => (whole, false),
+        () if short(&titled) => (titled, true),
+        () => (start, true),
     }
 }
 

@@ -482,6 +482,10 @@ fn every_host_gets_its_own_form_in_the_browser() -> Result<()> {
     assert!(formed(&order).0.starts_with(start), "{}", formed(&order).0);
 
     // Too long for an address, but not lost.
+    let title = order.title.clone();
+    order.title = "ä".repeat(1000);
+    assert!(formed(&order).1 && !formed(&order).0.contains("title="));
+    order.title = title;
     order.text = "ä".repeat(1000);
     assert!(formed(&order).1 && !formed(&order).0.contains("body="));
     Ok(())
@@ -584,6 +588,19 @@ fn the_form_starts_with_the_commits_or_the_template_of_the_project() -> Result<(
     shop.git(&["add", "."])?;
     shop.commit("Add a template")?;
     assert_eq!(shop.look(Tools::default())?.text, "## Why\n");
+    Ok(())
+}
+
+#[test]
+fn a_commit_gives_no_endless_title_and_nothing_hidden() -> Result<()> {
+    let shop = Shop::new("git@github.com:mira/shop.git", "fix")?;
+    let message = format!("Fix \u{202e}{}\n\nOne\u{202e}\n\tTwo", "ä".repeat(9000));
+    shop.git(&["commit", "-q", "--amend", "--allow-empty", "-m", &message])?;
+    shop.git(&["push", "-qf", "../server", "HEAD"])?;
+    let page = shop.look(Tools::default())?;
+    assert!(page.title.starts_with("Fix \\u{202e}ä") && page.title.ends_with("ä…"));
+    assert_eq!(page.title.chars().count(), 201);
+    assert_eq!(page.text, "One\\u{202e}\n\tTwo");
     Ok(())
 }
 
