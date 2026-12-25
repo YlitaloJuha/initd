@@ -157,6 +157,83 @@ fn reasoning_with_few_steps_or_a_level_that_is_gone_can_still_be_set() -> Result
 }
 
 #[test]
+fn a_level_that_is_gone_does_not_pass_for_the_default() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    offer(&mut app, Provider::Claude, "Opus", &CLAUDE, Some("medium"));
+    app.desk.session_mut().order.profiles[0].effort = "ultra".into();
+    chooser(&ctx);
+    let out = settled(&mut app, &ctx, SIZE, 0.);
+    label_pos(&out, "Default · Medium");
+    label_pos(&out, "Ultra");
+    assert!(!shows(&out, "Medium"));
+    let slider = node(&out, "Reasoning").unwrap();
+    assert_eq!(
+        (slider.value(), slider.numeric_value()),
+        (Some("Ultra"), None)
+    );
+    // No level is near one without a place, so it starts from the lowest.
+    let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+    let slider = nodes.iter().find(|(_, n)| n.role() == Role::Slider);
+    let next = egui::accesskit::ActionRequest {
+        action: egui::accesskit::Action::Increment,
+        target: slider.unwrap().0,
+        data: None,
+    };
+    let next = vec![egui::Event::AccessKitActionRequest(next)];
+    frame(&mut app, &ctx, SIZE, 0.2, next);
+    assert_eq!(app.desk.session().order.profiles[0].effort, "low");
+    Ok(())
+}
+
+#[test]
+fn a_held_handle_does_not_go_on_with_another_provider_or_model() -> Result<()> {
+    for other in ["Codex models", "Sonnet"] {
+        let (_dir, mut app, ctx) = app()?;
+        ctx.enable_accesskit();
+        offer(
+            &mut app,
+            Provider::Codex,
+            "GPT-6.3",
+            &CLAUDE,
+            Some("medium"),
+        );
+        offer(&mut app, Provider::Claude, "Sonnet", &CLAUDE, None);
+        offer(&mut app, Provider::Claude, "Opus", &CLAUDE, None);
+        chooser(&ctx);
+        let out = settled(&mut app, &ctx, SIZE, 0.);
+        let at = |n| step(&out, "Reasoning", n, 5);
+        let nodes = &out.platform_output.accesskit_update.as_ref().unwrap().nodes;
+        let button = nodes.iter().find(|(_, n)| n.label() == Some(other));
+        let press = egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target: button.unwrap().0,
+            data: None,
+        };
+        let hold = [hover(at(1)), vec![primary(at(1), true)]].concat();
+        frame(&mut app, &ctx, SIZE, 0.2, hold);
+        let out = frame(&mut app, &ctx, SIZE, 0.3, hover(at(2)));
+        assert_eq!(node(&out, "Reasoning").unwrap().value(), Some("High"));
+        let press = vec![egui::Event::AccessKitActionRequest(press)];
+        frame(&mut app, &ctx, SIZE, 0.4, press);
+        let out = frame(&mut app, &ctx, SIZE, 0.5, hover(at(3)));
+        assert_eq!(node(&out, "Reasoning").unwrap().value(), Some("Default"));
+        frame(&mut app, &ctx, SIZE, 0.6, vec![primary(at(3), false)]);
+        render(&mut app, &ctx, SIZE, 0.7);
+        let order = &app.desk.session().order;
+        assert_ne!(
+            (order.primary(), order.profiles[0].model.as_str()),
+            (Provider::Claude, "opus")
+        );
+        assert!(
+            order.profiles.iter().all(|p| p.effort.is_empty()),
+            "{other}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn dragging_a_size_shows_it_at_once_and_saves_it_after_the_release() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     ctx.enable_accesskit();

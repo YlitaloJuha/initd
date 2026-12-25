@@ -361,7 +361,7 @@ fn row(
     (resp, toggled)
 }
 
-fn reasoning(ui: &mut Ui, profile: &mut model::Profile, model: Option<&model::Model>) {
+fn reasoning(ui: &mut Ui, p: Provider, profile: &mut model::Profile, model: Option<&model::Model>) {
     let default = model.and_then(|m| m.default_effort.as_deref()).map_or_else(
         || "Default".to_owned(),
         |e| format!("Default · {}", model::effort_name(e)),
@@ -395,7 +395,12 @@ fn reasoning(ui: &mut Ui, profile: &mut model::Profile, model: Option<&model::Mo
                 profile.effort.clone_from(only);
             }
         }
-        levels => scale(ui, profile, levels, m.default_effort.as_ref()),
+        // A handle that is held does not go on with another model.
+        levels => {
+            ui.push_id((p, &m.id), |ui| {
+                scale(ui, profile, levels, m.default_effort.as_ref());
+            });
+        }
     }
     if !profile.effort.is_empty() && !m.efforts.contains(&profile.effort) {
         ui.add_space(6.);
@@ -417,7 +422,11 @@ fn scale(ui: &mut Ui, profile: &mut model::Profile, levels: &[String], default: 
     let place = |effort: &String| levels.iter().position(|e| e == effort).map(|n| n as f64);
     let level = |at: f64| &levels[at as usize];
     let name = |at: f64| model::effort_name(level(at));
-    let default = default.and_then(place);
+    // A level that the model no longer offers has no place, not that of Default.
+    let gone = !profile.effort.is_empty() && place(&profile.effort).is_none();
+    let default = default.filter(|_| !gone).and_then(place);
+    let missing = model::effort_name(&profile.effort);
+    let unset = if gone { &missing } else { "Default" };
     ui.add_space(6.);
     let width = ui.available_width();
     let line = |ui: &mut Ui, height| {
@@ -431,7 +440,7 @@ fn scale(ui: &mut Ui, profile: &mut model::Profile, levels: &[String], default: 
             motion::slider::Slider::new("Reasoning", 0.0..=(levels.len() - 1) as f64, 1.)
                 .width(width - 8.)
                 .text(name)
-                .rest(default, "Default")
+                .rest(default, unset)
                 .show(ui, place(&profile.effort))
         })
         .inner;
@@ -452,6 +461,7 @@ fn scale(ui: &mut Ui, profile: &mut model::Profile, levels: &[String], default: 
     };
     let (text, font, ink) = match slid.at {
         Some(at) => (name(at), FontId::new(15., bold()), c.fg),
+        None if gone => (missing, FontId::new(15., bold()), c.warn),
         None => (
             default.map_or_else(|| "Choose a level".into(), name),
             FontId::proportional(14.),
@@ -663,6 +673,7 @@ impl Picker<'_> {
                     .show(&mut efforts, |ui| {
                         reasoning(
                             ui,
+                            p,
                             profile,
                             info.models.iter().find(|m| m.id == profile.model),
                         );
