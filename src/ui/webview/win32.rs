@@ -22,7 +22,7 @@ use webview2_com::{
     FrameWebMessageReceivedEventHandler, LaunchingExternalUriSchemeEventHandler,
     Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler, SourceChangedEventHandler,
-    WebMessageReceivedEventHandler, take_pwstr,
+    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr,
 };
 use windows::{
     Win32::{
@@ -42,7 +42,13 @@ use windows::{
     core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR},
 };
 
-use super::{Event, Lead, Seen, browser_shortcut, password_entered, watch, web_url};
+use super::{
+    Event, Lead, Seen, Shield, browser_shortcut, forget_focus, password_entered, watch, web_url,
+};
+use crate::{
+    blocklist::{Cover, List},
+    store::Blocking,
+};
 
 /// The one message that initd takes from a page. The watch script runs beside
 /// the page's own code here, so a page can send it too. That only closes its
@@ -91,6 +97,16 @@ struct State {
     session_only: bool,
     page: RefCell<String>,
     lead: Lead,
+    /// The page on its way. Its own request is never blocked.
+    next: RefCell<String>,
+    blocking: RefCell<Blocking>,
+    shield: Cell<Shield>,
+    /// Whether WebView2 asks about each request, and about those of all frames.
+    asked: Cell<Option<bool>>,
+    /// An agent has acted, and the next page may be its doing.
+    agent: Cell<bool>,
+    /// What an agent does in the page can move the keyboard there.
+    borrowed: Cell<bool>,
 }
 
 /// A script that initd runs may count as a user's gesture for a few seconds.
@@ -124,6 +140,12 @@ impl WebView {
             session_only,
             page: RefCell::default(),
             lead: Lead::default(),
+            next: RefCell::default(),
+            blocking: RefCell::new(Blocking::none()),
+            shield: Cell::new(Shield::Set(Cover::Off)),
+            asked: Cell::new(None),
+            agent: Cell::new(false),
+            borrowed: Cell::new(false),
         });
         // Closing a tab may race either stage. No COM callback owns the tab.
         let weak = Rc::downgrade(&state);
@@ -154,6 +176,20 @@ impl WebView {
         })
     }
 
+    /// The settings for ads and trackers. A page that is there already keeps
+    /// what it loaded. The list needs no folder here.
+    pub(in crate::ui) fn blocking(&self, blocking: &Blocking, _profile: &Path) {
+        if *self.state.blocking.borrow() != *blocking {
+            self.state.blocking.replace(blocking.clone());
+        }
+        self.state.ask();
+    }
+
+    /// What happened to ads and trackers on the page on show.
+    pub(in crate::ui) fn shield(&self) -> Shield {
+        self.state.shield.get()
+    }
+
     pub(in crate::ui) fn poll(&mut self) -> Option<Event> {
         self.state.events.borrow_mut().pop_front()
     }
@@ -173,28 +209,25 @@ impl WebView {
     }
 
     pub(in crate::ui) fn focus_parent(&self) {
-        let parent = self.state.parent;
-        unsafe {
-            if GetForegroundWindow() == parent && IsChild(parent, GetFocus()).as_bool() {
-                let _ = SetFocus(Some(parent));
-            }
-        }
+        self.state.focus_parent();
+    }
+
+    /// Before an agent acts here: neither its action nor a page that comes of
+    /// it gets what the user is typing.
+    pub(in crate::ui) fn before_agent(&self) {
+        self.state.take_keyboard();
+        self.state.agent.set(true);
+        self.state.borrowed.set(true);
     }
 
     pub(in crate::ui) fn lead(&self) -> &Lead {
         &self.state.lead
     }
 
-    /// Before an agent acts on the page. A script can move the keyboard there.
-    pub(in crate::ui) fn borrow_keyboard(&self) {
-        let inside = unsafe { IsChild(self.state.parent, GetFocus()).as_bool() };
-        self.state.lead.borrowed.set(!inside);
-    }
-
-    /// Afterwards the keyboard goes back to where the user left it.
+    /// After an agent acted here, or its page has loaded.
     pub(in crate::ui) fn return_keyboard(&self) {
-        if self.state.lead.borrowed.take() {
-            self.focus_parent();
+        if self.state.borrowed.take() {
+            self.state.take_keyboard();
         }
     }
 
@@ -336,6 +369,10 @@ fn listen(frame: &ICoreWebView2Frame, state: Weak<State>) -> windows::core::Resu
     Ok(())
 }
 
+fn without_fragment(address: &str) -> &str {
+    address.split('#').next().unwrap_or_default()
+}
+
 fn message(args: &ICoreWebView2WebMessageReceivedEventArgs) -> windows::core::Result<String> {
     let mut text = PWSTR::null();
     unsafe { args.TryGetWebMessageAsString(&mut text)? };
@@ -427,7 +464,74 @@ impl State {
         });
     }
 
+    /// Has WebView2 ask about each request, but only while blocking is on,
+    /// because every question takes a moment.
+    fn ask(&self) {
+        let Some((_, view)) = self.native.get() else {
+            return;
+        };
+        let on = self.blocking.borrow().on;
+        if on == self.asked.get().is_some() {
+            return;
+        }
+        let all = &HSTRING::from("*");
+        const EVERY: COREWEBVIEW2_WEB_RESOURCE_CONTEXT = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+        const FRAMES: COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS =
+            COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL;
+        // An older runtime does not ask for frames of other sites.
+        let newer = view.cast::<ICoreWebView2_22>().ok();
+        let done = unsafe {
+            match (&newer, on) {
+                (Some(view), true) => {
+                    view.AddWebResourceRequestedFilterWithRequestSourceKinds(all, EVERY, FRAMES)
+                }
+                (Some(view), false) => {
+                    view.RemoveWebResourceRequestedFilterWithRequestSourceKinds(all, EVERY, FRAMES)
+                }
+                (None, true) => view.AddWebResourceRequestedFilter(all, EVERY),
+                (None, false) => view.RemoveWebResourceRequestedFilter(all, EVERY),
+            }
+        };
+        if done.is_ok() {
+            self.asked.set(on.then_some(newer.is_some()));
+        }
+    }
+
+    /// Whether the page loses this request.
+    fn blocks(&self, request: &str, document: bool) -> bool {
+        let page = self.page.borrow();
+        let own = document && without_fragment(&self.next.borrow()) == without_fragment(request);
+        !own && self.blocking.borrow().cover(&page) == Cover::Blocked
+            && List::shared().blocks(request, &page)
+    }
+
+    /// Whether the page had the keyboard.
+    fn focus_parent(&self) -> bool {
+        unsafe {
+            GetForegroundWindow() == self.parent
+                && IsChild(self.parent, GetFocus()).as_bool()
+                && SetFocus(Some(self.parent)).is_ok()
+        }
+    }
+
+    /// What the user types next must not land where an agent wants it.
+    fn take_keyboard(&self) {
+        if self.focus_parent() {
+            forget_focus(&self.ctx);
+        }
+    }
+
     fn opened(&self, page: String) {
+        // What the user is typing was meant for the page before.
+        if self.agent.take() {
+            self.take_keyboard();
+            self.borrowed.set(true);
+        }
+        let cover = self.blocking.borrow().cover(&page);
+        self.shield.set(match (cover, self.asked.get()) {
+            (Cover::Blocked, Some(false) | None) => Shield::Failed,
+            _ => Shield::Set(cover),
+        });
         self.page.replace(page.clone());
         self.send(Event::Opened(page));
     }
@@ -578,6 +682,7 @@ impl State {
                                 state.send(Event::Stopped(url));
                                 return Ok(());
                             }
+                            state.next.replace(url);
                             let mut id = 0;
                             args.NavigationId(&mut id)?;
                             if state.navigation.replace(Some(id)).is_none() {
@@ -642,6 +747,32 @@ impl State {
                         if web_url(&url) {
                             state.send(Event::Source(url));
                         }
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+
+            let weak = Rc::downgrade(self);
+            let env = view.cast::<ICoreWebView2_2>()?.Environment()?;
+            view.add_WebResourceRequested(
+                &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                    let (Some(state), Some(args)) = (weak.upgrade(), args) else {
+                        return Ok(());
+                    };
+                    let mut uri = PWSTR::null();
+                    args.Request()?.Uri(&mut uri)?;
+                    let mut kind = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
+                    args.ResourceContext(&mut kind)?;
+                    let document = kind == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT;
+                    if state.blocks(&take_pwstr(uri), document) {
+                        let empty = env.CreateWebResourceResponse(
+                            None,
+                            403,
+                            &HSTRING::from("Blocked by initd"),
+                            &HSTRING::new(),
+                        )?;
+                        args.SetResponse(&empty)?;
                     }
                     Ok(())
                 })),
@@ -723,6 +854,7 @@ impl State {
                 &mut token,
             )?;
             let _ = self.native.set((controller, view));
+            self.ask();
             // A page that loads before this is done would not have the script.
             let weak = Rc::downgrade(self);
             let added = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(

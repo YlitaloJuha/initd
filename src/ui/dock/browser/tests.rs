@@ -290,14 +290,101 @@ fn a_password_from_the_page_itself_closes_only_that_page() {
     assert_eq!(shared::may_touch(Some(&site(address)), Page::Clean), Ok(()));
     for action in every_action() {
         let leaves = matches!(action, Task::Navigate { .. });
-        let answer = tab.allow(action).answer();
-        assert!(answer.is_ok() == leaves);
+        let asked = tab.allow(action);
+        if !leaves {
+            // The password is still there.
+            tab.check("8");
+        }
+        assert!(asked.answer().is_ok() == leaves);
     }
     // The user types over it.
     tab.send(PASSWORD);
     assert_eq!(tab.browser.closed(), Some(Refusal::Password));
     tab.open("https://demo-login.test/home");
     tab.send(CLEAN);
+    assert!(tab.allow(Task::Inspect).waiting());
+}
+
+#[test]
+fn a_page_opens_again_once_its_own_password_is_gone() {
+    let mut tab = Tab::on("https://demo-dashboard.test/login");
+    let asked = tab.allow(Task::Scroll { x: 0, y: 9 });
+    tab.check("8");
+    assert_eq!(asked.answer(), Err(Refusal::Filled.to_string()));
+    // It is still there, so nothing runs on the page.
+    let asked = tab.allow(Task::Scroll { x: 0, y: 9 });
+    tab.check("8");
+    assert_eq!(asked.answer(), Err(Refusal::Filled.to_string()));
+    let asked = tab.allow(Task::Scroll { x: 0, y: 9 });
+    tab.check("0");
+    assert!(
+        asked.waiting()
+            && matches!(
+                tab.browser.running,
+                Some(Running {
+                    step: Step::Act,
+                    ..
+                })
+            )
+    );
+    // A page with an entered password never opens again.
+    tab.send(PASSWORD);
+    let asked = tab.allow(Task::Inspect);
+    assert_eq!(asked.answer(), Err(Refusal::Password.to_string()));
+}
+
+#[test]
+fn an_agent_cannot_press_show_password_before_anything_is_typed() {
+    let mut tab = Tab::on("https://show-password.test/login");
+    let click = || Task::Click {
+        selector: "#show".into(),
+    };
+    let asked = tab.allow(click());
+    tab.check("18");
+    assert!(asked.answer().is_err() && tab.browser.running.is_none());
+    // A login box that nobody has opened does not get in the way on macOS.
+    let asked = tab.allow(click());
+    tab.check("2");
+    assert_eq!(asked.waiting(), !cfg!(windows));
+}
+
+#[test]
+fn an_action_that_moves_the_keyboard_or_the_page_takes_it_from_the_page_first() {
+    for action in every_action() {
+        let mut tab = Tab::on("https://takes-keyboard.test/");
+        let quiet = matches!(
+            action,
+            Task::Inspect | Task::Screenshot | Task::Scroll { .. }
+        );
+        let leaves = matches!(action, Task::Navigate { .. });
+        let _asked = tab.allow(action.clone());
+        if !leaves {
+            // Not for an action that the check may still refuse.
+            assert_eq!(tab.browser.taken, 0, "{action:?}");
+            tab.check("0");
+        }
+        assert_eq!(tab.browser.taken, usize::from(!quiet), "{action:?}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn agents_do_nothing_while_the_user_chooses_a_login() {
+    let mut tab = Tab::on("https://choosing-login.test/");
+    let running = tab.allow(Task::Type {
+        selector: "#note".into(),
+        text: "hello".into(),
+    });
+    tab.send(Event::Login(true));
+    // A selected field alone changes nothing.
+    assert!(running.waiting());
+    tab.send(Event::Choosing(true));
+    assert_eq!(running.answer(), Err(CHOOSING.into()));
+    for action in every_action() {
+        assert_eq!(tab.allow(action).answer(), Err(CHOOSING.into()));
+    }
+    assert!(tab.browser.running.is_none() && tab.browser.source.contains("choosing-login"));
+    tab.send(Event::Choosing(false));
     assert!(tab.allow(Task::Inspect).waiting());
 }
 

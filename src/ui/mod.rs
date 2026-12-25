@@ -44,7 +44,7 @@ mod webview;
 #[cfg(all(target_os = "macos", debug_assertions))]
 pub(crate) use webview::check_webview;
 #[cfg(target_os = "macos")]
-pub(crate) use webview::deliver_control_tab;
+pub(crate) use webview::{add_edit_menu, deliver_control_tab};
 
 use crate::{
     engine::{Job, Prepared},

@@ -233,7 +233,12 @@ fn check_tab(
                 }
                 Event::Checked(4, seen) => {
                     let seen = seen.map_err(anyhow::Error::msg)?;
-                    assert!(!seen.password && seen.refusal(false, true).is_some());
+                    assert!(
+                        !seen.password
+                            && seen
+                                .refusal(&crate::browser_tools::Action::Inspect, true)
+                                .is_some()
+                    );
                     // The page fills in a made-up password itself.
                     tab.execute(5, "(() => { const field = document.querySelector('#protected'); field.type = 'text'; field.value = 'made-up'; field.dispatchEvent(new Event('input', {bubbles: true})) })()");
                     tab.check(6);

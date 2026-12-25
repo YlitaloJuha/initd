@@ -3,6 +3,7 @@ mod search;
 mod tests;
 use super::annotation::{Annotation, Edit};
 use super::*;
+use crate::blocklist::Cover;
 use crate::browser_tools::{Action as Task, Request};
 use crate::provider::interaction::{self, Asked, Reply as Said};
 use crate::shared::{
@@ -11,7 +12,7 @@ use crate::shared::{
     outgoing::outgoing,
 };
 use crate::store::SearchEngine;
-use crate::ui::webview::{Event, Seen, WebView};
+use crate::ui::webview::{Event, Seen, Shield, WebView};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -356,6 +357,21 @@ struct Asking {
 }
 const SETTLE: Duration = Duration::from_millis(250);
 const CHECK: Duration = Duration::from_secs(1);
+#[cfg(target_os = "macos")]
+const CHOOSING: &str =
+    "The user is choosing a login for this page. Do not retry until they say that it is done.";
+
+/// Choosing a login from the list of macOS.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct Fill {
+    /// macOS has such a list.
+    offered: bool,
+    /// The page has the keyboard in a field for one.
+    field: bool,
+    /// The user is choosing now.
+    choosing: bool,
+}
 
 /// What surrounds the tab that agents use, in this frame.
 pub(super) struct Scene<'a> {
@@ -401,6 +417,11 @@ pub(super) struct Browser {
     loading: bool,
     error: String,
     area: Option<Rect>,
+    #[cfg(target_os = "macos")]
+    fill: Fill,
+    /// How often an agent's action took the keyboard from the page.
+    #[cfg(test)]
+    taken: usize,
     capture: Option<u64>,
     annotation: Option<Annotation>,
     picking: Option<u64>,
@@ -431,6 +452,10 @@ impl Browser {
             loading: false,
             error: String::new(),
             area: None,
+            #[cfg(target_os = "macos")]
+            fill: Fill::default(),
+            #[cfg(test)]
+            taken: 0,
             capture: None,
             annotation: None,
             picking: None,
@@ -476,9 +501,7 @@ impl Browser {
         let Some(run) = self.running.take() else {
             return;
         };
-        if let Some(view) = &self.view {
-            view.return_keyboard();
-        }
+        self.keyboard_back();
         run.request.reply(match run.step {
             // The click worked, and this is what came of it.
             Step::Settle(_, result) => result,
@@ -492,12 +515,15 @@ impl Browser {
             view.lead().end();
         }
     }
-    fn site(&self) -> Option<Site> {
-        Site::of(if self.opened.is_empty() {
+    fn on_show(&self) -> &str {
+        if self.opened.is_empty() {
             &self.source
         } else {
             &self.opened
-        })
+        }
+    }
+    fn site(&self) -> Option<Site> {
+        Site::of(self.on_show())
     }
     /// Asked before an agent gets to see or touch anything here.
     fn may_touch(&self) -> Result<(), Refusal> {
@@ -602,13 +628,22 @@ impl Browser {
                 }
             }
             Event::Checked(seq, result) => self.checked(seq, result),
+            #[cfg(target_os = "macos")]
+            Event::Login(field) => self.fill.field = field,
+            #[cfg(target_os = "macos")]
+            Event::Choosing(on) => {
+                self.fill.choosing = on;
+                if on && let Some(run) = self.running.take() {
+                    run.request.reply(Err(CHOOSING.into()));
+                }
+            }
             Event::Loading(start) => {
                 self.loading = start;
                 if start {
                     self.reset_page();
                     self.error.clear();
-                } else if let Some(view) = &self.view {
-                    view.return_keyboard();
+                } else {
+                    self.keyboard_back();
                 }
             }
             Event::Title(s) => self.title = chrome::short(&s, 150),
@@ -681,7 +716,35 @@ impl Browser {
         }
         None
     }
+    /// The user may be typing in the page, also a password. An action that can
+    /// move the keyboard or change the page must not catch that.
+    fn before_agent(&mut self) {
+        #[cfg(test)]
+        {
+            self.taken += 1;
+        }
+        if let Some(view) = &self.view {
+            view.before_agent();
+        }
+    }
+    /// An action can move the keyboard into the page. On macOS the page cannot
+    /// take it in the first place.
+    fn keyboard_back(&self) {
+        #[cfg(windows)]
+        if let Some(view) = &self.view {
+            view.return_keyboard();
+        }
+    }
     fn start(&mut self, mut run: Running, step: Step) {
+        if matches!(step, Step::Act)
+            && !matches!(
+                run.request.action,
+                // These only look, or move what is on show.
+                Task::Inspect | Task::Screenshot | Task::Scroll { .. }
+            )
+        {
+            self.before_agent();
+        }
         self.serial += 1;
         let seq = self.serial;
         if let Some(view) = &self.view {
@@ -705,12 +768,12 @@ impl Browser {
                         Task::Screenshot => view.screenshot(seq),
                         action => {
                             let mut action = json!(action);
-                            if let Some(Look(look)) =
-                                run.approved.as_ref().and_then(|y| y.look.as_ref())
-                            {
-                                action["look"] = look.clone();
+                            match &run.approved {
+                                None => action["free"] = true.into(),
+                                Some(Yes { look, .. }) => {
+                                    action["look"] = json!(look.as_ref().map(|look| &look.0));
+                                }
                             }
-                            view.borrow_keyboard();
                             view.execute(seq, &script(&self.source, action));
                         }
                     }
@@ -774,12 +837,17 @@ impl Browser {
                 self.page = Page::Filled;
                 self.may_touch().err().map(|r| r.to_string())
             }
-            Ok(seen) => self
-                .may_touch()
-                .err()
-                .map(|r| r.to_string())
-                .or_else(|| seen.refusal(picture, cfg!(windows)).map(str::to_owned))
-                .or_else(|| self.no_picture(&run, seen)),
+            Ok(seen) => {
+                // The page's own password may be gone without a new page.
+                if self.page == Page::Filled {
+                    self.page = Page::Clean;
+                }
+                let action = &run.request.action;
+                let refusal = self.may_touch().err().map(|r| r.to_string());
+                refusal
+                    .or_else(|| seen.refusal(action, cfg!(windows)).map(str::to_owned))
+                    .or_else(|| self.no_picture(&run, seen))
+            }
         };
         if let Some(reason) = refusal {
             run.request.reply(Err(reason));
@@ -788,8 +856,9 @@ impl Browser {
         match run.step {
             Step::Check(_) => {
                 run.frames = self.framed.clone();
-                let used = matches!(run.request.action, Task::Click { .. } | Task::Type { .. });
-                let next = if run.approved.is_some() || run.agent.rights.free && !used {
+                let used = self.need(&run.request.action).0 == Need::Use;
+                let allowed = run.agent.rights.free && !used;
+                let next = if run.approved.is_some() || allowed {
                     Step::Act
                 } else if picture && foreign && !self.frames_of_others(&run.agent).is_empty() {
                     Step::Probed(Ok(json!({"guarded":true})))
@@ -818,9 +887,7 @@ impl Browser {
         let Some(run) = self.running.take_if(|r| r.seq == seq) else {
             return;
         };
-        if let Some(view) = &self.view {
-            view.return_keyboard();
-        }
+        self.keyboard_back();
         // An error can hold words of the page too.
         let result = result.map_err(|e| outgoing(&e, 300));
         let next = match run.request.action {
@@ -843,7 +910,6 @@ impl Browser {
             Ok(dest) => {
                 self.lead_ends();
                 if let Some(view) = &self.view {
-                    view.lead().hand_over();
                     view.navigate(&dest);
                 }
                 self.coming(dest);
@@ -903,9 +969,7 @@ impl Browser {
         let step = std::mem::replace(&mut run.step, Step::Act);
         match (step, &run.request.action) {
             (Step::Settle(_, result), _) => {
-                if let Some(view) = &self.view {
-                    view.return_keyboard();
-                }
+                self.keyboard_back();
                 self.finished(run.request, result);
             }
             (Step::Probed(found), Task::Click { .. } | Task::Type { .. }) => match found {
@@ -988,6 +1052,12 @@ impl Browser {
                     .into(),
             );
         }
+        // What the user chooses goes to the field with the keyboard. An agent
+        // must not move that to another one.
+        #[cfg(target_os = "macos")]
+        if self.fill.choosing {
+            return Some(CHOOSING.into());
+        }
         if self.annotation.is_some() || self.capture.is_some() {
             return Some("The user is annotating this page.".into());
         }
@@ -1007,7 +1077,9 @@ impl Browser {
         if self.loading || coming || url(&self.source).is_err() {
             return Some("Wait for a live web page to finish loading.".into());
         }
-        self.may_touch().err().map(|r| r.to_string())
+        // The check finds out whether the page's own password is still there.
+        let refusal = self.may_touch().err().filter(|r| *r != Refusal::Filled);
+        refusal.map(|r| r.to_string())
     }
     fn consider(&mut self, mut request: Request, scene: &mut Scene, approved: Option<Yes>) {
         if request.expired() {
@@ -1162,6 +1234,7 @@ impl Browser {
         };
         let dest = url.clone();
         self.stopped = None;
+        self.before_agent();
         if let Some(view) = &self.view {
             view.open_for(agent, request.process(), &dest);
         }
@@ -1244,6 +1317,8 @@ impl Browser {
             if page {
                 self.copy_link(ui);
             }
+            #[cfg(target_os = "macos")]
+            self.key_button(ui);
         });
         let (from, to) = (left.min_rect().right(), right.min_rect().left() - 8.);
         let mut field = Rect::from_x_y_ranges(from..=to, line.y_range());
@@ -1413,6 +1488,28 @@ impl Browser {
         });
     }
 
+    /// A shortcut to the Edit menu, there only while a login can be chosen.
+    #[cfg(target_os = "macos")]
+    fn key_button(&mut self, ui: &mut Ui) {
+        if let Some(view) = &self.view {
+            self.fill.offered = self.fill.field && view.offers_logins();
+        }
+        if !(self.fill.offered && self.fill.field && self.live()) {
+            return;
+        }
+        let Some(site) = self.site() else { return };
+        let button =
+            tool(ui, Icon::Key, None, colors().accent, "Choose a login").on_hover_text(format!(
+                "Opens the Edit menu. Choose AutoFill, then Passwords, and a login for {site}."
+            ));
+        if button.clicked()
+            && let Some(view) = &self.view
+            && let Some(at) = webview::pixels(ui.ctx(), Some(button.rect))
+        {
+            view.choose_login(at);
+        }
+    }
+
     fn copy_link(&mut self, ui: &mut Ui) {
         ui.add_enabled_ui(self.live(), |ui| {
             let (icon, ink, name) = if ui.input(|i| i.time) < self.copied_until {
@@ -1431,6 +1528,48 @@ impl Browser {
                 ui.ctx().request_repaint_after(Duration::from_millis(1200));
             }
         });
+    }
+
+    /// The switches for ads and trackers.
+    fn shield(&mut self, ui: &mut Ui, app: &mut App) {
+        let blocking = &mut app.desk.blocking;
+        let mut changed =
+            preferences::setting_switch(ui, &mut blocking.on, "Block ads and trackers").changed();
+        ui.label(label(
+            "In all tabs, from the next page. Local addresses are never blocked.",
+        ));
+        let cover = blocking.cover(self.on_show());
+        let (true, Some(site), Cover::Blocked | Cover::Allowed) = (self.ready, self.site(), cover)
+        else {
+            if changed {
+                app.changed(ui.ctx());
+            }
+            return;
+        };
+        let mut here = cover == Cover::Blocked;
+        if preferences::setting_switch(ui, &mut here, "On this site").changed() {
+            changed = true;
+            if here {
+                blocking.allowed.remove(&site.to_string());
+            } else {
+                blocking.allowed.insert(site.to_string());
+            }
+            if let Some(view) = &self.view {
+                view.blocking(blocking, &app.store.dir.join(webview::PROFILE));
+                view.reload();
+            }
+        }
+        let note = match self.view.as_ref().map(WebView::shield) {
+            Some(Shield::Late) => "The list was not ready for this page. Reload to block.",
+            Some(Shield::Failed) => "The list could not be used for all of this page.",
+            _ => {
+                "Turn this off if the site does not work. The page reloads and initd remembers the site."
+            }
+        };
+        ui.label(label(format!("{site} · {note}")));
+        if changed {
+            app.changed(ui.ctx());
+        }
     }
 
     fn settings(&mut self, ui: &mut Ui, app: &mut App, granted: bool) -> bool {
@@ -1512,6 +1651,10 @@ impl Browser {
                 ui.add_space(6.);
                 ui.separator();
                 ui.add_space(4.);
+                self.shield(ui, app);
+                ui.add_space(6.);
+                ui.separator();
+                ui.add_space(4.);
                 if preferences::setting_switch(
                     ui,
                     &mut app.desk.session_cookies,
@@ -1574,6 +1717,7 @@ impl Browser {
                 self.session_cookies,
             ) {
                 Ok(view) => {
+                    view.blocking(&app.desk.blocking, &app.store.dir.join(webview::PROFILE));
                     self.view = Some(view);
                     if !self.address.is_empty() {
                         self.navigate(url(&self.address));
@@ -1581,6 +1725,9 @@ impl Browser {
                 }
                 Err(e) => self.error = format!("{e:#}"),
             }
+        }
+        if let Some(view) = &self.view {
+            view.blocking(&app.desk.blocking, &app.store.dir.join(webview::PROFILE));
         }
         if let Some(a) = self.events(&ctx, ctx.memory(|m| m.has_focus(edit_id(id)))) {
             return Some(a);
@@ -1742,6 +1889,13 @@ impl Dock {
             _ => return,
         };
         self.browser_event(ctx, event);
+    }
+    /// As if macOS had its list of logins in the Edit menu.
+    #[cfg(target_os = "macos")]
+    pub(in crate::ui) fn offer_logins(&mut self) {
+        let pane = &mut self.panes[self.selected];
+        let browser = pane.tabs[pane.active].browser().expect("no browser");
+        browser.fill.offered = true;
     }
     /// What the web view of the tab on show would have sent.
     pub(in crate::ui) fn browser_event(&mut self, ctx: &Context, event: Event) {

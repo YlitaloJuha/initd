@@ -1,6 +1,12 @@
 //! What the watch script notices in a real, hidden WebKit view. The pages and
 //! passwords are made up and come from a server in this process. WebKit needs
 //! the main thread, so `tests/webview.rs` calls this without a test harness.
+#[path = "check_ads.rs"]
+mod ads;
+#[path = "check_fill.rs"]
+mod fill;
+#[path = "check_show.rs"]
+mod show;
 use super::{Event, Seen, WebView, heard, plain_world};
 use crate::model::Provider;
 use crate::shared::{
@@ -39,6 +45,7 @@ const opened = inside("open", "open"), closed = inside("closed", "closed");
 </script>"#;
 // Different ways to show a password, and fields that only sound like one.
 const FIELDS: &str = r#"<!doctype html><title>fields</title>
+<script>const press = then => { const at = document.createElement("button"); at.onclick = then; document.body.append(at); at.click(); at.remove(); }</script>
 <div><input id=swap type=password><button onclick="swap.outerHTML = '<input id=swapped>'"></button></div>
 <form><input name=user><input id=later type=password></form>
 <div><input id=masked type=password><input id=plain style="display:none"></div>
@@ -76,6 +83,7 @@ fn serve() -> Result<u16> {
                 }
                 let path = line.split(' ').nth(1).unwrap_or_default();
                 let body = match path.split('?').next().unwrap_or_default() {
+                    path if path.starts_with("/show/") => show::page(path).unwrap_or_default(),
                     "/login" => LOGIN.to_owned(),
                     "/filled" => FILLED.to_owned(),
                     "/fields" => FIELDS.to_owned(),
@@ -191,7 +199,7 @@ impl Lab {
         }
     }
     /// Runs the main loop until something is so, or for a long time.
-    fn until(&mut self, mut so: impl FnMut(&Self) -> bool) {
+    fn settle(&mut self, mut so: impl FnMut(&Self) -> bool) {
         let end = Instant::now() + Duration::from_secs(20);
         while !so(self) && Instant::now() < end {
             self.rest(Duration::from_millis(50));
@@ -471,7 +479,7 @@ fn frames(lab: &mut Lab) -> Result<()> {
         lab.view.back();
         lab.loaded()?;
         ensure!(lab.opened == page, "{path}: {}", lab.opened);
-        lab.until(|lab| lab.framed.iter().any(|at| at.starts_with(&other)));
+        lab.settle(|lab| lab.framed.iter().any(|at| at.starts_with(&other)));
         ensure!(
             lab.framed.iter().any(|at| at.starts_with(&other)),
             "{path} after Back: {:?}",
@@ -483,7 +491,7 @@ fn frames(lab: &mut Lab) -> Result<()> {
         lab.page(&format!(
             "const f = document.createElement('iframe'); f.src = '{other}/late'; document.body.append(f); setTimeout(() => f.remove(), 100)"
         ))?;
-        lab.until(|lab| lab.framed.iter().any(|at| at.starts_with(&other)));
+        lab.settle(|lab| lab.framed.iter().any(|at| at.starts_with(&other)));
         ensure!(
             lab.framed.iter().any(|at| at.starts_with(&other)),
             "{path}: a frame that did not stay"
@@ -554,6 +562,24 @@ fn controls(lab: &mut Lab) -> Result<()> {
             "{change}: clicked"
         );
     }
+    // An agent that needs no question names the control itself.
+    let free = |selector: &str| json!({"action":"click", "selector":selector, "free":true});
+    let before = lab.page("return document.title")?;
+    ensure!(lab.action(&free("#pay"))?["clicked"] == true);
+    ensure!(
+        lab.page("return document.title")? != before,
+        "no free click"
+    );
+    let named = json!({"action":"click", "selector":"#pay", "look":null});
+    ensure!(lab.action(&named)?["error"].is_string(), "nobody saw it");
+    lab.page("document.body.insertAdjacentHTML('beforeend', '<input id=secret type=password>')")?;
+    for action in ["click", "type"] {
+        let request = json!({"action":action, "selector":"#name", "text":"hello", "free":true});
+        let answer = lab.action(&request)?;
+        let error = answer["error"].as_str().unwrap_or_default();
+        ensure!(error.contains("password field"), "{action}: {answer}");
+    }
+    lab.page("secret.remove()")?;
     for selector in ["#pay", "#away", "#save"] {
         let seen = look(lab, selector)?;
         let before = lab.page("return document.title")?;
@@ -586,6 +612,7 @@ fn opened_page(lab: &mut Lab) -> Result<()> {
         let _: bool = msg_send![&lab.window, makeFirstResponder: &*parent];
     }
     let address = format!("http://127.0.0.1:{}/grabs", lab.port);
+    lab.view.before_agent();
     lab.view.open_for(agent, Arc::downgrade(&process), &address);
     lab.loaded()?;
     // SAFETY: as in `keyboard`.
@@ -593,10 +620,18 @@ fn opened_page(lab: &mut Lab) -> Result<()> {
         let first: Option<Retained<AnyObject>> = msg_send![&lab.window, firstResponder];
         first.is_some_and(|first| ptr::addr_eq(&*first, &*parent))
     };
-    lab.until(|lab| !chat(lab));
-    ensure!(!chat(lab), "the page never had the keyboard");
+    let grabs = |lab: &mut Lab| -> Result<()> {
+        lab.rest(Duration::from_millis(300));
+        ensure!(
+            lab.page("return document.activeElement.id")? == "\"a\"",
+            "the page did not ask for the keyboard"
+        );
+        Ok(())
+    };
+    grabs(lab)?;
     // Back, Reload and the Agent switch end the lead. The user is still in the chat.
     lab.view.lead().end();
+    grabs(lab)?;
     ensure!(!lab.key()? && chat(lab), "a key went to the opened page");
     // The user goes on in the page. A real click also gives it the keyboard.
     lab.press_mouse()?;
@@ -611,7 +646,8 @@ fn opened_page(lab: &mut Lab) -> Result<()> {
 
 /// Whatever an agent does, the keys that the user presses reach the chat.
 fn keyboard(lab: &mut Lab) -> Result<()> {
-    lab.open("login")?;
+    lab.open("second")?;
+    lab.page("document.body.insertAdjacentHTML('beforeend', '<input id=user><input id=note>')")?;
     let parent = lab.view.parent.clone();
     // SAFETY: the window and its content view are alive on the main thread.
     let chat = |lab: &Lab| unsafe {
@@ -621,7 +657,7 @@ fn keyboard(lab: &mut Lab) -> Result<()> {
     let act = |lab: &mut Lab, mut request: Value| -> Result<()> {
         let selector = &request["selector"];
         request["look"] = lab.action(&json!({"action":"look", "selector":selector}))?;
-        lab.view.borrow_keyboard();
+        lab.view.before_agent();
         let answer = lab.action(&request)?;
         ensure!(answer["error"].is_null(), "{request}: {answer}");
         Ok(())
@@ -638,22 +674,15 @@ fn keyboard(lab: &mut Lab) -> Result<()> {
     ] {
         to_chat(lab);
         act(lab, request.clone())?;
-        let moved = !chat(lab);
         // A key between the action and its end.
         ensure!(!lab.key()?, "{request}: initd kept a key");
         ensure!(chat(lab), "{request}: a key went to the page");
-        lab.view.return_keyboard();
-        ensure!(chat(lab), "{request}: the page kept the keyboard");
         // The page asks for it later.
         lab.page("note.blur(); setTimeout(() => user.focus(), 50)")?;
         lab.rest(Duration::from_millis(300));
         ensure!(
             !lab.key()? && chat(lab),
             "{request}: a later key went to the page"
-        );
-        ensure!(
-            moved || request["action"] == "click",
-            "{request}: the page never had the keyboard"
         );
     }
     // After a click of the user the page has it.
@@ -779,6 +808,13 @@ pub(crate) fn run() -> Result<()> {
              window.field = f.contentDocument.querySelector('input')",
             "field",
         ),
+        (
+            "a frame that the page wrote",
+            "const f = document.createElement('iframe'); f.srcdoc = '<input type=password>'; \
+             f.onload = () => window.field = f.contentDocument.querySelector('input'); \
+             document.body.append(f)",
+            "field",
+        ),
     ] {
         lab.open("login")?;
         lab.page(before)?;
@@ -805,18 +841,18 @@ pub(crate) fn run() -> Result<()> {
         ),
         (
             "a form drawn again with a plain field",
-            "const form = later.form; form.innerHTML = '<input name=user><input id=drawn>'",
+            "const form = later.form; press(() => form.innerHTML = '<input name=user><input id=drawn>')",
             "drawn",
         ),
         (
             "a field put there a moment later",
-            "const at = swap.parentNode; swap.remove(); \
-             setTimeout(() => at.prepend(Object.assign(document.createElement('input'), {id: 'late'})), 50)",
+            "const at = swap.parentNode; press(() => { swap.remove(); \
+             setTimeout(() => at.prepend(Object.assign(document.createElement('input'), {id: 'late'})), 50) })",
             "late",
         ),
         (
             "a plain field beside a hidden one",
-            "masked.style.display = 'none'; plain.style.display = ''",
+            "press(() => { masked.style.display = 'none'; plain.style.display = '' })",
             "plain",
         ),
         ("a placeholder", "", "byplaceholder"),
@@ -841,6 +877,8 @@ pub(crate) fn run() -> Result<()> {
     }
     let seen = lab.check(long)?;
     ensure!(!seen.password && !seen.filled, "ordinary fields: {seen:?}");
+
+    show::run(&mut lab).context("Show password")?;
 
     // What the page fills in closes that page, and never the site.
     for (path, fill) in [
@@ -949,5 +987,12 @@ pub(crate) fn run() -> Result<()> {
         !lab.locked("127.0.0.1"),
         "The name from a session-only tab was saved"
     );
-    Ok(())
+
+    let view = WebView::new(parent, dir.path(), Default::default(), true)?;
+    view.view.setFrame(frame);
+    ads::run(&mut lab, dir.path(), view).context("Ads and trackers")?;
+
+    let view = WebView::new(parent, dir.path(), Default::default(), true)?;
+    view.view.setFrame(frame);
+    fill::run(&mut lab, dir.path(), view).context("Choosing a login")
 }

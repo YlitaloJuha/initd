@@ -114,10 +114,14 @@
                     window.initdTarget = el;
                     return now;
                 }
-                // The page can put something else here while the user reads.
-                if (window.initdTarget !== el || Object.keys(now).some(key => now[key] !== request.look?.[key]))
+                // The page can put something else here while the user reads. An
+                // agent that needs no question names the control itself.
+                if (!request.free && (window.initdTarget !== el || Object.keys(now).some(key => now[key] !== request.look?.[key])))
                     return {error:"The control changed after the user was asked about it. Inspect the page again."};
                 window.initdTarget = null;
+                // One may have come up since watch.js looked.
+                if ([...document.querySelectorAll("input[type=password]")].some(el => el.getClientRects().length))
+                    return {error:"Agents cannot click or type beside a password field."};
                 if (request.action === "click") {
                     if (el.closest("label")?.control?.matches("input[type=file],input[type=password]"))
                         return {error:"Protected control."};

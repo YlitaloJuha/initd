@@ -16,6 +16,8 @@ When you use code intelligence, `code-usage.json` keeps daily counts by caller a
 
 `closed-sites.json` holds the names of the sites that are [closed to agents after a password](workspace.md#passwords-and-agents). It has no page addresses, user names or passwords, and no names from tabs with session-only cookies. Without this file, initd treats no site as closed.
 
+On macOS, `WebKit/Rules` holds the [list of ads and trackers](workspace.md#ads-and-trackers) in WebKit's own format. It takes about 40 MB and says nothing about you. initd makes it again if it is missing.
+
 ### Windows profile permissions
 
 When you open initd on Windows, it restricts the profile folder to your Windows account, SYSTEM and local Administrators. New files inherit these permissions. At startup initd also checks the session indexes, lock, recovery exports, history, media and legacy workflow records, including files moved back from a backup. Older files in third-party browser caches and reader installations can have separate permissions. The app does not change the permissions on LocalAppData or your project folders.

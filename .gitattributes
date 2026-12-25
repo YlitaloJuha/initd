@@ -7,3 +7,4 @@
 /scripts/release-notices.py text eol=lf
 /licenses/** text eol=lf
 /assets/site-endings/*.txt text eol=lf
+/assets/blocklist/*.txt text eol=lf

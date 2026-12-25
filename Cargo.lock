@@ -1651,6 +1651,7 @@ dependencies = [
  "directories",
  "eframe",
  "epaint_default_fonts",
+ "flate2",
  "fs2",
  "ignore",
  "image",
