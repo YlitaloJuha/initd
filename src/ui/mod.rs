@@ -1185,6 +1185,20 @@ impl App {
             draft: s.chat_draft(&order),
             order,
         };
+        self.send(pending, enqueue)?;
+        self.desk.session_mut().draft = Draft::default();
+        self.focus_prompt = true;
+        self.notice.clear();
+        ctx.request_repaint();
+        self.changed(ctx);
+        Ok(())
+    }
+
+    /// Starts a finished prompt in the open chat, or adds it to the queue. Messages and comments
+    /// on changes both come through here, so this is the place to check them for secrets. An
+    /// error leaves everything as it was.
+    fn send(&mut self, pending: Pending, enqueue: bool) -> Result<()> {
+        let s = self.desk.session();
         if !pending.order.clear {
             Prepared::from(&pending, s, &self.setup.info)?;
             if let Some(guest) = pending.guest() {
@@ -1218,11 +1232,6 @@ impl App {
             // Ahead of any prompts held with Ctrl+Enter.
             s.send_now(pending)?;
         }
-        s.draft = Draft::default();
-        self.focus_prompt = true;
-        self.notice.clear();
-        ctx.request_repaint();
-        self.changed(ctx);
         Ok(())
     }
     fn compact(&mut self, ctx: &Context) -> Result<()> {
