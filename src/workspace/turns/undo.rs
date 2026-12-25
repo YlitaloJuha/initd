@@ -283,6 +283,7 @@ impl Place<'_> {
         match (found?, from, to) {
             (None, None, _) => Ok(true),
             (None, _, None) => Ok(false),
+            (Some(meta), _, None) if meta.is_dir() => Ok(false),
             (None, ..) => bail!("It was deleted since."),
             (Some(meta), Some(from), _) if holds(&path, &meta, from)? => {
                 ensure!(
