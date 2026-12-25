@@ -260,9 +260,16 @@ fn dragging_a_size_shows_it_at_once_and_saves_it_after_the_release() -> Result<(
             "saved while held"
         );
     }
-    frame(&mut app, &ctx, size, 0.6, vec![primary(at(8), false)]);
-    assert!(app.store.saving(), "one save, with the release");
-    assert_eq!(app.desk.appearance.chat_size, 19);
+    // The release can come with a last move. One save has both.
+    let end = [hover(at(9)), vec![primary(at(9), false)]].concat();
+    frame(&mut app, &ctx, size, 0.6, end);
+    assert_eq!(app.desk.appearance.chat_size, 20);
+    assert!(
+        app.save_at.is_some() && !app.store.saving(),
+        "saved too soon"
+    );
+    render(&mut app, &ctx, size, 0.62);
+    assert!(app.save_at.is_none() && app.store.saving());
     Ok(())
 }
 

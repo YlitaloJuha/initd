@@ -46,9 +46,25 @@ fn held_id() -> Id {
 }
 
 /// True while a handle is held, so that its value is saved once, at the end.
+/// The frame of the release counts too, as it can still move the handle.
 pub(in crate::ui) fn held(ctx: &Context) -> bool {
     ctx.dragged_id()
+        .or(ctx.drag_stopped_id())
         .is_some_and(|id| ctx.data(|d| d.get_temp::<Id>(held_id())) == Some(id))
+}
+
+/// A press and its release in one frame. To egui that is no drag.
+fn tapped(response: &egui::Response) -> bool {
+    response.hovered()
+        && response.ctx.input(|i| {
+            !i.pointer.primary_down()
+                && i.pointer.primary_released()
+                && i.events.iter().any(|event| {
+                    matches!(event, egui::Event::PointerButton {
+                        pos, button: PointerButton::Primary, pressed: true, ..
+                    } if response.interact_rect.contains(*pos))
+                })
+        })
 }
 
 /// Draws a place on the rail towards the nearest of `last + 1` steps. It
@@ -144,9 +160,9 @@ impl<'a> Slider<'a> {
         let mut picked = None;
         let mut goal = None;
         let held = response.dragged_by(PointerButton::Primary);
-        let dropped = response.drag_stopped_by(PointerButton::Primary);
+        let dropped = response.drag_stopped_by(PointerButton::Primary) || tapped(&response);
         if (held || dropped)
-            && let Some(pointer) = response.interact_pointer_pos()
+            && let Some(pointer) = response.interact_pointer_pos().or(response.hover_pos())
         {
             let next = under(pointer.x);
             at = Some(next);
@@ -505,10 +521,36 @@ mod tests {
             bench.drag(at);
             bench.press(at, false);
             assert_eq!(bench.value, Some(step));
+            bench.frame(vec![]);
             assert!(!held(&bench.ctx));
         }
         bench.press(2., true);
         assert!(held(&bench.ctx));
+    }
+
+    #[test]
+    fn a_tap_within_one_frame_counts() {
+        let mut bench = Bench::new(4., Some(0.));
+        let tap = |pos| {
+            let mut events = vec![Event::PointerMoved(pos)];
+            events.extend([true, false].map(|pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            }));
+            events
+        };
+        assert_eq!(bench.frame(tap(bench.at(2.8))).picked, Some(3.));
+        assert_eq!(bench.frame(vec![]).picked, None, "once");
+        assert!(!held(&bench.ctx));
+        // Below the rail, or with a press that began elsewhere.
+        let below = bench.at(1.) + vec2(0., 2. * HEIGHT);
+        assert_eq!(bench.frame(tap(below)).picked, None);
+        let mut events = tap(bench.at(1.));
+        events[1] = tap(below)[1].clone();
+        assert_eq!(bench.frame(events).picked, None);
+        assert_eq!(bench.value, Some(3.));
     }
 
     #[test]
