@@ -12,6 +12,16 @@ On Windows, initd uses OpenGL when the primary display adapter is Parallels so t
 
 [Background agents](chat.md#background-agents) · [FreeHand](workflows.md#freehand) · [SkillOpt and Sleep](workflows.md#skillopt-and-sleep) · [Group chat](workflows.md#group-chat) · [CLI compatibility](../provider-compatibility.md)
 
+### Keys and passwords
+
+Turn on the Git hooks once in each clone. They need Python 3.9 or later as `python3`.
+
+```sh
+git config core.hooksPath .githooks
+```
+
+A commit stops when a changed file has something that looks like a key or password. A push looks again at every new commit and its message, including what a later commit removed. The hooks show only the first four characters. Write a made-up key for a test in two parts, so that neither the hooks nor GitHub report it. `sh scripts/check-rust.sh` checks all tracked files and also runs in the desktop workflow, because `--no-verify` skips hooks.
+
 ### Installers
 
 Use the pinned Rust toolchain and the platform build tools below. Both installers take their numeric `major.minor.patch` version from `Cargo.toml`. Bump it and refresh `Cargo.lock` before building an update. Keep the application IDs stable across releases.

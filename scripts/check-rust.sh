@@ -16,6 +16,8 @@ for feature in "$@"; do
     esac
 done
 
+python3 scripts/check-secrets.py
+python3 scripts/test-secrets.py
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
