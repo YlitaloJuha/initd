@@ -41,6 +41,8 @@ mod theme;
 mod transcript;
 #[cfg(any(windows, target_os = "macos"))]
 mod webview;
+#[cfg(all(target_os = "macos", debug_assertions))]
+pub(crate) use webview::check_webview;
 #[cfg(target_os = "macos")]
 pub(crate) use webview::deliver_control_tab;
 

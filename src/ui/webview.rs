@@ -1,7 +1,10 @@
 //! Both native engines expose the same events, navigation policy and accelerators.
+use crate::shared::{self, Site};
 use eframe::egui::{Context, Rect};
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(all(target_os = "macos", debug_assertions))]
+pub(crate) use macos::check::run as check_webview;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::deliver_control_tab;
 #[cfg(target_os = "macos")]
@@ -17,6 +20,13 @@ pub(super) const PROFILE: &str = if cfg!(windows) { "WebView2" } else { "WebKit"
 #[derive(Debug)]
 pub(super) enum Event {
     Ready,
+    /// Another page is there. A changed address inside a page is only a `Source`.
+    Opened(String),
+    /// The watch script has looked at the page, or a password was just entered.
+    Watch {
+        password: bool,
+    },
+    Checked(u64, Result<Seen, String>),
     Loading(bool),
     Source(String),
     Title(String),
@@ -24,6 +34,55 @@ pub(super) enum Event {
     Script(u64, Result<String, String>),
     Screenshot(u64, Result<Vec<u8>, String>),
     Shortcut(char),
+}
+
+/// What the watch script finds in the page and its frames.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Seen {
+    pub password: bool,
+    /// The page has or had a password field, also an empty one.
+    field: bool,
+    /// A visible frame of another site, which the script cannot search.
+    foreign: bool,
+}
+impl Seen {
+    pub(super) fn read(answer: &str) -> Option<Self> {
+        let bits: u8 = answer.trim_matches('"').parse().ok()?;
+        (bits < 8).then_some(Self {
+            password: bits & 1 != 0,
+            field: bits & 2 != 0,
+            foreign: bits & 4 != 0,
+        })
+    }
+
+    /// On Windows the script shares the page's own world and sees no field that
+    /// a frame of another site holds. Until it has a better place, agents do
+    /// nothing beside a password field, so none can press Show password first.
+    pub(super) fn refusal(self, picture: bool, strict: bool) -> Option<&'static str> {
+        if strict && self.field {
+            Some("This page has a password field, so it is closed to agents on Windows.")
+        } else if strict && picture && self.foreign {
+            Some(
+                "This page shows a frame of another site, so agents get no screenshot of it on Windows. Use inspect.",
+            )
+        } else {
+            None
+        }
+    }
+}
+
+/// The watch script. `say` passes its few words on to initd.
+fn watch(say: &str) -> String {
+    format!("({})({say})", include_str!("webview/watch.js"))
+}
+
+/// Closes the page's site to agents at once, and that of the frame it was in.
+fn password_entered(page: &str, frame: &str) {
+    for address in [page, frame] {
+        if let Some(site) = Site::of(address) {
+            shared::lock(site);
+        }
+    }
 }
 
 /// Physical pixels for a native view, or nothing when it is hidden or squeezed out.
@@ -45,6 +104,23 @@ fn web_url(url: &str) -> bool {
 
 fn browser_shortcut(key: char, shift: bool) -> bool {
     matches!((key, shift), ('t' | 'w' | 'l', false) | ('b', true))
+}
+
+#[test]
+fn only_windows_closes_a_page_for_an_empty_password_field() {
+    let [clean, field, foreign] = ["0", "\"2\"", "4"].map(|s| Seen::read(s).unwrap());
+    for picture in [false, true] {
+        for seen in [clean, field, foreign] {
+            assert_eq!(seen.refusal(picture, false), None);
+        }
+        assert_eq!(clean.refusal(picture, true), None);
+        assert!(field.refusal(picture, true).is_some());
+        assert_eq!(foreign.refusal(picture, true).is_some(), picture);
+    }
+    assert!(Seen::read("7").unwrap().password);
+    for answer in ["", "null", "8", "-1", "{}"] {
+        assert_eq!(Seen::read(answer), None, "{answer}");
+    }
 }
 
 #[test]

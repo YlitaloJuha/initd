@@ -10,6 +10,8 @@ mod model;
 mod news;
 mod process;
 mod provider;
+#[cfg(any(windows, target_os = "macos"))]
+mod shared;
 pub mod sleep;
 mod store;
 mod text;
@@ -33,6 +35,13 @@ fn load_graphics() {
     // SAFETY: the list ends with zero and both results are writable. CGL takes
     // calls on any thread, and a failure here is met again by the window.
     unsafe { CGLChoosePixelFormat([ACCELERATED, 0].as_ptr(), &mut format, &mut n) };
+}
+
+/// For `tests/webview.rs`. Not in release builds.
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[doc(hidden)]
+pub fn check_webview() -> anyhow::Result<()> {
+    ui::check_webview()
 }
 
 pub fn run() -> eframe::Result {

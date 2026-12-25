@@ -11,6 +11,7 @@ Reports about the editor, installers, provider integrations, automations, browse
 ## Using initd
 
 - Review the project and provider permissions before starting an agent. Inspect commands, file access and browser requests before approving them.
+- Entering a password in the built-in browser ends agent access to that site until you choose **Let agents in again**. Read [what this does not cover](docs/manual/workspace.md#passwords-and-agents) before you share a signed-in page.
 - Git worktrees separate checked-out files. They share repository metadata and do not sandbox commands. Review scheduled prompts and folders before enabling unattended work.
 - Local history and attachments are unencrypted. Review screenshots and tool output before sharing. Provider requests are subject to the selected provider’s data policies.
 - Use the [official releases](https://github.com/YlitaloJuha/initd/releases) and compare installer SHA-256 values with the published checksums. A checksum alone cannot verify the publisher. Keep operating system protections enabled.

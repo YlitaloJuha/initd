@@ -1,12 +1,16 @@
 //! Native WebKit tab hosted inside the AppKit view supplied by winit.
 //! All AppKit and WebKit objects stay on the main thread.
+#[cfg(debug_assertions)]
+#[path = "check.rs"]
+pub(crate) mod check;
+
 use anyhow::{Context as _, ensure};
 use block2::{DynBlock, RcBlock};
 use eframe::egui;
 use objc2::{
     AnyThread, DefinedClass, MainThreadOnly, available, define_class, msg_send,
     rc::Retained,
-    runtime::{AnyObject, ProtocolObject},
+    runtime::{AnyClass, AnyObject, ProtocolObject},
 };
 use objc2_app_kit::{
     NSBitmapImageFileType, NSBitmapImageRep, NSEvent, NSEventMask, NSEventModifierFlags, NSImage,
@@ -18,8 +22,9 @@ use objc2_foundation::{
     NSURL, NSURLRequest, NSUUID, ns_string,
 };
 use objc2_web_kit::{
-    WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKWebView,
-    WKWebViewConfiguration, WKWebsiteDataStore,
+    WKContentWorld, WKFrameInfo, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
+    WKNavigationDelegate, WKScriptMessage, WKScriptMessageHandler, WKUserContentController,
+    WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -30,12 +35,15 @@ use std::{
     rc::Rc,
 };
 
-use super::{Event, browser_shortcut, web_url};
+use super::{Event, Seen, browser_shortcut, password_entered, watch, web_url};
 
 struct State {
     ctx: egui::Context,
     events: RefCell<VecDeque<Event>>,
     committed: Cell<bool>,
+    page: RefCell<String>,
+    /// The frames that hold the watch script, by the name each gave itself.
+    frames: RefCell<Vec<(String, Retained<WKFrameInfo>)>>,
 }
 
 impl State {
@@ -124,9 +132,16 @@ define_class!(
         }
 
         #[unsafe(method(webView:didCommitNavigation:))]
-        fn committed(&self, _view: &WKWebView, _navigation: Option<&WKNavigation>) {
-            self.ivars().committed.set(true);
-            self.ivars().ctx.request_repaint();
+        fn committed(&self, view: &WKWebView, _navigation: Option<&WKNavigation>) {
+            let state = self.ivars();
+            state.committed.set(true);
+            state.frames.borrow_mut().clear();
+            let page = unsafe { view.URL() }
+                .and_then(|u| u.absoluteString())
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            state.page.replace(page.clone());
+            state.send(Event::Opened(page));
         }
 
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
@@ -144,7 +159,68 @@ define_class!(
             self.ivars().send(Event::Error("WebKit stopped. Reload this page to continue.".into()));
         }
     }
+
+    // Only the watch script can send these. The page has no such handler.
+    unsafe impl WKScriptMessageHandler for Delegate {
+        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
+        fn said(&self, _controller: &WKUserContentController, message: &WKScriptMessage) {
+            let state = self.ivars();
+            let (body, frame) = unsafe { (message.body(), message.frameInfo()) };
+            let Some(body) = body.downcast_ref::<NSString>().map(|s| s.to_string()) else {
+                return;
+            };
+            let Some((word, id)) = body.split_once(' ') else {
+                return;
+            };
+            let main = unsafe { frame.isMainFrame() };
+            if !main {
+                let mut frames = state.frames.borrow_mut();
+                frames.retain(|(known, _)| known != id);
+                if word != "gone" {
+                    frames.push((id.to_owned(), frame.clone()));
+                }
+            }
+            if word == "password" {
+                password_entered(&state.page.borrow(), &origin(&frame));
+                state.send(Event::Watch { password: true });
+            } else if word == "clean" && main {
+                state.send(Event::Watch { password: false });
+            }
+        }
+    }
 );
+
+fn origin(frame: &WKFrameInfo) -> String {
+    let (scheme, host) = unsafe {
+        let origin = frame.securityOrigin();
+        (origin.protocol().to_string(), origin.host().to_string())
+    };
+    if host.contains(':') && !host.starts_with('[') {
+        format!("{scheme}://[{host}]")
+    } else {
+        format!("{scheme}://{host}")
+    }
+}
+
+/// A world of our own for the watch script. From macOS 27 it can also look
+/// into closed shadow roots.
+fn world(mtm: MainThreadMarker) -> Retained<WKContentWorld> {
+    if available!(macos = 27.0)
+        && let Some(class) = AnyClass::get(c"WKContentWorldConfiguration")
+    {
+        // The bindings do not have these two yet. Both are public and new in 27.
+        unsafe {
+            let config: Retained<AnyObject> = msg_send![class, new];
+            let _: () = msg_send![&config, setAllowAccessingClosedShadowRoots: true];
+            return msg_send![objc2::class!(WKContentWorld), worldWithConfiguration: &*config];
+        }
+    }
+    plain_world(mtm)
+}
+
+fn plain_world(mtm: MainThreadMarker) -> Retained<WKContentWorld> {
+    unsafe { WKContentWorld::worldWithName(ns_string!("initd"), mtm) }
+}
 
 // macOS manages website data in its own protected directory. Save the
 // identifier in the app profile so all tabs reopen the same cookie jar.
@@ -288,7 +364,33 @@ pub(in crate::ui) struct WebView {
     parent: Retained<NSView>,
     view: Retained<WKWebView>,
     delegate: Retained<Delegate>,
+    world: Retained<WKContentWorld>,
     monitor: Option<Retained<AnyObject>>,
+}
+
+/// One question to the page and all its frames.
+struct Check {
+    id: u64,
+    waiting: Cell<usize>,
+    result: RefCell<Result<Seen, String>>,
+}
+impl Check {
+    fn answer(&self, state: &State, answer: Result<Seen, String>) {
+        let mut result = self.result.borrow_mut();
+        match (&mut *result, answer) {
+            (Ok(all), Ok(seen)) => {
+                all.password |= seen.password;
+                all.field |= seen.field;
+                all.foreign |= seen.foreign;
+            }
+            (all, Err(e)) => *all = Err(e),
+            _ => {}
+        }
+        self.waiting.set(self.waiting.get() - 1);
+        if self.waiting.get() == 0 {
+            state.send(Event::Checked(self.id, result.clone()));
+        }
+    }
 }
 
 impl WebView {
@@ -299,6 +401,17 @@ impl WebView {
         session_only: bool,
     ) -> anyhow::Result<Self> {
         let mtm = MainThreadMarker::new().context("WebKit requires the main thread")?;
+        Self::build(parent, profile, ctx, session_only, world(mtm), mtm)
+    }
+
+    fn build(
+        parent: isize,
+        profile: &Path,
+        ctx: egui::Context,
+        session_only: bool,
+        world: Retained<WKContentWorld>,
+        mtm: MainThreadMarker,
+    ) -> anyhow::Result<Self> {
         // winit supplies its live NSView through raw-window-handle. Keep a
         // reference for the lifetime of the tab, including while it is hidden.
         let parent = unsafe { Retained::retain(parent as *mut NSView) }
@@ -308,12 +421,30 @@ impl WebView {
             ctx,
             events: RefCell::default(),
             committed: Cell::new(false),
+            page: RefCell::default(),
+            frames: RefCell::default(),
         });
         let this = Delegate::alloc(mtm).set_ivars(state.clone());
         let delegate: Retained<Delegate> = unsafe { msg_send![super(this), init] };
         let view = unsafe {
             let config = WKWebViewConfiguration::new(mtm);
             config.setWebsiteDataStore(&store);
+            let script = watch("word => webkit.messageHandlers.initd.postMessage(word)");
+            let content = config.userContentController();
+            content.addUserScript(
+                &WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+                    WKUserScript::alloc(mtm),
+                    &NSString::from_str(&script),
+                    WKUserScriptInjectionTime::AtDocumentStart,
+                    false,
+                    &world,
+                ),
+            );
+            content.addScriptMessageHandler_contentWorld_name(
+                ProtocolObject::from_ref(&*delegate),
+                &world,
+                ns_string!("initd"),
+            );
             let view = WKWebView::initWithFrame_configuration(
                 WKWebView::alloc(mtm),
                 NSRect::default(),
@@ -341,6 +472,7 @@ impl WebView {
             parent,
             view,
             delegate,
+            world,
             monitor,
         })
     }
@@ -454,6 +586,51 @@ impl WebView {
         }
     }
 
+    /// Asks the page and every frame whether a password was entered. One that
+    /// does not answer keeps the caller waiting.
+    pub(in crate::ui) fn check(&self, id: u64) {
+        let frames = self.delegate.ivars().frames.borrow().clone();
+        let check = Rc::new(Check {
+            id,
+            waiting: Cell::new(1 + frames.len()),
+            result: RefCell::new(Ok(Seen::default())),
+        });
+        let main = std::iter::once(None).chain(frames.into_iter().map(Some));
+        for frame in main {
+            let weak = Rc::downgrade(self.delegate.ivars());
+            let check = check.clone();
+            let name = frame.as_ref().map(|(name, _)| name.clone());
+            let completed = RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
+                const NO_SUCH_FRAME: isize = 12;
+                let Some(state) = weak.upgrade() else { return };
+                let answer = unsafe { value.as_ref() }
+                    .and_then(|v| v.downcast_ref::<NSString>())
+                    .and_then(|v| Seen::read(&v.to_string()));
+                let answer = match (answer, &name) {
+                    (Some(seen), _) => Ok(seen),
+                    // The page has taken this frame away.
+                    (None, Some(name))
+                        if unsafe { error.as_ref() }.is_some_and(|e| e.code() == NO_SUCH_FRAME) =>
+                    {
+                        state.frames.borrow_mut().retain(|(known, _)| known != name);
+                        Ok(Seen::default())
+                    }
+                    _ => Err("The page could not be checked for a password.".to_owned()),
+                };
+                check.answer(&state, answer);
+            });
+            unsafe {
+                self.view
+                    .evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                        ns_string!("initdWatch()"),
+                        frame.as_ref().map(|(_, info)| &**info),
+                        &self.world,
+                        Some(&completed),
+                    )
+            }
+        }
+    }
+
     pub(in crate::ui) fn screenshot(&self, id: u64) {
         let weak = Rc::downgrade(self.delegate.ivars());
         let completed = RcBlock::new(move |image: *mut NSImage, error: *mut NSError| {
@@ -482,6 +659,10 @@ impl Drop for WebView {
                 NSEvent::removeMonitor(&monitor);
             }
             self.view.setNavigationDelegate(None);
+            self.view
+                .configuration()
+                .userContentController()
+                .removeAllScriptMessageHandlers();
             for key in observed_keys() {
                 self.view.removeObserver_forKeyPath(&self.delegate, key);
             }
