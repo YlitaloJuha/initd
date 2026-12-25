@@ -494,8 +494,9 @@ impl Api {
         Ok((status, out, String::from_utf8_lossy(&err).into_owned()))
     }
 
-    /// Nothing else is asked before this, because a host can be a guess.
-    fn signed_in(&self, stop: &AtomicBool) -> Result<()> {
+    /// Nothing else is asked before this, because a host can be a guess. When the tool says no,
+    /// the answer is its reason.
+    fn signed_out(&self, stop: &AtomicBool) -> Result<Option<String>> {
         let ask = |more: &[&str]| {
             let args = [&["auth", "status", "--hostname", &self.host], more].concat();
             self.run(&args, None, 40, stop)
@@ -509,11 +510,11 @@ impl Api {
         } else {
             ask(&[])?
         };
-        if !status.success() {
-            let text = format!("{}\n{err}", String::from_utf8_lossy(&out));
-            bail!(visible(own_git::readable(&text).trim(), &['\n']));
+        if status.success() {
+            return Ok(None);
         }
-        Ok(())
+        let text = format!("{}\n{err}", String::from_utf8_lossy(&out));
+        Ok(Some(visible(own_git::readable(&text).trim(), &['\n'])))
     }
 
     /// Both tools take the same options. A body goes through a file, so no letter in it means
@@ -680,7 +681,7 @@ pub(crate) enum Ready {
     /// initd uses none for this host.
     None,
     Missing,
-    /// Signed out, or it does not reach the host. This is what it said.
+    /// It says that nobody is signed in, in these words.
     Off(String),
     Yes,
 }
@@ -792,7 +793,7 @@ pub(crate) fn look(look: &Look, stop: &AtomicBool) -> Result<Page> {
     if page.kind.is_none() {
         let mut there = [Kind::GitHub, Kind::GitLab]
             .into_iter()
-            .filter(|kind| api(*kind).is_some_and(|api| api.signed_in(stop).is_ok()));
+            .filter(|kind| api(*kind).is_some_and(|api| matches!(api.signed_out(stop), Ok(None))));
         // Two that know it say nothing.
         page.kind = there.next().filter(|_| there.next().is_none());
         signed = page.kind.is_some();
@@ -811,19 +812,24 @@ pub(crate) fn look(look: &Look, stop: &AtomicBool) -> Result<Page> {
     if kind.tool().is_some() {
         page.ready = Ready::Missing;
         if let Some(api) = api(kind) {
-            let ready = if signed { Ok(()) } else { api.signed_in(stop) };
-            match ready.map(|()| repo(&api, &at.path, stop)) {
+            let out = if signed {
+                Ok(None)
+            } else {
+                api.signed_out(stop)
+            };
+            page.ready = Ready::Yes;
+            // A slow tool says nothing about the sign-in.
+            match out.and_then(|out| match out {
+                Some(why) => Ok(Err(why)),
+                None => repo(&api, &at.path, stop).map(Ok),
+            }) {
                 Ok(Ok((own, original))) => {
-                    page.ready = Ready::Yes;
                     page.repo = own;
                     parent = original;
                     page.api = Some(api);
                 }
-                Ok(Err(e)) => {
-                    page.ready = Ready::Yes;
-                    page.trouble = Some(e.to_string());
-                }
-                Err(e) => page.ready = Ready::Off(e.to_string()),
+                Ok(Err(why)) => page.ready = Ready::Off(why),
+                Err(e) => page.trouble = Some(e.to_string()),
             }
         }
     }

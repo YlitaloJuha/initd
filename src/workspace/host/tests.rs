@@ -316,6 +316,10 @@ impl Shop {
         look(&self.ask(tools)?, &NO)
     }
     #[cfg(unix)]
+    fn look_until(&self, tools: Tools, stop: &AtomicBool) -> Result<Page> {
+        look(&self.ask(tools)?, stop)
+    }
+    #[cfg(unix)]
     fn tool(
         &self,
         name: &str,
@@ -1065,6 +1069,46 @@ mod with_tools {
         Ok(())
     }
 
+    /// The advice to sign in would send the person the wrong way.
+    #[test]
+    fn a_tool_that_hangs_is_not_taken_for_signed_out() -> Result<()> {
+        let shop = Shop::new("git@github.com:mira/shop.git", "fix")?;
+        let dir = shop.root.parent().unwrap().to_owned();
+        let (here, go) = (dir.display(), dir.join("go"));
+        let text = format!(
+            "echo >> '{here}/began'\n\
+             for i in $(seq 400); do [ -e '{here}/go' ] && break; sleep 0.05; done"
+        );
+        let tool = script(&dir, Kind::GitHub, &text)?.tool;
+        let began = || {
+            fs::read_to_string(dir.join("began"))
+                .unwrap_or_default()
+                .len()
+        };
+        for n in 1..=process::MOST {
+            let stop = AtomicBool::new(false);
+            thread::scope(|scope| {
+                scope.spawn(|| shop.look_until(gh(tool.clone()), &stop));
+                let end = Instant::now() + Duration::from_secs(20);
+                while began() < n {
+                    assert!(Instant::now() < end, "it never came");
+                    thread::sleep(Duration::from_millis(10));
+                }
+                stop.store(true, Ordering::Release);
+            });
+        }
+        let page = shop.look(gh(tool))?;
+        fs::write(go, "")?;
+        assert_eq!(page.ready, Ready::Yes);
+        assert_eq!(
+            page.trouble.as_deref(),
+            Some("tool still works on earlier questions. Try again later.")
+        );
+        // The browser still works.
+        assert_eq!(page.repo.web, "https://github.com/mira/shop");
+        Ok(())
+    }
+
     /// Someone who no longer waits for it would create a second one.
     #[test]
     fn creating_is_waited_for_until_the_tool_ends() -> Result<()> {
@@ -1155,13 +1199,14 @@ mod with_tools {
         let new = "case \"$*\" in *--active*) exit 0;; esac; echo expired >&2; exit 1";
         let old = "case \"$*\" in *--active*) echo 'unknown flag: --active' >&2; exit 1;; esac";
         for text in [new, old] {
-            script(dir.path(), Kind::GitHub, text)?.signed_in(&NO)?;
+            let api = script(dir.path(), Kind::GitHub, text)?;
+            assert_eq!(api.signed_out(&NO)?, None);
         }
         // `glab` has no such option.
-        script(dir.path(), Kind::GitLab, old)?.signed_in(&NO)?;
+        let api = script(dir.path(), Kind::GitLab, old)?;
+        assert_eq!(api.signed_out(&NO)?, None);
         let out = script(dir.path(), Kind::GitHub, "echo 'not signed in' >&2; exit 1")?;
-        let error = out.signed_in(&NO).unwrap_err().to_string();
-        assert_eq!(error, "not signed in");
+        assert_eq!(out.signed_out(&NO)?.as_deref(), Some("not signed in"));
         Ok(())
     }
 
