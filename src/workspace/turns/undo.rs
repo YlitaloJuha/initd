@@ -25,6 +25,7 @@ pub(crate) fn restore(
     unsaved: &[PathBuf],
     chosen: Option<&BTreeSet<usize>>,
 ) -> Result<Outcome> {
+    let _busy = PUT_BACK.lock();
     let dir = folder(store, id)?;
     let mut repos = open(store, id)?;
     let picked = match chosen {

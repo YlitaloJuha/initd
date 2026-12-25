@@ -11,7 +11,7 @@ use std::{
     io::{Seek, Write},
     path::{Path, PathBuf},
     process::Command,
-    sync::{atomic::AtomicBool, mpsc},
+    sync::{Mutex, atomic::AtomicBool, mpsc},
     thread,
     time::{Duration, SystemTime},
 };
@@ -700,18 +700,20 @@ pub(crate) fn lines(store: &Path, id: &str, repos: &[Repo], n: usize) -> Result<
     super::patch::between(&folder(store, id)?.join(&repo.git), &repo.trees, &file.path)
 }
 
+/// An undo needs its copies until it is done, and the way back after that.
+static PUT_BACK: Mutex<()> = Mutex::new(());
+
 /// Deletes copies that were not used for a month, and the oldest once all take over a gigabyte.
 /// What a repository was read into starts anew when it has grown large.
 pub(crate) fn prune(store: &Path) {
+    let _busy = PUT_BACK.lock();
     let mut kept = vec![];
     for entry in fs::read_dir(store).into_iter().flatten().flatten() {
         let files = walkdir::WalkDir::new(entry.path()).into_iter().flatten();
         let files = files.filter_map(|e| e.metadata().ok());
-        let (used, size) = files
-            .filter(Metadata::is_file)
-            .fold((SystemTime::UNIX_EPOCH, 0), |(used, size), m| {
-                (used.max(m.modified().unwrap_or(used)), size + m.len())
-            });
+        let (used, size) = files.fold((SystemTime::UNIX_EPOCH, 0), |(used, size), m| {
+            (used.max(m.modified().unwrap_or(used)), size + m.len())
+        });
         kept.push((used, size, entry.path()));
     }
     kept.sort_by(|a, b| b.cmp(a));
@@ -719,7 +721,11 @@ pub(crate) fn prune(store: &Path) {
     for (used, size, path) in kept {
         total += size;
         let old = used.elapsed().is_ok_and(|age| age > KEEP);
-        if total > STORE_LIMIT || old || size > COPY_LIMIT && path.join("lock").exists() {
+        // Another turn can be reading into it.
+        let lock = fs::File::open(path.join("lock"));
+        let large = size > COPY_LIMIT && lock.is_ok();
+        let free = lock.map_or(true, |lock| fs2::FileExt::try_lock_exclusive(&lock).is_ok());
+        if free && (total > STORE_LIMIT || old || large) {
             let _ = fs::remove_dir_all(path);
         }
     }

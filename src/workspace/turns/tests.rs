@@ -254,3 +254,30 @@ fn a_file_written_twice_in_a_second_comes_back_as_it_was() -> Result<()> {
     assert_eq!(fs::read_to_string(p.root.join("a.txt"))?, "Mine\n");
     Ok(())
 }
+
+#[test]
+fn old_copies_are_not_deleted_while_something_needs_them() -> Result<()> {
+    let p = Project::new("echo Base > a.txt")?;
+    let id = p.reply("for n in $(seq 40); do echo Agent > $n; done")?;
+    let old = SystemTime::now() - KEEP * 2;
+    let age = || -> Result<()> {
+        for entry in walkdir::WalkDir::new(&p.store).into_iter().flatten() {
+            fs::File::open(entry.path())?.set_modified(old)?;
+        }
+        Ok(())
+    };
+    age()?;
+    let lock = walkdir::WalkDir::new(&p.store).into_iter().flatten();
+    let lock = lock
+        .map(|e| e.into_path())
+        .find(|p| p.ends_with("lock"))
+        .unwrap();
+    let held = fs::File::open(&lock)?;
+    fs2::FileExt::lock_exclusive(&held)?;
+    prune(&p.store);
+    assert!(lock.exists() && open(&p.store, &id).is_err());
+    drop(held);
+    prune(&p.store);
+    assert!(!lock.exists());
+    Ok(())
+}
