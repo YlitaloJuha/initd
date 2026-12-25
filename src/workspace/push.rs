@@ -91,12 +91,17 @@ pub(crate) struct Plan {
     /// The last commit of that branch on the server.
     tip: Option<String>,
     want: Want,
+    /// A remote can be a path from here, so another folder is another place.
+    root: PathBuf,
     way: Way,
 }
 impl Plan {
     /// Whether everything that the person agreed to is the same.
     fn same(&self, other: &Self) -> bool {
-        let place = |p: &Self| (p.branch.clone(), p.way.clone(), p.name.clone());
+        let place = |p: &Self| {
+            let place = (p.root.clone(), p.branch.clone());
+            (place, p.way.clone(), p.name.clone())
+        };
         let what = |p: &Self| (p.head.clone(), p.tip.clone(), p.state, p.main, p.first);
         place(self) == place(other) && what(self) == what(other) && self.ids() == other.ids()
     }
@@ -163,8 +168,9 @@ impl Way {
                 !settings.any(|(key, start)| key.starts_with("url.")
                     && key.ends_with(".pushinsteadof")
                     && remote.starts_with(start)),
-                "Git's pushInsteadOf setting sends a push to {} elsewhere. Add that address as \
-                 a remote, or push in a terminal.",
+                "Git's pushInsteadOf setting sends a push to {} elsewhere. Push in a \
+                 terminal. Or add that address as a remote and put its name where the address is \
+                 now, for example with git config branch.<name>.pushRemote <remote>.",
                 shown(remote, listed)
             );
             line(git, &[&asked[..], &[address]].concat())?
@@ -177,6 +183,11 @@ impl Way {
             ask,
         })
     }
+}
+
+/// The name of a remote for a button.
+pub(crate) fn named(remote: &str) -> String {
+    shown(remote, true)
 }
 
 /// The name of a remote. An address can stand there too, and that can have a sign-in.
@@ -289,6 +300,12 @@ impl Server {
             None => matches!(name, "main" | "master"),
         }
     }
+
+    /// Whether a push needs the tick. A server names no default branch while that is not there
+    /// yet, so any new one could be it.
+    fn guards(&self, name: &str) -> bool {
+        !self.tips.is_empty() && (self.default.is_none() || self.main(name))
+    }
 }
 
 const ASK: u64 = 120;
@@ -373,7 +390,7 @@ fn look_with(root: &Path, want: &Want, env: Env, stop: &AtomicBool) -> Result<Lo
         Some(_) => State::Behind,
     };
     Ok(Look::Ready(Box::new(Plan {
-        main: server.main(&name) && !server.tips.is_empty(),
+        main: server.guards(&name),
         first: server.tips.is_empty(),
         left: changes(root).map_or(0, |(_, _, rows)| rows.len()),
         address: known_as(&way.address),
@@ -385,6 +402,7 @@ fn look_with(root: &Path, want: &Want, env: Env, stop: &AtomicBool) -> Result<Lo
         state,
         commits,
         want,
+        root: root.to_owned(),
         way,
     })))
 }
@@ -447,6 +465,7 @@ pub(crate) fn push(order: &Order, stop: &AtomicBool) -> Result<Done> {
 fn push_with(order: &Order, env: Env, check: Option<Check>, stop: &AtomicBool) -> Result<Done> {
     let (root, plan) = (&order.root, &order.plan);
     ensure!(root.is_dir(), "This folder is no longer there.");
+    ensure!(*root == plan.root, "This was looked up for another folder.");
     let branch = trees::branch(root).unwrap_or_default();
     ensure!(
         branch == plan.branch,
@@ -464,7 +483,7 @@ fn push_with(order: &Order, env: Env, check: Option<Check>, stop: &AtomicBool) -
     );
     ensure!(
         !plan.main || order.straight,
-        "{} is the main branch on the server. Tick the box for it first.",
+        "{} is or may be the main branch on the server. Tick the box for it first.",
         plan.name
     );
     let agreed = order.anyway.as_ref().is_some_and(|f| f.is_for(plan));
@@ -535,7 +554,12 @@ pub(crate) fn landed(root: &Path, plan: &Plan) -> There {
 
 fn arrived(root: &Path, plan: &Plan, env: Env) -> There {
     let stop = AtomicBool::new(false);
-    let ask = || Server::ask(&OwnGit::new(root, env, &stop)?, &plan.way.ask, 20);
+    let ask = || {
+        let mut git = OwnGit::new(root, env, &stop)?;
+        // A remote with a new address would answer for another server.
+        ensure!(Way::of(&mut git, &plan.way.remote)? == plan.way);
+        Server::ask(&git, &plan.way.ask, 20)
+    };
     let Ok(server) = ask() else {
         return There::Unknown;
     };
@@ -800,6 +824,13 @@ mod tests {
             Ok(vec![])
         };
         order.straight = true;
+        // From a copy of the folder, the same address can lead to another server.
+        let copy = Order {
+            root: shop.dir.join("fork"),
+            ..shop.order(order.plan.clone())
+        };
+        let error = push(&copy, &false.into()).unwrap_err().to_string();
+        assert!(error.contains("another folder"), "{error}");
         let done = push_with(&order, own_git::shell(), Some(check), &false.into())?;
         assert!(
             matches!(&done, Done::Changed(Look::Ready(plan)) if plan.address == "../fork"),
@@ -861,6 +892,24 @@ mod tests {
         assert_eq!(shop.git(&["rev-parse", "HEAD"])?, head);
         shop.git(&["push", "-q", "-f", "origin", "main:fix"])?;
         assert_eq!(there(), There::Moved);
+        // Another server under the same name says nothing about the first one.
+        shop.server("fork")?;
+        shop.git(&["push", "-q", "../fork", &format!("{head}:refs/heads/fix")])?;
+        shop.git(&["remote", "set-url", "origin", "../fork"])?;
+        assert_eq!(there(), There::Unknown);
+        Ok(())
+    }
+
+    #[test]
+    fn any_branch_can_be_the_main_one_while_the_server_does_not_name_it() -> Result<()> {
+        let shop = Shop::new()?;
+        shop.pushed();
+        shop.git(&["switch", "-qc", "trunk"])?;
+        shop.commit("trunk")?;
+        assert!(!shop.plan().main);
+        let server = shop.dir.join("server");
+        fixture_git(&server, &["symbolic-ref", "HEAD", "refs/heads/trunk"])?;
+        assert!(shop.plan().main);
         Ok(())
     }
 

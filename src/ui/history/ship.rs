@@ -161,7 +161,7 @@ impl Push {
                 ui.label("Git does not say where this branch goes. Choose a remote.");
                 ui.horizontal_wrapped(|ui| {
                     for remote in remotes {
-                        if ui.button(remote).clicked() {
+                        if ui.button(push::named(remote)).clicked() {
                             choice = Some(Want {
                                 remote: Some(remote.clone()),
                                 ..self.want.on(branch)
@@ -563,8 +563,12 @@ impl App {
             }
         } else if last {
             push.later = None;
-            if let Some(said) = push.said.as_mut().filter(|_| landed == There::No) {
-                said.title = "Not on the server after 5 minutes.".into();
+            if let Some(said) = &mut push.said {
+                said.title = match landed {
+                    There::No => "Not on the server after 5 minutes.",
+                    _ => "initd does not know whether your commits arrived.",
+                }
+                .into();
             }
         }
     }

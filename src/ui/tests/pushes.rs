@@ -245,6 +245,19 @@ fn no_token_of_an_address_is_on_the_screen() -> Result<()> {
     let out = wait_for(&mut app, &ctx, &said);
     assert!(!mentions(&out, &token));
     assert_eq!(tip(&server, "fix"), tip(&shop, "HEAD"));
+
+    // Such an address can even be the name of a remote.
+    wait_for(&mut app, &ctx, "Everything is on the server.");
+    git(&["config", "--unset", "branch.fix.pushRemote"])?;
+    git(&["remote", "rename", "origin", "work"])?;
+    git(&["config", &format!("remote.{address}.url"), "../server"])?;
+    press(&mut app, &ctx, SIZE, "Ask the server again");
+    let ask = "Git does not say where this branch goes. Choose a remote.";
+    let out = wait_for(&mut app, &ctx, ask);
+    assert!(!mentions(&out, &token));
+    press(&mut app, &ctx, SIZE, "git.example.com/shop");
+    let out = wait_for(&mut app, &ctx, "Everything is on the server.");
+    assert!(!mentions(&out, &token));
     Ok(())
 }
 
