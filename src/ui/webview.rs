@@ -3,9 +3,9 @@ use eframe::egui::{Context, Rect};
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub(crate) use macos::deliver_control_tab;
-#[cfg(target_os = "macos")]
 pub(super) use macos::{WebView, clear_website_data};
+#[cfg(target_os = "macos")]
+pub(crate) use macos::{deliver_control_tab, window_moves};
 #[cfg(windows)]
 mod win32;
 #[cfg(windows)]

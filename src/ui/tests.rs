@@ -2305,6 +2305,8 @@ fn previews() -> Result<()> {
                 vec![key(Key::Enter)]
             } else if name.starts_with("search") && pass == 1 {
                 typed(["ship", "@ship"][usize::from(name.contains("mention"))])
+            } else if name.starts_with("reorder-") {
+                reorder::held(&ctx, pass)
             } else if let Some(at) = marker {
                 let mut events = hover(at);
                 if name.starts_with("lines") && matches!(pass, 3 | 4) {
@@ -2369,6 +2371,7 @@ fn previews() -> Result<()> {
                 continue;
             }
             if pass < 3
+                || (name.starts_with("reorder-") && pass < 6)
                 || ((activity
                     || name == "automation-picker"
                     || ["find", "lines", "jump-links", "recall"]
@@ -2649,6 +2652,9 @@ export function total(cart: Cart) {
             )?;
         }
         return Ok(());
+    }
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("reorder-")) {
+        return reorder::shots(&ctx, &mut draw);
     }
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("keys-")) {
         use crate::store::Scheme;

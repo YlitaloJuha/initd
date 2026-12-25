@@ -2,6 +2,7 @@
 //! conversation or stops its jobs.
 use super::*;
 use egui::{Align, FontId, Layout, Sense, vec2};
+use motion::reorder::{self, Axis, Reorder};
 
 pub(super) const HEIGHT: f32 = 36.;
 
@@ -211,6 +212,8 @@ impl App {
         let mut same = None;
         let mut isolate = None;
         let mut edit = None;
+        let mut moved = None;
+        let mut on_tab = false;
         let next = self.tab_beside(false).filter(|_| hints::workspace(ctx));
         egui::TopBottomPanel::top("session tabs")
             .exact_height(HEIGHT)
@@ -218,6 +221,7 @@ impl App {
             .show_separator_line(false)
             .show(ctx, |ui| {
                 let r = ui.max_rect();
+                let strip = r;
                 let drag = ui.interact(r, ui.id().with("drag"), Sense::drag() - Sense::FOCUSABLE);
                 if drag.drag_started() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -241,19 +245,45 @@ impl App {
                         .show(ui, |ui| {
                             ui.spacing_mut().interact_size.y = 36.;
                             ui.horizontal(|ui| {
-                                for &i in &self.desk.open_tabs {
+                                let tabs = &self.desk.open_tabs;
+                                let step = width + ui.spacing().item_spacing.x;
+                                let space = vec2(tabs.len() as f32 * step - (step - width), 36.);
+                                let (all, _) = ui.allocate_exact_size(space, Sense::hover());
+                                let tab_id = |i: &usize| {
+                                    ui.id().with(("session", &self.desk.sessions[*i].id))
+                                };
+                                let order = Reorder::new(
+                                    ui,
+                                    ui.id().with("order"),
+                                    Axis::Sideways,
+                                    all.left(),
+                                    step,
+                                    strip,
+                                    &tabs.iter().map(tab_id).collect::<Vec<_>>(),
+                                    |from, to| (from..from + 1, to),
+                                );
+                                moved = order.dropped();
+                                for n in order.rows() {
+                                    let i = tabs[n];
                                     let s = &self.desk.sessions[i];
                                     let active = i == self.desk.active;
                                     let name = tab_name(s);
                                     let states = self.tab_states(i);
-                                    let (area, _) =
-                                        ui.allocate_exact_size(vec2(width, 36.), Sense::hover());
-                                    let r = area.shrink2(vec2(0., 3.));
-                                    let id = ui.id().with(("session", &s.id));
+                                    let r = egui::Rect::from_min_size(all.min, vec2(width, 36.))
+                                        .translate(vec2(n as f32 * step, 0.) + order.shift(n))
+                                        .shrink2(vec2(0., 3.));
+                                    let id = tab_id(&i);
                                     let x = chrome::close_rect(r);
                                     let mut target = r;
                                     target.max.x = x.left();
-                                    let tab = ui.interact(target, id, Sense::click());
+                                    // A single tab still moves the window.
+                                    let tab = if tabs.len() > 1 {
+                                        reorder::row(ui, target, id)
+                                    } else {
+                                        ui.interact(target, id, Sense::click())
+                                    };
+                                    on_tab |=
+                                        tabs.len() > 1 && (tab.contains_pointer() || order.held(n));
                                     let dismiss = ui.interact(x, id.with("close"), Sense::click());
                                     if active {
                                         let key = ui.id().with("active session");
@@ -264,6 +294,9 @@ impl App {
                                         }
                                     }
                                     if ui.is_rect_visible(r) {
+                                        // The bar has no single color to land on.
+                                        let fill = colors().select.gamma_multiply(order.lift());
+                                        order.ground(ui, n, r, fill);
                                         let p = ui.painter_at(r);
                                         let color =
                                             if active { colors().fg } else { colors().muted };
@@ -389,6 +422,12 @@ impl App {
                     }
                 });
             });
+        self.on_tab = on_tab;
+        if let Some((from, to)) = moved {
+            let tab = self.desk.open_tabs.remove(from);
+            self.desk.open_tabs.insert(to, tab);
+            self.changed(ctx);
+        }
         if let Some(i) = edit {
             self.open_label_editor(i);
         } else if let Some(i) = isolate {

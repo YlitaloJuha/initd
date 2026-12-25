@@ -19,8 +19,14 @@ pub(in crate::ui) fn grip(ui: &Ui, rect: Rect, row: Id) -> Response {
     ui.interact(rect, row, Sense::drag())
 }
 
+/// The sense of a row that also answers to a click.
+pub(in crate::ui) fn row(ui: &Ui, rect: Rect, row: Id) -> Response {
+    ui.interact(rect, row, Sense::click_and_drag())
+}
+
 #[derive(Clone, Copy)]
 pub(in crate::ui) enum Axis {
+    Sideways = 0,
     Down = 1,
 }
 
@@ -332,6 +338,11 @@ impl Reorder {
         shift
     }
 
+    /// How high the raised rows are, from 0 in the list to 1 in the air.
+    pub(in crate::ui) fn lift(&self) -> f32 {
+        self.state.lift.at(self.now)
+    }
+
     /// The shadow and the ground below a lifted row, drawn before the row.
     pub(in crate::ui) fn ground(&self, ui: &Ui, i: usize, mut rect: Rect, fill: Color32) {
         if i != self.raised.start || self.raised.is_empty() {
@@ -343,7 +354,7 @@ impl Reorder {
             offset: [0, 2],
             blur: 10,
             spread: 0,
-            color: Color32::from_black_alpha((dark * self.state.lift.at(self.now)) as u8),
+            color: Color32::from_black_alpha((dark * self.lift()) as u8),
         };
         ui.painter().add(shadow.as_shape(rect, 6));
         ui.painter().rect_filled(rect, 6., fill);

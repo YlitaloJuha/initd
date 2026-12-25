@@ -235,6 +235,20 @@ pub(crate) fn deliver_control_tab() {
     };
 }
 
+/// Whether a drag in the title area may move the window. AppKit does that by itself
+/// for whatever is drawn there, beside the events it sends.
+pub(crate) fn window_moves(view: isize, moves: bool) {
+    // SAFETY: the view belongs to the open window, which outlives this frame.
+    let Some(view) = (unsafe { (view as *const NSView).as_ref() }) else {
+        return;
+    };
+    if let Some(window) = view.window()
+        && window.isMovable() != moves
+    {
+        window.setMovable(moves);
+    }
+}
+
 fn monitor(view: &Retained<WKWebView>, state: &Rc<State>) -> Option<Retained<AnyObject>> {
     let weak = Rc::downgrade(state);
     let view = view.clone();

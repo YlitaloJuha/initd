@@ -1,7 +1,7 @@
-//! Rows that open a gap for the one being dragged, with the pointer in the whole
-//! window.
+//! Rows that open a gap for the one being dragged: the waiting prompts and the
+//! session tabs, with the pointer in the whole window.
 use super::*;
-use egui::{Event, Pos2, pos2, vec2};
+use egui::{Event, Pos2, ViewportCommand, pos2, vec2};
 
 const SIZE: [u32; 2] = [1240, 800];
 const GRIP: &str = "Drag to reorder · or press ↑ and ↓";
@@ -316,5 +316,218 @@ fn with_reduce_motion_the_rows_jump_to_their_places() -> Result<()> {
     let out = next(&mut app, &ctx, vec![]);
     assert_eq!(queue(&app), "two one three");
     assert_eq!(row(&out, "one"), row(&before, "two"));
+    Ok(())
+}
+
+const TABS: [&str; 4] = ["Cart", "Refunds", "Guide", "Rates"];
+
+fn tabs(count: usize) -> Result<(tempfile::TempDir, App, Context)> {
+    let (dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    app.sidebar = false;
+    app.desk.sessions.clear();
+    for title in &TABS[..count] {
+        let mut s = model::Session::new(vec![], Route::Single(Provider::Claude));
+        s.title = (*title).into();
+        app.desk.sessions.push(s);
+    }
+    app.desk.open_tabs = (0..count).collect();
+    settled(&mut app, &ctx, SIZE, 0.);
+    Ok((dir, app, ctx))
+}
+fn tab(out: &egui::FullOutput, title: &str) -> Pos2 {
+    let found = out.shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Text(t) if t.galley.text() == title && t.pos.y < 36. => {
+            Some(t.galley.rect.translate(t.pos.to_vec2()).left_center())
+        }
+        _ => None,
+    });
+    found.unwrap_or_else(|| panic!("missing tab {title}"))
+}
+fn moves_window(out: &egui::FullOutput) -> bool {
+    let commands = &out.viewport_output[&egui::ViewportId::ROOT].commands;
+    commands.contains(&ViewportCommand::StartDrag)
+}
+
+#[test]
+fn session_tabs_are_put_in_order_and_stay_so() -> Result<()> {
+    let (_dir, mut app, ctx) = tabs(4)?;
+    let before = rest(&mut app, &ctx);
+    let at = tab(&before, "Cart");
+    let step = tab(&before, "Refunds").x - at.x;
+    let by = vec2(2. * step + 9., 4.);
+    let out = hold(&mut app, &ctx, at, by);
+    assert!(app.on_tab && !moves_window(&out));
+    let out = next(&mut app, &ctx, vec![]);
+    let refunds = tab(&out, "Refunds").x;
+    assert!(refunds < at.x + step && refunds > at.x);
+    let out = rest(&mut app, &ctx);
+    assert_eq!(tab(&out, "Refunds").x, at.x);
+    assert_eq!(tab(&out, "Cart").x, at.x + by.x);
+    assert!(wait(&out) > Duration::ZERO);
+    assert_eq!(app.desk.open_tabs, [0, 1, 2, 3]);
+    next(&mut app, &ctx, vec![primary(at + by, false)]);
+    assert_eq!(app.desk.open_tabs, [1, 2, 0, 3]);
+    assert_eq!(app.desk.active, 0);
+    assert!(app.save_at.is_some());
+    let out = rest(&mut app, &ctx);
+    assert_eq!(tab(&out, "Cart").x, at.x + 2. * step);
+    assert!(wait(&out) > Duration::ZERO);
+
+    // Past the last one it lands at the end, and below the tabs nowhere.
+    let end = pos2(SIZE[0] as f32 - 20., at.y);
+    hold(&mut app, &ctx, at, end - at);
+    next(&mut app, &ctx, vec![primary(end, false)]);
+    assert_eq!(app.desk.open_tabs, [2, 0, 3, 1]);
+    rest(&mut app, &ctx);
+    let below = at + vec2(step, 200.);
+    hold(&mut app, &ctx, at, below - at);
+    next(&mut app, &ctx, vec![primary(below, false)]);
+    rest(&mut app, &ctx);
+    hold(&mut app, &ctx, at, vec2(step, 0.));
+    next(&mut app, &ctx, vec![key(Key::Escape)]);
+    next(&mut app, &ctx, vec![primary(at + vec2(step, 0.), false)]);
+    rest(&mut app, &ctx);
+    assert_eq!(app.desk.open_tabs, [2, 0, 3, 1]);
+
+    // The next tab is the one beside it now.
+    let ctrl = egui::Modifiers::CTRL;
+    let t = ctx.input(|i| i.time);
+    let press = vec![key_with(Key::Tab, true, ctrl)];
+    frame_at_scale(&mut app, &ctx, SIZE, t + 0.1, press, 1., ctrl);
+    assert_eq!(app.desk.active, 3);
+    // Nothing new is saved, only the order of what was there.
+    assert!(app.save_now());
+    assert_eq!(saved(app)?.open_tabs, [2, 0, 3, 1]);
+    Ok(())
+}
+
+#[test]
+fn tabs_still_switch_close_and_open_their_menu() -> Result<()> {
+    let (_dir, mut app, ctx) = tabs(3)?;
+    let out = rest(&mut app, &ctx);
+    // A hand that shakes a little still clicks.
+    let at = tab(&out, "Guide");
+    next(&mut app, &ctx, hover(at));
+    next(&mut app, &ctx, vec![primary(at, true)]);
+    next(&mut app, &ctx, hover(at + vec2(4., 0.)));
+    next(&mut app, &ctx, vec![primary(at + vec2(4., 0.), false)]);
+    assert_eq!((app.desk.active, &*app.desk.open_tabs), (2, &[0, 1, 2][..]));
+    let out = click_with(&mut app, &ctx, SIZE, at, egui::PointerButton::Secondary);
+    label_pos(&out, "Close tab");
+    next(&mut app, &ctx, vec![key(Key::Escape)]);
+    rest(&mut app, &ctx);
+
+    // The bar beside the tabs moves the window, and so does a single tab.
+    let empty = pos2(SIZE[0] as f32 - 200., 18.);
+    next(&mut app, &ctx, hover(empty));
+    let out = next(&mut app, &ctx, vec![primary(empty, true)]);
+    assert!(!app.on_tab && moves_window(&out));
+    next(&mut app, &ctx, vec![primary(empty, false)]);
+
+    // A tab that closes while another is dragged leaves the right one.
+    let out = rest(&mut app, &ctx);
+    let at = tab(&out, "Guide");
+    let step = tab(&out, "Refunds").x - tab(&out, "Cart").x;
+    hold(&mut app, &ctx, at, vec2(-step, 0.));
+    app.close_tab(&ctx, 0);
+    rest(&mut app, &ctx);
+    let to = at - vec2(2. * step, 0.);
+    next(&mut app, &ctx, hover(to));
+    next(&mut app, &ctx, vec![primary(to, false)]);
+    assert_eq!(app.desk.open_tabs, [2, 1]);
+    // And the dragged one itself takes the drag with it.
+    let out = rest(&mut app, &ctx);
+    let at = tab(&out, "Refunds");
+    hold(&mut app, &ctx, at, vec2(-step, 0.));
+    app.close_tab(&ctx, 1);
+    let to = at - vec2(step, 0.);
+    next(&mut app, &ctx, vec![primary(to, false)]);
+    let out = rest(&mut app, &ctx);
+    assert_eq!(app.desk.open_tabs, [2]);
+    let at = tab(&out, "Guide");
+    next(&mut app, &ctx, hover(at));
+    let out = next(&mut app, &ctx, vec![primary(at, true)]);
+    assert!(!app.on_tab && moves_window(&out));
+    next(&mut app, &ctx, vec![primary(at, false)]);
+
+    // The close mark still closes, and middle click does too.
+    app.desk.open_tabs = vec![0, 1, 2];
+    let out = rest(&mut app, &ctx);
+    let close = "Close tab · Reopen from Sessions";
+    let marks = chat_transcript::controls(&out, egui::accesskit::Role::Button, close);
+    click(&mut app, &ctx, SIZE, marks[1]);
+    assert_eq!(app.desk.open_tabs, [0, 2]);
+    let out = rest(&mut app, &ctx);
+    let at = tab(&out, "Cart");
+    click_with(&mut app, &ctx, SIZE, at, egui::PointerButton::Middle);
+    assert_eq!(app.desk.open_tabs, [2]);
+    Ok(())
+}
+
+// The pointer for a still in the middle of a drag. The first pass lets go of
+// the row of the still before, far from its list.
+pub(super) fn held(ctx: &Context, pass: usize) -> Vec<Event> {
+    let away = pos2(620., 260.);
+    let (at, by) = ctx
+        .data(|d| d.get_temp::<(Pos2, egui::Vec2)>(egui::Id::new("still")))
+        .unwrap_or_default();
+    match pass {
+        0 => vec![Event::PointerMoved(away), primary(away, false)],
+        1 => hover(at),
+        2 => vec![primary(at, true)],
+        3 => hover(at + by * 0.5),
+        4 => hover(at + by),
+        _ => vec![],
+    }
+}
+
+pub(super) fn shots(
+    ctx: &Context,
+    draw: &mut impl FnMut(&mut App, &str, [u32; 2]) -> Result<()>,
+) -> Result<()> {
+    use crate::store::Scheme::{Dark, Light};
+    let (_dir, mut app, _) = app()?;
+    app.sidebar = false;
+    app.desk.sessions.clear();
+    for title in ["Free shipping", "Cart totals", "Refunds", "Release notes"] {
+        let folders = vec![PathBuf::from("/Projects/storefront")];
+        let mut s = model::Session::new(folders, Route::Single(Provider::Claude));
+        s.title = title.into();
+        app.desk.sessions.push(s);
+    }
+    app.desk.open_tabs = (0..4).collect();
+    app.desk.active = 1;
+    running(&mut app, ctx, Provider::Claude, working(), 12);
+    let first = "Add a test for the coupon that drops below the threshold";
+    let second = "Update the shipping guide";
+    for text in [
+        first,
+        second,
+        "Check the refund totals",
+        "Write the release notes",
+    ] {
+        add(&mut app, text);
+    }
+    app.desk.sessions[2].label_color = Some([200, 120, 60]);
+    let size = [990, 640];
+    draw(&mut app, "reorder-rest", size)?;
+    let still = |at: Pos2, by: egui::Vec2| {
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("still"), (at, by)));
+    };
+    let out = render(&mut app, ctx, size, ctx.input(|i| i.time) + 0.1);
+    let row = label_pos(&out, first).y;
+    let step = label_pos(&out, second).y - row;
+    let text = texts(&out).find(|t| t.galley.text() == first).unwrap();
+    let grip = text.pos.x - 36.;
+    for (name, scheme) in [("dark", Dark), ("light", Light)] {
+        app.desk.appearance.scheme = scheme;
+        still(pos2(grip, row), vec2(0., 1.7 * step));
+        draw(&mut app, &format!("reorder-queue-{name}"), size)?;
+        for (tab, x) in [("tabs", 60.), ("tabs-active", 280.)] {
+            still(pos2(x, 18.), vec2(270., 3.));
+            draw(&mut app, &format!("reorder-{tab}-{name}"), size)?;
+        }
+    }
     Ok(())
 }
