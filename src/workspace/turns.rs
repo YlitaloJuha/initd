@@ -96,13 +96,17 @@ fn slides(file: &Path) -> bool {
     read.is_ok() && start == *b"PK\x03\x04"
 }
 
-/// Length and hash of what files for keys hold. This stays in memory.
-type Keys = HashSet<(u64, String)>;
+/// Length and hash of what files for keys hold, with the hash of each line. This stays in memory.
+type Keys = HashMap<(u64, String), Lines>;
+type Lines = HashSet<[u8; 32]>;
 
-fn content(file: &Path) -> Option<(u64, String)> {
+fn content(file: &Path) -> Option<((u64, String), Lines)> {
     let bytes = fs::read(file).ok()?;
-    let hash = <sha2::Sha256 as sha2::Digest>::digest(&bytes);
-    Some((bytes.len() as u64, format!("{hash:x}")))
+    let hash = <sha2::Sha256 as sha2::Digest>::digest;
+    let lines = bytes.split(|b| *b == b'\n');
+    let lines = lines.filter(|line| !line.trim_ascii().is_empty());
+    let lines = lines.map(|line| hash(line).into()).collect();
+    Some(((bytes.len() as u64, format!("{:x}", hash(&bytes))), lines))
 }
 
 /// A file as it was on disk.
@@ -193,7 +197,7 @@ pub(crate) struct Repo {
     made: BTreeSet<PathBuf>,
     /// Whether another commit was checked out afterwards.
     moved: bool,
-    /// Whether something that a file for keys held in any of the repositories is in none now.
+    /// Whether a line that a file for keys had in any of the repositories is in none now.
     #[serde(default)]
     keys_changed: bool,
     /// Whether files are being put back. It stays when initd ends before that is done.
@@ -346,7 +350,7 @@ fn take(root: &Path, store: &Path, before: Option<&Shot>, known: &Keys) -> Resul
 
     let mut keys = Keys::new();
     // Many files are empty.
-    let mut add = |content: Option<_>| keys.extend(content.filter(|(size, _)| *size > 0));
+    let mut add = |content: Option<_>| keys.extend(content.filter(|((size, _), _)| *size > 0));
     // Files for keys are often ignored. The agent can still move what is in them.
     for name in before.map_or(&hidden, |before| &before.hidden) {
         let file = root.join(name);
@@ -379,7 +383,8 @@ fn take(root: &Path, store: &Path, before: Option<&Shot>, known: &Keys) -> Resul
             left.insert(name, (UNREADABLE, format!("{:?}", stamp(&file))));
         } else if meta.is_file() && holds_keys(&name) && !slides(&file) {
             let content = content(&file);
-            left.insert(name, (KEYS, format!("{} {content:?}", mode(&meta))));
+            let id = content.as_ref().map(|(id, _)| id);
+            left.insert(name, (KEYS, format!("{} {id:?}", mode(&meta))));
             add(content);
         } else if meta.is_file() || meta.is_symlink() {
             let saved = Saved {
@@ -456,17 +461,21 @@ fn take(root: &Path, store: &Path, before: Option<&Shot>, known: &Keys) -> Resul
         // The agent can have moved the content of a file for keys, also to where Git has it. An
         // undo that removed this could not bring that file back.
         let size = |name: &String| root.join(name).symlink_metadata().map_or(0, |m| m.len());
-        let sizes: HashSet<_> = known.iter().chain(&keys).map(|(size, _)| *size).collect();
+        let sizes: HashSet<_> = known
+            .keys()
+            .chain(keys.keys())
+            .map(|(size, _)| *size)
+            .collect();
         let same: Vec<_> = fresh
             .filter(|(_, s)| before.is_some() || missing.contains(&*s.oid))
             .filter(|(name, _)| sizes.contains(&size(name)))
             .filter_map(|(name, _)| Some((name.clone(), content(&root.join(name))?)))
-            .filter(|(_, content)| known.contains(content) || keys.contains(content))
+            .filter(|(_, (id, _))| known.contains_key(id) || keys.contains_key(id))
             .collect();
         for (name, content) in same {
             let saved = files.remove(&name).unwrap_or_default();
             left.insert(name, (SAME, mark(&saved)));
-            keys.insert(content);
+            keys.extend([content]);
         }
         let mut copy: Vec<_> = files
             .iter()
@@ -629,7 +638,7 @@ fn conclude(before: &[Shot], store: &Path) -> Result<Option<(Changes, Vec<PathBu
     };
     let dir = store.join(&changes.id);
     // A file can move from one repository to another.
-    let keys: Keys = before.iter().flat_map(|shot| &shot.keys).cloned().collect();
+    let keys: Keys = before.iter().flat_map(|shot| shot.keys.clone()).collect();
     let result = thread::scope(|s| {
         let tasks = before.iter().enumerate().map(|(n, shot)| {
             let (dir, keys) = (dir.join(n.to_string()), &keys);
@@ -656,7 +665,8 @@ fn conclude(before: &[Shot], store: &Path) -> Result<Option<(Changes, Vec<PathBu
         if repos.is_empty() {
             return Ok(None);
         }
-        let changed = !keys.is_subset(&found);
+        let lines = |keys: &Keys| keys.values().flatten().copied().collect::<Lines>();
+        let changed = !lines(&keys).is_subset(&lines(&found));
         repos.iter_mut().for_each(|r| r.keys_changed = changed);
         save(&dir, &repos)?;
         let paths = all(&repos).map(|(r, f)| r.root.join(&f.path)).collect();
@@ -822,7 +832,7 @@ pub(crate) fn open_ends(repos: &[Repo], redo: bool) -> BTreeSet<usize> {
     let files = files.filter(|(_, (_, f))| f.undone == redo && f.left.is_none() && !f.older);
     files.map(|(n, _)| n).collect()
 }
-/// Whether what a file for keys held before the reply is not in such a file any more.
+/// Whether a line that a file for keys had before the reply is not in such a file any more.
 pub(crate) fn keys_changed(repos: &[Repo]) -> bool {
     repos.iter().any(|r| r.keys_changed)
 }

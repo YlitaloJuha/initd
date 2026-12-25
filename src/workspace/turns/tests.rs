@@ -541,8 +541,10 @@ fn a_reply_tells_whether_the_content_of_a_file_for_keys_went() -> Result<()> {
             ("sed s/A/B/ .env > config.txt; rm .env", true),
             ("cat .env .env.b > config.txt; rm .env*", true),
             ("cut -d= -f2 .env.b > config.yml; echo > .env.b", true),
+            ("sed s/2/3/ .env.b > new; cat new > .env.b", true),
             ("echo Agent > notes.md", false),
             ("cat .env > config.txt", false),
+            ("echo D=made-up-4 >> .env; echo Agent > notes.md", false),
             ("echo C=made-up-3 > .env.c; echo Agent > notes.md", false),
         ] {
             let p = Project::new(&format!("echo '{ignored}' > .gitignore"))?;

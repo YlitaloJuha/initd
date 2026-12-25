@@ -14,7 +14,7 @@ enum Panel {
     Left(Reply<Vec<(usize, String)>>),
 }
 
-const KEYS: &str = "A file for keys or passwords was changed or deleted during this reply, and initd cannot bring it back. What it held may now be only in a file listed here, so look there before you undo.";
+const KEYS: &str = "A file for keys or passwords, such as .env, was deleted or lost some of its content during this reply. It can also be one that Git ignores, and initd cannot bring it back. What it held may now be only in a file listed here, so look there before you undo.";
 
 enum Ask {
     Open(PathBuf),
