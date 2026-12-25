@@ -53,6 +53,7 @@ Open the gear at the bottom right or type `/settings`. Select a section in the l
 - **Interface scale** enlarges or shrinks everything from 80% to 150% of the default interface size, on top of the display’s own scaling. The new 100% matches the previous 110%. Use **Ctrl +** and **Ctrl −** (**⌘** on macOS), or **Ctrl 0** for 100%. The smallest window grows with the scale so layouts keep their room.
 - **Scroll speed** sets how far the mouse wheel and trackpad move everything in initd, from 25% to 300% of the system speed. Ctrl or ⌘ with the wheel still zooms at its usual speed.
 - **Typography and layout** starts with 15 px Inter for chat, 13 px [JetBrains Mono](../../assets/fonts/OFL.txt) for code and an 840 px maximum chat width. Existing settings keep their saved sizes. Both stacks can be hidden. Restore defaults keeps your custom themes.
+- **Plugins** finds, installs and turns off [plugins of Claude and Codex](chat.md#plugins) and offers their sign-in.
 
 ### Shortcuts
 
