@@ -184,8 +184,10 @@ fn what_nobody_could_check_is_said_and_can_be_pushed_all_the_same() -> Result<()
     Ok(())
 }
 
+type Draw<'a> = &'a mut dyn FnMut(&mut App, &str, [u32; 2]) -> Result<()>;
+
 // Rendered by `previews` with INITD_SHOTS=leaks-dark,leaks-push-dark and so on.
-pub(super) fn shots(draw: provider_messages::Draw) -> Result<()> {
+pub(super) fn shots(draw: Draw) -> Result<()> {
     use crate::store::Scheme::{Dark, Light};
     for (theme, scheme) in [("dark", Dark), ("light", Light)] {
         for (kind, size) in [("", [1250, 800]), ("-small", [790, 570])] {

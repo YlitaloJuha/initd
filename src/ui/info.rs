@@ -52,7 +52,7 @@ impl Info {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl Info {
     pub(super) fn idle(&self) -> bool {
         !self.looking && self.glance.is_none()
