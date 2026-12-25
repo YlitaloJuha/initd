@@ -238,15 +238,7 @@ impl App {
             None => {}
         }
         self.review = Some(review);
-        if edited {
-            self.outbox.forget();
-        }
-        if changed || edited {
-            self.changed(ctx);
-        }
-        if let Some(go) = go {
-            self.comments(ctx, go);
-        }
+        self.noted(ctx, changed, edited, go);
     }
 
     pub(super) fn unsaved(&self) -> Vec<PathBuf> {

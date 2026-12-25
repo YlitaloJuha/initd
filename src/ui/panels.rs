@@ -386,6 +386,7 @@ impl App {
                 && let Some(commit) = self.commits.panel(ui, &dir, (index, state.generation))
             {
                 self.commit = Some(commit);
+                self.outbox.opened();
                 self.dialog = Dialog::Commit;
             }
             if add_file {

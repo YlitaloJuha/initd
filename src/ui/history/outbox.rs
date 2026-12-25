@@ -68,7 +68,7 @@ impl Outbox {
         self.said = None;
     }
     /// A view was opened. Why something was not sent is still news.
-    pub(super) fn opened(&mut self) {
+    pub(in crate::ui) fn opened(&mut self) {
         self.said.take_if(|(_, said)| said.is_ok());
     }
 }
@@ -296,7 +296,7 @@ impl App {
     pub(in crate::ui) fn comments(&mut self, ctx: &Context, go: Go) {
         let s = self.desk.session_mut();
         match go {
-            Go::Jump(id) => self.show_comment(id),
+            Go::Jump(id) => self.show_comment(ctx, id),
             Go::Delete(id) => {
                 s.comments.retain(|c| c.id != id);
                 self.changed(ctx);
@@ -319,6 +319,8 @@ impl App {
     fn leave_view(&mut self) {
         self.dialog = Dialog::None;
         self.review = None;
+        self.past = None;
+        self.commit = None;
         self.dialog_return_focus = Some(egui::Id::new(("prompt", self.desk.active)));
         self.hide_chat = false;
     }
@@ -359,7 +361,8 @@ impl App {
     }
 
     fn deliver(&mut self, ctx: &Context, i: usize, look: &Look, found: &[Found]) -> Result<String> {
-        let shown = self.desk.active == i && self.dialog == Dialog::Review;
+        let views = [Dialog::Review, Dialog::Reply, Dialog::Commit];
+        let shown = self.desk.active == i && views.contains(&self.dialog);
         let mut news = vec![];
         let s = &mut self.desk.sessions[i];
         for c in &mut s.comments {
@@ -375,7 +378,7 @@ impl App {
         }
         if let Some(first) = news.first() {
             if shown {
-                self.show_comment(*first);
+                self.show_comment(ctx, *first);
             }
             let what = model::count(news.len(), "comment");
             bail!("Nothing was sent. The lines of {what} have changed. Check, then send again.");

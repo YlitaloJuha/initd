@@ -227,6 +227,9 @@ impl Diff {
         let (Some(notes), Some(subject)) = (notes, &self.subject) else {
             return true;
         };
+        if subject.past().is_some() {
+            return true;
+        }
         let found = self.found.take();
         let mut known = true;
         for c in notes.list.iter_mut().filter(|c| c.subject.same(subject)) {

@@ -1,7 +1,7 @@
 //! Comments on the lines of a diff, from the box between the lines to the list of all of them.
 use super::outbox::Go;
 use super::*;
-use crate::review::{self, Comment, Place, Subject};
+use crate::review::{self, Comment, Place, Source, Subject};
 use egui::{Key, Modifiers};
 
 /// The comments of a chat while a diff is on the screen.
@@ -62,9 +62,10 @@ impl<'a> Notes<'a> {
         review::full(self.list)
     }
 
-    pub(super) fn count(&self, subject: &Subject, file: &str) -> usize {
-        let here = |c: &&Comment| c.subject.file == file && c.subject.beside(subject);
-        written(self.list).filter(here).count()
+    pub(super) fn count(&self, subject: &Subject) -> usize {
+        written(self.list)
+            .filter(|c| c.subject.same(subject))
+            .count()
     }
 
     /// One comment. Without a place in the diff it says where its lines are, and quotes them.
@@ -217,8 +218,14 @@ fn row(ui: &mut Ui, c: &Comment, here: bool, locked: bool) -> Option<Go> {
         } else {
             ""
         };
+        // The time of a reply would leave no room for the comment.
+        let past = match &c.subject.source {
+            Source::Working { .. } => String::new(),
+            Source::Reply { .. } => " in a reply".into(),
+            Source::Commit { .. } => format!(" in {}", c.subject.past().unwrap_or_default()),
+        };
         let found = chrome::Found {
-            lead: format!("{}, {}{changed}", c.subject.file, c.lines.name()),
+            lead: format!("{}, {}{past}{changed}", c.subject.file, c.lines.name()),
             text: c.text.split_whitespace().collect::<Vec<_>>().join(" "),
             hit: 0..0,
         };
@@ -245,18 +252,58 @@ fn row(ui: &mut Ui, c: &Comment, here: bool, locked: bool) -> Option<Go> {
 
 impl App {
     /// Opens the diff that a comment of the open chat is on.
-    pub(in crate::ui) fn show_comment(&mut self, id: u64) {
+    pub(in crate::ui) fn show_comment(&mut self, ctx: &Context, id: u64) {
         let mut comments = self.desk.session().comments.iter();
         let Some(c) = comments.find(|c| c.id == id).cloned() else {
             return;
         };
         let root = &c.subject.root;
-        if self.dialog != Dialog::Review || self.review.as_ref().is_none_or(|r| r.root != *root) {
-            self.review_file(&root.join(&c.subject.file));
+        match &c.subject.source {
+            Source::Working { .. } => {
+                let open = self.review.as_ref().is_some_and(|r| r.root == *root);
+                if self.dialog != Dialog::Review || !open {
+                    self.review_file(&root.join(&c.subject.file));
+                }
+                match &mut self.review {
+                    Some(review) => review.files.jump(&c.subject.file, id),
+                    None => self.notice = format!("{} is no longer open.", file_name(root)),
+                }
+            }
+            Source::Reply { id: reply, .. } => {
+                if self.dialog != Dialog::Reply || !self.past.as_ref().is_some_and(|p| p.is(reply))
+                {
+                    self.show_reply(ctx, reply);
+                }
+                match &mut self.past {
+                    Some(past) => past.jump(&c),
+                    None => self.notice = "This reply is no longer in the chat.".into(),
+                }
+            }
+            Source::Commit { id: commit } => {
+                let open = self.commit.as_ref();
+                let open = open.filter(|_| self.dialog == Dialog::Commit);
+                if !open.is_some_and(|open| open.is(root, commit)) {
+                    self.commit = Some(Inspection::find(ctx, root.clone(), commit));
+                    self.outbox.opened();
+                    self.dialog = Dialog::Commit;
+                }
+                if let Some(open) = &mut self.commit {
+                    open.jump(&c);
+                }
+            }
         }
-        match &mut self.review {
-            Some(review) => review.files.jump(&c),
-            None => self.notice = format!("{} is no longer open.", file_name(root)),
+    }
+
+    /// After a view with comments was drawn.
+    pub(super) fn noted(&mut self, ctx: &Context, changed: bool, edited: bool, go: Option<Go>) {
+        if edited {
+            self.outbox.forget();
+        }
+        if changed || edited {
+            self.changed(ctx);
+        }
+        if let Some(go) = go {
+            self.comments(ctx, go);
         }
     }
 }

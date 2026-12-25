@@ -394,11 +394,7 @@ impl App {
             Dialog::Appearance => self.appearance(ui, ctx),
             Dialog::About => about::show(self, ui, ctx),
             Dialog::Stats => self.usage(ui, ctx),
-            Dialog::Commit => {
-                if let Some(commit) = &mut self.commit {
-                    commit.show(ui);
-                }
-            }
+            Dialog::Commit => self.commit_details(ui, ctx),
             Dialog::Review => self.review_changes(ui, ctx),
             Dialog::Reply => self.reply_changes(ui, ctx),
             Dialog::Schedule => self.schedules(ui, ctx),

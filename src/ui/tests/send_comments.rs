@@ -496,3 +496,113 @@ fn a_check_waits_for_background_work_of_the_one_it_checks() -> Result<()> {
     assert_eq!(heads(&t)[1], "You  ·  Codex");
     Ok(())
 }
+
+/// Opens the changes of the last reply in the chat.
+fn open_reply(t: &mut Shop) -> String {
+    let changes = t.session().history.iter().rev();
+    let id = changes.filter_map(|e| e.changes.as_ref()).next();
+    let id = id.expect("no changes").id.clone();
+    t.app.show_reply(&t.ctx, &id);
+    id
+}
+
+#[test]
+fn comments_on_a_reply_name_it_and_stay_where_they_are() -> Result<()> {
+    let mut t = commented("Not this one")?;
+    t.session().comments.clear();
+    t.app.dialog = Dialog::None;
+    let tea = t.shop.with_file_name("tea");
+    fs::create_dir(&tea)?;
+    crate::workspace::fixture_git(&tea, &["init", "-q", "-b", "main"])?;
+    t.session().folders.push(tea.clone());
+    let script = "sh echo Assam > ../tea/list; echo Assam > list; exit 0";
+    super::background::send(&mut t.app, &t.ctx, Provider::Claude, script)?;
+    t.finish();
+    let id = open_reply(&mut t);
+    wait_for(&mut t.app, &t.ctx, "tea/list");
+    t.press("tea/list");
+    wait_for(&mut t.app, &t.ctx, "+Assam");
+    comment(&mut t.app, &t.ctx, "+Assam", "Which one?");
+    let subject = comments(&t.app)[0].subject.clone();
+    assert!(subject.root == tea && subject.file == "list");
+    // Only the file it is on has a mark, although the other one is called the same there.
+    place(&mut t.app, &t.ctx, SIZE, "tea/list, 1 comment");
+    place(&mut t.app, &t.ctx, SIZE, "storefront/list");
+
+    // The file goes on changing, and the comment is about what the reply did.
+    fs::write(tea.join("list"), "Darjeeling\n")?;
+    t.app.dialog = Dialog::None;
+    t.app.past = None;
+    t.press("Show comments");
+    let out = wait_for(&mut t.app, &t.ctx, "+Assam");
+    assert!(t.app.dialog == Dialog::Reply && t.app.past.is_some());
+    label_pos(&out, "Which one?");
+
+    // Without the copies it can still be sent.
+    fs::remove_dir_all(t.app.changes_dir().join(&id))?;
+    t.app.dialog = Dialog::None;
+    t.app.past = None;
+    t.press("Show comments");
+    let gone = "initd deleted its copies for this reply, so its changes cannot be shown any more.";
+    wait_for(&mut t.app, &t.ctx, gone);
+    t.send("Send 1 comment");
+    t.finish();
+    let asked = t.asked();
+    let sent = asked[1];
+    assert!(sent.starts_with("Review comment on 1 place. Make the changes"));
+    assert!(sent.contains("numbers of a reply or a commit are from right after it."));
+    // Outside the first folder only the full path is a link that opens the file.
+    let place = format!("\n\n1. `{}/list#L1` in Claude’s reply of ", tea.display());
+    assert!(sent.contains(&place), "{sent}");
+    Ok(())
+}
+
+#[test]
+fn comments_on_commits_and_on_work_go_together() -> Result<()> {
+    let mut t = commented("In my work")?;
+    let id = crate::workspace::fixture_git(&t.shop, &["rev-parse", "HEAD"])?;
+    let id = id.trim().to_owned();
+    let details = workspace::history::details(&t.shop, &id)?;
+    let file = details.files[0].1.clone();
+    let row = workspace::patch::committed(&t.shop, &id, &file)?;
+    let row = row.into_iter().find(|r| r.new.is_some() && r.old.is_none());
+    let row = row.context("nothing added")?;
+    let commit = workspace::history::commit(&t.shop, &id)?;
+    assert!(!commit.author.is_empty());
+    let inspection = history::Inspection::new(&t.ctx, t.shop.clone(), commit.clone());
+    t.app.commit = Some(inspection);
+    t.app.dialog = Dialog::Commit;
+    wait_for(&mut t.app, &t.ctx, &row.text);
+    comment(&mut t.app, &t.ctx, &row.text, "In the commit");
+    t.app.can_switch_checkout().unwrap_err();
+    let first = t.session().comments.remove(0);
+    t.app.can_switch_checkout()?;
+    t.session().comments.insert(0, first);
+
+    // From one view to the other and back, in the list of all comments.
+    let work = "src/cart.ts, line 14 In my work";
+    let short = &id[..7];
+    let line = row.new.unwrap();
+    let past = format!("{file}, line {line} in commit {short} In the commit");
+    t.press("2 comments");
+    t.press(work);
+    wait_for(&mut t.app, &t.ctx, CART);
+    assert!(t.app.dialog == Dialog::Review);
+    t.app.commit = None;
+    t.press("2 comments");
+    t.press(&past);
+    let out = wait_for(&mut t.app, &t.ctx, &row.text);
+    assert!(t.app.dialog == Dialog::Commit);
+    // What is known only from the ID is read again.
+    assert!(mentions(&out, &commit.subject) && mentions(&out, &commit.author));
+
+    t.send("Send 2 comments");
+    assert!(comments(&t.app).is_empty());
+    t.finish();
+    let sent = t.asked()[0].to_owned();
+    assert!(sent.starts_with("Review comments on 2 places. "));
+    assert!(sent.contains("`src/cart.ts#L14` in the uncommitted changes\n"));
+    let place = format!("`{file}#L{line}` in commit {short}\n");
+    assert!(sent.contains(&place), "{sent}");
+    Ok(())
+}

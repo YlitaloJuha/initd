@@ -469,7 +469,7 @@ fn a_long_diff_draws_only_what_is_on_the_screen() -> Result<()> {
     assert!(label_pos(&out, "Too wide").x > left);
     // To the last comment and the end.
     let (last, id) = (4900, crate::review::COMMENTS as u64 - 1);
-    app.show_comment(id);
+    app.show_comment(&ctx, id);
     now(&mut app, &ctx, SIZE);
     let out = now(&mut app, &ctx, SIZE);
     label_pos(&out, &last.to_string());

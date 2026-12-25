@@ -137,7 +137,9 @@ impl App {
             "Finish active work and resolve queued messages before switching."
         );
         ensure!(
-            s.comments.iter().all(crate::review::Comment::blank),
+            s.comments
+                .iter()
+                .all(|c| c.blank() || c.subject.past().is_some()),
             "Send or delete the comments on changes before switching."
         );
         ensure!(

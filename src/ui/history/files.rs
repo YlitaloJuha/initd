@@ -22,11 +22,16 @@ impl<T: Send + 'static> Reading<T> {
     pub(super) fn get(&self) -> Option<&T> {
         self.result.as_ref()?.as_ref().ok()
     }
-    pub(super) fn show(&mut self, ui: &mut Ui, waiting: &str) -> Option<&T> {
+    /// What is there by now.
+    pub(super) fn poll(&mut self) -> Option<&T> {
         if let Some(reply) = self.task.as_ref().and_then(Task::poll) {
             self.task = None;
             self.result = Some(reply);
         }
+        self.get()
+    }
+    pub(super) fn show(&mut self, ui: &mut Ui, waiting: &str) -> Option<&T> {
+        self.poll();
         match &self.result {
             None => {
                 ui.label(label(waiting));
@@ -61,6 +66,9 @@ pub(super) struct Listing<'a> {
     pub(super) note: Option<&'a str>,
 }
 
+/// What a comment on a listed file is about.
+type Subjects<'a> = &'a dyn Fn(&str) -> Subject;
+
 /// One row of the list.
 enum Item<'a> {
     File(&'a str, &'a str),
@@ -85,12 +93,12 @@ impl Files {
     }
 
     /// Shows a comment and lets the person go on writing it.
-    pub(super) fn jump(&mut self, c: &Comment) {
-        if self.selected != c.subject.file {
-            self.open(&c.subject.file);
+    pub(super) fn jump(&mut self, file: &str, id: u64) {
+        if self.selected != file {
+            self.open(file);
             self.reveal = true;
         }
-        self.view.goto = Some(c.id);
+        self.view.goto = Some(id);
     }
 
     /// Read the patch again, showing the last one until the new one arrives.
@@ -100,8 +108,8 @@ impl Files {
         self.reread
     }
 
-    /// Returns what the file on the screen was like when it was read. The subject says what
-    /// comments are about here, whatever the file.
+    /// Returns what the file on the screen was like when it was read. With the comments comes
+    /// what one on a listed file is about.
     pub(super) fn show<F: FnOnce() -> Result<Page> + Send + 'static>(
         &mut self,
         ui: &mut Ui,
@@ -111,15 +119,16 @@ impl Files {
             mut ticks,
             note,
         }: Listing,
-        mut notes: Option<(&mut Notes, &Subject)>,
+        mut notes: Option<(&mut Notes, Subjects)>,
         read: impl Fn(&str, Vec<Comment>) -> F,
     ) -> Option<Stamp> {
         if let Some((notes, _)) = &mut notes {
             notes.tidy(ui.ctx(), self.view.goto);
         }
-        let own = |subject: &Subject, c: &Comment| c.subject.beside(subject);
         let only = notes.iter().flat_map(|(notes, subject)| {
-            let here = notes.list.iter().filter(|c| own(subject, c));
+            let any = subject("");
+            let here = notes.list.iter();
+            let here = here.filter(move |c| c.subject.past().is_none() && c.subject.beside(&any));
             here.map(|c| c.subject.file.clone())
         });
         let mut only: Vec<_> = only
@@ -192,7 +201,7 @@ impl Files {
                         }
                     };
                     let comments = notes.as_ref();
-                    let comments = comments.map_or(0, |(notes, s)| notes.count(s, path));
+                    let comments = comments.map_or(0, |(notes, s)| notes.count(&s(path)));
                     let (r, resp) = ui.allocate_exact_size(size, Sense::click());
                     let mut name = path.to_owned();
                     if comments > 0 {
@@ -271,10 +280,11 @@ impl Files {
             self.open(&path);
         }
         let path = &self.selected;
-        let read = |notes: &Option<(&mut Notes, &Subject)>| {
+        let read = |notes: &Option<(&mut Notes, Subjects)>| {
             let comments = notes.iter().flat_map(|(notes, subject)| {
-                let here = notes.list.iter().filter(|c| own(subject, c));
-                here.filter(|c| c.subject.file == *path).cloned()
+                let subject = subject(path);
+                let here = notes.list.iter();
+                here.filter(move |c| c.subject.same(&subject)).cloned()
             });
             let read = read(path, comments.collect());
             move || read().map(Diff::new)

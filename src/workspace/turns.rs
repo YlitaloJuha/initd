@@ -700,8 +700,14 @@ pub(crate) fn rows(repos: &[Repo]) -> Vec<(String, String)> {
 }
 
 pub(crate) fn path(repos: &[Repo], n: usize) -> PathBuf {
+    let (root, file) = file(repos, n);
+    root.join(file)
+}
+/// The repository of a file, and the path in it with slashes.
+pub(crate) fn file(repos: &[Repo], n: usize) -> (&Path, String) {
     let (repo, file) = all(repos).nth(n).unwrap();
-    repo.root.join(&file.path)
+    let name = Path::new(&file.path).to_string_lossy().replace('\\', "/");
+    (&repo.root, name)
 }
 
 /// The files that can be undone, or with `redo` those that were.

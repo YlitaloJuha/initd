@@ -24,7 +24,17 @@ const AROUND: usize = 3;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Source {
     /// Uncommitted changes, compared with this commit.
-    Working { base: String },
+    Working {
+        base: String,
+    },
+    /// What one reply changed. `name` is such as “Claude’s reply of 24 Dec 2026, 14:02”.
+    Reply {
+        id: String,
+        name: String,
+    },
+    Commit {
+        id: String,
+    },
 }
 
 /// One file in one diff.
@@ -40,14 +50,28 @@ pub struct Subject {
 impl Subject {
     /// Whether both are in the same diff. Uncommitted changes stay the same after a commit.
     pub fn beside(&self, other: &Self) -> bool {
-        self.root == other.root
-            && match (&self.source, &other.source) {
-                (Source::Working { .. }, Source::Working { .. }) => true,
+        match (&self.source, &other.source) {
+            (Source::Working { .. }, Source::Working { .. }) => self.root == other.root,
+            // One reply can have changed several repositories.
+            (Source::Reply { id, .. }, Source::Reply { id: other, .. }) => id == other,
+            (Source::Commit { id }, Source::Commit { id: there }) => {
+                id == there && self.root == other.root
             }
+            _ => false,
+        }
     }
 
     pub fn same(&self, other: &Self) -> bool {
-        self.file == other.file && self.beside(other)
+        self.file == other.file && self.root == other.root && self.beside(other)
+    }
+
+    /// Which reply or commit it is. Those never change, so neither do their lines.
+    pub fn past(&self) -> Option<String> {
+        match &self.source {
+            Source::Working { .. } => None,
+            Source::Reply { name, .. } => Some(name.clone()),
+            Source::Commit { id } => Some(format!("commit {}", cut(id, 7))),
+        }
     }
 }
 
@@ -408,7 +432,9 @@ pub fn find(root: &Path, file: &str, base: &str, rows: &[Row], comments: &[Comme
         if let Some(n) = c.block.in_diff(rows, &keys, &c.lines) {
             return (Place::Shown, at(rows, n));
         }
-        let Source::Working { base: then } = &c.subject.source;
+        let Source::Working { base: then } = &c.subject.source else {
+            return (Place::Shown, None);
+        };
         if then != base && (c.block.removed || c.block.added) {
             if !older.iter().any(|(id, ..)| id == then) {
                 // A commit that is gone shows nothing.
@@ -451,11 +477,12 @@ pub fn find(root: &Path, file: &str, base: &str, rows: &[Row], comments: &[Comme
     found.collect()
 }
 
-/// Looks at the files of all these comments once more.
+/// Looks at the files of all these comments once more. Those on a reply or a commit stay
+/// where they are.
 pub fn look(comments: &[Comment]) -> Result<Vec<Found>> {
     let mut found: Vec<Found> = vec![];
     for c in comments {
-        if found.iter().any(|f| f.id == c.id) {
+        if c.subject.past().is_some() || found.iter().any(|f| f.id == c.id) {
             continue;
         }
         let Subject { root, file, .. } = &c.subject;
@@ -513,6 +540,7 @@ fn list(comments: &[&Comment], name: impl Fn(&Subject) -> String) -> String {
         let line = c.lines.new.or(c.lines.old);
         (&c.subject.root, &c.subject.file, line)
     });
+    let mixed = comments.iter().any(|c| c.subject.past().is_some());
     let mut text = String::new();
     for (n, c) in comments.iter().enumerate() {
         let name = name(&c.subject);
@@ -520,6 +548,11 @@ fn list(comments: &[&Comment], name: impl Fn(&Subject) -> String) -> String {
             Some((a, b)) if a == b => code(&format!("{name}#L{a}")),
             Some((a, b)) => code(&format!("{name}#L{a}-L{b}")),
             None => format!("{}, {}", code(&name), c.lines.name()),
+        };
+        let whose = match c.subject.past() {
+            Some(name) => format!(" in {name}"),
+            None if mixed => " in the uncommitted changes".into(),
+            None => String::new(),
         };
         let note = match c.place {
             Place::Shown => "",
@@ -529,7 +562,7 @@ fn list(comments: &[&Comment], name: impl Fn(&Subject) -> String) -> String {
         };
         let fence = "`".repeat(fence_length(&c.quote));
         text += &format!(
-            "\n\n{}. {place}{note}\n{fence}diff\n{}\n{fence}\n{}",
+            "\n\n{}. {place}{whose}{note}\n{fence}diff\n{}\n{fence}\n{}",
             n + 1,
             c.quote,
             closed(&c.text)
@@ -546,8 +579,15 @@ pub fn message(comments: &[&Comment], name: impl Fn(&Subject) -> String) -> Stri
         1 => "Review comment on 1 place".into(),
         n => format!("Review comments on {n} places"),
     };
+    let (whose, numbers) = if comments.iter().all(|c| c.subject.past().is_none()) {
+        let numbers = "The line numbers are from when I sent this. If a file has changed since,";
+        (" in the uncommitted changes", numbers)
+    } else {
+        let numbers = "The line numbers of a reply or a commit are from right after it. If a file has changed since,";
+        ("", numbers)
+    };
     format!(
-        "{what} in the uncommitted changes. Make the changes they ask for and answer the questions. The line numbers are from when I sent this. If a file has changed since, use the quoted lines to find the place. {QUOTED}{}",
+        "{what}{whose}. Make the changes they ask for and answer the questions. {numbers} use the quoted lines to find the place. {QUOTED}{}",
         list(comments, name)
     )
 }

@@ -85,9 +85,9 @@ impl Review {
         let note = unsaved
             .contains(&file)
             .then_some("Unsaved edits in the editor are not included.");
-        let subject = Subject {
+        let subject = |file: &str| Subject {
             root: root.clone(),
-            file: String::new(),
+            file: file.into(),
             source: Source::Working {
                 base: String::new(),
             },
@@ -108,7 +108,7 @@ impl Review {
                 .max_rect(ui.available_rect_before_wrap())
                 .layout(egui::Layout::top_down(egui::Align::Min));
             ui.scope_builder(rest, |ui| {
-                let here = |c: &review::Comment| c.subject.beside(&subject);
+                let here = |c: &review::Comment| c.subject.beside(&subject(""));
                 if self.changes.is_empty() && !notes.list.iter().any(here) {
                     ui.label(label("Working tree clean"));
                     return;
@@ -120,7 +120,7 @@ impl Review {
                     note,
                 };
                 let key = (root, self.opened);
-                let notes = Some((&mut *notes, &subject));
+                let notes = Some((&mut *notes, &subject as _));
                 let shown = self.files.show(ui, key, files, notes, |file, comments| {
                     let (root, file) = (root.clone(), file.to_owned());
                     move || {
