@@ -177,3 +177,34 @@ fn a_warning_about_unsaved_settings_goes_with_the_next_save_that_works() -> Resu
     assert!(!app.learning.unsaved_disable);
     Ok(())
 }
+
+#[test]
+fn a_running_turn_saves_its_conversation_once_there_is_room() -> Result<()> {
+    let (_f, _dir, mut app, ctx) = stand_in()?;
+    send(&mut app, &ctx, Provider::Claude, "native-stop")?;
+    until(&mut app, &ctx, |a| a.jobs[&0].held().is_none());
+    let blocked = block(&app)?;
+    until(&mut app, &ctx, |a| {
+        a.desk
+            .session()
+            .thread(Provider::Claude, false)
+            .id
+            .is_some()
+    });
+    while !app.notice.contains("Could not save session") {
+        app.save_due(&ctx);
+        until(&mut app, &ctx, |a| !a.store.saving());
+    }
+
+    // The provider says nothing more, but a restart must find the conversation.
+    std::fs::remove_dir(blocked)?;
+    let index = app.store.dir.join("sessions.json");
+    let end = Instant::now() + Duration::from_secs(5);
+    while !std::fs::read_to_string(&index)?.contains("claude-thread") {
+        assert!(Instant::now() < end, "never saved");
+        app.dispatch(&ctx);
+        app.save_due(&ctx);
+        thread::sleep(Duration::from_millis(5));
+    }
+    Ok(())
+}

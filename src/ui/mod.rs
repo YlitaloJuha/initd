@@ -459,9 +459,13 @@ impl App {
         }
     }
     /// Take in the result of a save in the background, if it has ended.
-    fn poll_save(&mut self) {
-        if let Some(result) = self.store.poll(&mut self.desk) {
-            self.report_save(result);
+    fn poll_save(&mut self, ctx: &Context) {
+        if let Some(result) = self.store.poll(&mut self.desk)
+            && !self.report_save(result)
+            && !self.jobs.is_empty()
+        {
+            // A running turn can be silent for long after it named its conversation.
+            self.changed(ctx);
         }
     }
     /// Save and wait for it, before something that relies on it.
@@ -1405,7 +1409,7 @@ impl App {
     }
 
     fn dispatch(&mut self, ctx: &Context) {
-        self.poll_save();
+        self.poll_save(ctx);
         let closing =
             self.dialog == Dialog::Closing || ctx.input(|i| i.viewport().close_requested());
         for i in 0..self.desk.sessions.len() {
