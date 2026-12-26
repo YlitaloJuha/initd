@@ -149,7 +149,7 @@ fn commits_that_the_server_may_have_already_are_not_called_new() -> Result<()> {
     fixture_git(&mate, &["push", "-q", "origin", "main"])?;
     open(&mut app, &ctx);
     let hint = "9 of them were on the server at the last fetch, and it has changed since. \
-                Run git fetch in a terminal, then look again.";
+                Run git fetch origin in a terminal, then look again.";
     wait_for(&mut app, &ctx, hint);
     press(&mut app, &ctx, SIZE, "Close dialog");
     git(&["fetch", "-q"])?;
