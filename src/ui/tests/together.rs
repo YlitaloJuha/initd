@@ -165,9 +165,15 @@ fn a_double_click_on_send_does_not_stop_the_turn() -> Result<()> {
     let session = app.desk.session_mut();
     session.order.route = Route::Single(Provider::Claude);
     session.draft.text = "native-stop".into();
+    // It has been there for longer than a double-click lasts.
+    for _ in 0..3 {
+        rest(&mut app, &ctx);
+    }
     let out = rest(&mut app, &ctx);
     let at = round_button(&out, "Send");
+    // Nor does the third click.
     double(&mut app, &ctx, at);
+    single(&mut app, &ctx, at);
     let stopping = |app: &App| app.jobs.get(&0).is_none_or(Job::stopping);
     let going = !stopping(&app);
     // Somebody who goes on clicking means it.
@@ -213,11 +219,12 @@ fn a_double_click_sends_one_waiting_prompt() -> Result<()> {
     let session = app.desk.session_mut();
     session.order.route = Route::Single(Provider::Claude);
     session.paused = true;
-    for text in ["steer-read", "Second", "Third"] {
+    for text in ["First", "Second", "steer-read"] {
         let prompt = Pending::plain(session.order.clone(), text);
         session.queue.push_back(prompt);
     }
     let out = rest(&mut app, &ctx);
+    // The last one, for the others come down.
     let at = label_pos(&out, "Send now");
     single(&mut app, &ctx, at);
     // Until the turn can take the next one, for the clock of the window no time at all.
