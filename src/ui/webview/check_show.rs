@@ -180,7 +180,7 @@ const SWAPS: [(&str, &str); 39] = [
         "<div style='text-align:center' id=c><div id=b><input id=a type=password></div></div><button id=t onclick=\"b.innerHTML='<input id=z>';setTimeout(()=>c.style.paddingLeft='400px',50)\">t</button>",
     ),
 ];
-const OTHERS: [(&str, &str); 44] = [
+const OTHERS: [(&str, &str); 46] = [
     // The text is the user's, whatever the page says about it.
     (
         "r1",
@@ -307,6 +307,15 @@ const OTHERS: [(&str, &str); 44] = [
     (
         "cloak",
         "<style>body{display:none}</style><aside style='visibility:hidden'><input type=password></aside><label>City <input id=z></label><script>addEventListener('load',()=>document.body.style.display='block')</script>",
+    ),
+    // Its own code presses something before that, or the user the empty page.
+    (
+        "started",
+        "<style>body{display:none}</style><aside style='visibility:hidden'><input type=password></aside><button id=tab>Home</button><label>City <input id=z></label><script>addEventListener('load',()=>{tab.click();document.body.style.display='block'})</script>",
+    ),
+    (
+        "early",
+        "<style>#p{display:none}</style><div id=p><aside style='visibility:hidden'><input type=password></aside><label>City <input id=z></label></div><script>addEventListener('load',()=>{for(const at of [document,document.documentElement,document.body])at.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));p.style.display='block'})</script>",
     ),
     (
         "guest",
@@ -556,6 +565,8 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
         "loading",
         "later",
         "cloak",
+        "started",
+        "early",
         "guest",
         "form",
         "section",

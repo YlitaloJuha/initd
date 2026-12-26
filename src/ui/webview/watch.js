@@ -209,8 +209,11 @@ say => {
     // A page can be hidden while it loads. What has opened before anybody did
     // anything is no login box, whatever it holds.
     let used = false;
-    const begins = () => {
-        if (used) return;
+    const begins = event => {
+        const at = event.composedPath()[0];
+        // The page itself clicks what is not on show, and a press on an empty page
+        // opens nothing.
+        if (used || at.nodeType !== 1 || !shown(at) || [document.documentElement, document.body].includes(at)) return;
         used = true;
         for (const box of boxes.keys()) if (shown(box)) boxes.delete(box);
     };
@@ -295,7 +298,7 @@ say => {
     // fills the field, but the text is the user's: after a key pressed in the
     // field, or when each press adds one character.
     const hand = event => {
-        begins();
+        begins(event);
         if (!event.isTrusted || !field || password) return;
         const at = event.type === "click" ? null : event.composedPath()[0];
         const before = passwords().map(el => [el, el.value]);
@@ -309,7 +312,7 @@ say => {
         if (event.isTrusted) heard = true;
         if (!password) parts(document);
         glance();
-        if (event.type === "pointerdown") begins();
+        if (event.type === "pointerdown") begins(event);
         const at = event.composedPath()[0];
         // The page may hide the text itself, and show it before anything is typed.
         if (at.localName === "input" && masked(at)) keep(at);
