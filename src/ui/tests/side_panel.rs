@@ -766,6 +766,23 @@ fn browser_settings_end_with_the_button_that_clears_its_data() -> Result<()> {
 }
 
 #[test]
+fn browser_settings_say_whether_a_click_can_go_without_a_question() -> Result<()> {
+    use crate::shared::access::Rights;
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let size = [1100, 900];
+    app.dock.loaded_browser("https://example.org/");
+    let out = settled(&mut app, &ctx, size, 0.);
+    let out = click(&mut app, &ctx, size, button_pos(&out, "Browser settings"));
+    let bypass = Rights::of(Provider::Claude, "bypassPermissions");
+    let always = !bypass.uses_freely(cfg!(windows));
+    assert_eq!(mentions(&out, "Clicks and entries always ask"), always);
+    let except = "clicks or types, except in Bypass and Full access";
+    assert_eq!(mentions(&out, except), !always);
+    Ok(())
+}
+
+#[test]
 fn browser_settings_persist_and_plain_text_searches_only_on_submit() -> Result<()> {
     use crate::store::SearchEngine;
     let (_dir, mut app, ctx) = app()?;
