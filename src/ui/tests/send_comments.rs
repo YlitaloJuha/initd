@@ -37,6 +37,12 @@ impl Shop {
     fn press(&mut self, name: &str) -> egui::FullOutput {
         press(&mut self.app, &self.ctx, SIZE, name)
     }
+    /// Up to the frame of the click. What it started in the background is taken in after that.
+    fn tap(&mut self, name: &str) {
+        let at = place(&mut self.app, &self.ctx, SIZE, name);
+        let button = egui::PointerButton::Primary;
+        tap(&mut self.app, &self.ctx, SIZE, at, button);
+    }
     fn now(&mut self) -> egui::FullOutput {
         now(&mut self.app, &self.ctx, SIZE)
     }
@@ -205,8 +211,7 @@ fn a_change_just_before_sending_is_shown_first() -> Result<()> {
     wait_for(&mut t.app, &t.ctx, row);
     comment(&mut t.app, &t.ctx, row, "And this?");
     fs::write(&cart, text)?;
-    let at = label_pos(&t.now(), "Send 1 comment");
-    click(&mut t.app, &t.ctx, SIZE, at);
+    t.tap("Send 1 comment");
     t.app.dialog = Dialog::None;
     t.app.review = None;
     t.looked();
@@ -355,7 +360,7 @@ fn nothing_is_sent_when_the_comments_are_deleted_meanwhile() -> Result<()> {
     let mut t = commented("Is this right?")?;
     for name in ["Send 1 comment", "Add to draft"] {
         let list = t.session().comments.clone();
-        t.press(name);
+        t.tap(name);
         assert!(t.app.outbox.looking());
         t.session().comments.clear();
         t.looked();
