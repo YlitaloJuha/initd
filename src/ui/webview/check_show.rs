@@ -6,7 +6,7 @@ use crate::browser_tools::Action;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 /// `t` shows the password and `z` is where it is typed then.
-const SWAPS: [(&str, &str); 33] = [
+const SWAPS: [(&str, &str); 36] = [
     (
         "s1",
         "<div id=b><input id=a type=password name=login_pass></div><button id=t onclick=\"b.innerHTML='<input id=z name=login_pass>'\">t</button>",
@@ -102,7 +102,7 @@ const SWAPS: [(&str, &str); 33] = [
     // Without a name, only its place gives the new field away.
     (
         "drawer",
-        "<div style='overflow:clip;width:200px'><div id=r style='display:flex;width:400px'><div style='width:200px'><input id=a type=password></div><div style='width:200px'><input id=z></div></div></div><button id=t onclick=\"r.style.transform='translateX(-200px)'\">t</button>",
+        "<div style='overflow-x:clip;width:200px'><div id=r style='display:flex;width:400px'><div style='width:200px'><input id=a type=password></div><div style='width:200px'><input id=z></div></div></div><button id=t onclick=\"r.style.transform='translateX(-200px)'\">t</button>",
     ),
     // The box around it has no height, but does not hold what is fixed.
     (
@@ -123,6 +123,20 @@ const SWAPS: [(&str, &str); 33] = [
     (
         "contained",
         "<div style='overflow:hidden;contain:paint;width:220px;height:80px'><div id=l style='position:absolute;left:0'><input id=a type=password name=pw></div><div id=r style='position:absolute;left:-300px'><input id=z name=pw></div></div><button id=t onclick=\"l.style.left='300px';r.style.left=0\">t</button>",
+    ),
+    (
+        "slides",
+        "<div style='position:relative;overflow:hidden;width:220px;height:80px'><div id=l style='position:absolute;left:0'><input id=a type=password name=pw></div><div id=r style='position:absolute;left:-300px'><input id=z name=pw></div></div><button id=t onclick=\"l.style.left='300px';r.style.left=0\">t</button>",
+    ),
+    // The box that hides the first one is in a shadow root around it.
+    (
+        "slotted",
+        "<div id=h><input slot=two type=password name=pw><input id=z slot=one name=pw></div><button id=t onclick=\"h.shadowRoot.querySelector('p').style.transform=''\">t</button><script>h.attachShadow({mode:'open'}).innerHTML='<div style=overflow:hidden;width:200px><p style=display:flex;width:400px;transform:translateX(-200px)><span style=width:200px><slot name=one></slot></span><span style=width:200px><slot name=two></slot></span></p></div>'</script>",
+    ),
+    // A box that is not drawn hides nothing.
+    (
+        "contents",
+        "<div style='display:contents;overflow:hidden'><div id=b><input id=a type=password></div><button id=t onclick=\"b.innerHTML='<input id=z>'\">t</button></div>",
     ),
     // Nobody can scroll to the right of this page.
     (
@@ -153,7 +167,7 @@ const SWAPS: [(&str, &str); 33] = [
         "<div style='text-align:center' id=c><div id=b><input id=a type=password></div></div><button id=t onclick=\"b.innerHTML='<input id=z>';setTimeout(()=>c.style.paddingLeft='400px',50)\">t</button>",
     ),
 ];
-const OTHERS: [(&str, &str); 42] = [
+const OTHERS: [(&str, &str); 43] = [
     // The text is the user's, whatever the page says about it.
     (
         "r1",
@@ -167,6 +181,11 @@ const OTHERS: [(&str, &str); 42] = [
     (
         "words",
         "<div id=m style='display:none'><div id=b><input type=password></div></div><button id=t onclick=\"m.style.display='';b.innerHTML='<label>Visible <input id=z></label>'\">t</button>",
+    ),
+    // The box held two, and the new field is for the first of them.
+    (
+        "pair",
+        "<div id=m style='display:none'><div id=b><label>Key <input type=password></label><label>Again <input type=password></label></div></div><button id=t onclick=\"m.style.display='';b.innerHTML='<label>Key <input id=z></label>'\">t</button>",
     ),
     // Both fields are there, and the page scrolls to the other one.
     (
@@ -459,7 +478,9 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
         }
         lab.closed(name)?;
     }
-    for name in ["words", "carousel", "modal", "shifted", "sunk", "greyed"] {
+    for name in [
+        "words", "pair", "carousel", "modal", "shifted", "sunk", "greyed",
+    ] {
         lab.open(&format!("show/{name}"))?;
         lab.check(long)?;
         lab.page("t.click()")?;
