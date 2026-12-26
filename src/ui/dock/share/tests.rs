@@ -561,6 +561,60 @@ fn what_an_agent_wants_to_use_in_a_closed_tab_is_never_done_in_another() {
 }
 
 #[test]
+fn an_agent_without_a_tab_gets_none_by_asking_in_vain() {
+    let url = "https://asks-in-vain.test/";
+    let gone = 9_999_999;
+    for case in 0..4 {
+        let mut panel = Panel::with(&["https://of-the-user.test/"]);
+        assert!(panel.ask(Claude, open(url)).answer().is_ok());
+        panel.dock.close(0, 1);
+        match case {
+            0 => {
+                panel.desk.sessions[0].order.profiles[0].mode = "manual".into();
+                let asked = panel.ask(Claude, open(url));
+                let (_, question) = panel.questions.remove(0);
+                question.respond(interaction::Reply::Decline);
+                panel.frame();
+                assert!(asked.answer().unwrap_err().contains("declined"));
+                panel.desk.sessions[0].order.profiles[0].mode = FREE[0].into();
+            }
+            1 => assert!(panel.ask(Claude, open("file:///a")).answer().is_err()),
+            2 => {
+                let select = panel.ask(Claude, Task::SelectTab { tab: gone });
+                assert!(select.answer().is_err());
+            }
+            _ => {
+                // It took its call back before its turn came.
+                let other = panel.ask(Codex, click());
+                panel.ask(Claude, Task::Inspect).cancel();
+                panel.tab(0).refuse_all("");
+                assert!(other.answer().is_err());
+                panel.tab(0).let_go();
+            }
+        }
+        for action in [
+            click(),
+            Task::Navigate {
+                url: "https://goes-on.test/".into(),
+            },
+        ] {
+            let error = panel.ask(Claude, action).answer().unwrap_err();
+            assert!(error.contains("Your tab is closed"), "{case}: {error}");
+        }
+        // It gets on with a tab that it asks for.
+        let tab = panel.id(0);
+        let (way, n) = match case {
+            0 | 1 => (open(url), 1),
+            _ => (Task::SelectTab { tab }, 0),
+        };
+        assert!(panel.ask(Claude, way).answer().is_ok());
+        let scroll = panel.ask(Claude, Task::Scroll { x: 0, y: 1 });
+        assert_eq!(scroll.waiting(), n == 0);
+        assert_eq!(panel.tab(n).held_by().is_some(), n == 1);
+    }
+}
+
+#[test]
 fn the_user_takes_over_and_gives_back() {
     let mut panel = Panel::with(&["https://takes-over.test/"]);
     // A click of the user says nothing while no agent is there.

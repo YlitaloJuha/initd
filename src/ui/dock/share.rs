@@ -244,7 +244,6 @@ impl Dock {
                 }
                 continue;
             }
-            side.lost &= matches!(request.action, Task::CloseTab { .. });
             if on_page
                 && let Some((_, active, browser)) =
                     self.browsers().find(|(id, ..)| Some(*id) == target)
@@ -256,6 +255,7 @@ impl Dock {
                 let Some(request) = side.waiting.pop_front() else {
                     return;
                 };
+                side.lost = false;
                 browser.request(request, scene);
                 continue;
             }
@@ -265,12 +265,13 @@ impl Dock {
             let agent = scene.agent(&request);
             match request.action.clone() {
                 Task::Tabs => {
+                    side.lost = false;
                     let list = self.list(side, &agent, scene.panel);
                     request.reply(Ok(list));
                 }
                 Task::OpenTab { .. } => self.open_for(side, request, scene),
                 Task::SelectTab { tab } if self.has_browser(tab) => {
-                    side.tab = Some(tab);
+                    (side.tab, side.lost) = (Some(tab), false);
                     let words = if self.bring(tab, p, around) {
                         "This is your tab now, and the user sees it."
                     } else {
@@ -322,7 +323,9 @@ impl Dock {
         };
         let id = tool.id;
         side.opened.insert(id);
-        side.before = side.tab.replace(id);
+        // Without a page here, one whose tab was closed is still without a tab.
+        side.before = side.tab.replace(id).filter(|_| !side.lost);
+        side.lost = false;
         if let Some(browser) = tool.browser() {
             scene.visible = false;
             browser.request(request, scene);
