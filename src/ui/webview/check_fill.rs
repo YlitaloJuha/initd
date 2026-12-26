@@ -19,7 +19,7 @@ use std::{
 
 const PAGE: &str = r#"<!doctype html><title>made up</title>
 <input id=user autocomplete=username><input id=pass type=password><input id=mail name=email>
-<input id=note><textarea id=text></textarea>
+<input id=note><textarea id=text></textarea><input id=fixed autocomplete=username readonly>
 <iframe id=same></iframe><script>same.contentDocument.write("<input type=password>")</script>
 <iframe id=other src="data:text/html,<input id=pass type=password><script>addEventListener('focus',()=>pass.focus())</script>"></iframe>"#;
 
@@ -249,6 +249,8 @@ pub(super) fn run(lab: &mut Lab, dir: &Path, view: WebView) -> Result<()> {
         ("pass", true),
         ("text", false),
         ("mail", true),
+        ("fixed", false),
+        ("user", true),
         (
             "document.body.appendChild(document.createElement('input'))",
             false,
