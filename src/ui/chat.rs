@@ -11,7 +11,7 @@ struct Keyboard {
     enter: bool,
     was_here: bool,
     here: bool,
-    /// The requests in front have only just changed. A click was meant for what stood there before.
+    /// A click was meant for what stood there before.
     early: bool,
 }
 
@@ -170,7 +170,7 @@ fn provider_request(
                         } else {
                             ui.radio(o.selected, choice)
                         };
-                        if r.clicked() {
+                        if r.clicked() && !keyboard.early {
                             selected = Some(n);
                         }
                         keyboard.visit(ui, &r, r.rect);
@@ -296,29 +296,51 @@ fn provider_request(
     } else {
         None
     };
-    // `was_here` already keeps a key from the wrong request.
-    let key = ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space));
-    reply.filter(|_| key || !keyboard.early)
+    reply.filter(|_| !keyboard.early)
 }
 
-/// The requests in front of the user, and when they came there.
+/// The requests in front of the user.
 #[derive(Clone, Default)]
-struct Front(Vec<(usize, Provider, u64)>, f64, bool);
+struct Front {
+    requests: Vec<(usize, Provider, u64)>,
+    /// When they came there, and in which frame.
+    since: f64,
+    frame: u64,
+    /// The button went down too early, and is still down.
+    begun: bool,
+}
 
-/// Whether they are other ones than a moment ago.
-fn just_changed(ctx: &Context, front: Vec<(usize, Provider, u64)>) -> bool {
+/// Whether a click is for what stood there a moment ago.
+fn just_changed(ctx: &Context, requests: Vec<(usize, Provider, u64)>) -> bool {
     let id = egui::Id::new("requests in front");
-    let now = ctx.input(|i| i.time);
-    let old: Front = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
-    let new = old.0 != front;
-    let since = if new { now } else { old.1 };
-    // What the frame after it hears came while the first one was drawn, however long that took.
-    let early = new || old.2 || now < since + motion::dialog::PAUSE;
-    if new {
+    let mut front: Front = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
+    let frame = ctx.cumulative_frame_nr();
+    let (now, pressed, up, key) = ctx.input(|i| {
+        let released = i.pointer.any_released();
+        let key = !released && (i.key_pressed(Key::Enter) || i.key_pressed(Key::Space));
+        let up = !released && !i.pointer.any_down();
+        (i.time, i.pointer.any_pressed(), up, key)
+    });
+    if front.requests != requests {
+        front = Front {
+            requests,
+            since: now,
+            frame,
+            begun: false,
+        };
         ctx.request_repaint();
     }
-    ctx.data_mut(|d| d.insert_temp(id, Front(front, since, new)));
-    early
+    // What the frame after it hears came while the first one was drawn, however long that took.
+    let early = frame <= front.frame + 1 || now < front.since + motion::dialog::PAUSE;
+    if pressed {
+        front.begun = early;
+    } else if up {
+        front.begun = false;
+    }
+    let early = early || front.begun;
+    ctx.data_mut(|d| d.insert_temp(id, front));
+    // `was_here` already keeps a key from the wrong request.
+    early && !key
 }
 
 pub(super) fn mode_button(ui: &mut Ui, icon: Icon, name: &str, active: bool, hint: &str) -> bool {

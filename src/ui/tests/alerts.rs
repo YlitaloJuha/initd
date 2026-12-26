@@ -92,7 +92,8 @@ fn every_request_alerts_once_and_marks_the_tab_until_answered() -> Result<()> {
         // Leaving again without an answer is no reason to repeat it.
         assert_eq!(away(&mut app, &ctx, asked), 0);
         app.activate(&ctx, 0);
-        let out = settled(&mut app, &ctx, SIZE, 20.);
+        settled(&mut app, &ctx, SIZE, 20.);
+        let out = settled(&mut app, &ctx, SIZE, 20.5);
         assert_eq!(tab(&mut app, &ctx), " · Needs you");
         click(&mut app, &ctx, SIZE, label_pos(&out, "Deny"));
         app.activate(&ctx, 1);

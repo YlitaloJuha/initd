@@ -689,6 +689,96 @@ fn a_press_that_began_on_another_question_does_not_answer() {
     assert_eq!(small.said, [(2, true)]);
 }
 
+/// Enter goes down in the pause, and stays down while the question goes away by itself.
+#[test]
+fn a_key_from_the_pause_is_not_for_what_is_behind() {
+    let held = || vec![key_with(Key::Enter, true, Modifiers::NONE)];
+    let mut small = Small::asked();
+    small.question = Some(2);
+    small.after(0.01, vec![]);
+    small.after(0.1, held());
+    small.question = None;
+    for _ in 0..30 {
+        small.after(0.05, held());
+    }
+    assert!(small.said.is_empty() && small.behind.is_empty());
+    small.after(0.01, vec![key_with(Key::Enter, false, Modifiers::NONE)]);
+    small.tap(0.5, Key::Enter);
+    assert_eq!(small.behind, ["enter"]);
+}
+
+/// It takes what came while the question was drawn. Without it, the first click a while later
+/// would count as that. With Reduce motion nothing else asks for a frame.
+#[test]
+fn a_new_question_asks_for_one_more_frame() {
+    let mut small = Small::new();
+    small.ctx.all_styles_mut(|style| style.animation_time = 0.);
+    for question in [1, 2] {
+        for _ in 0..3 {
+            small.after(0.01, vec![]);
+        }
+        assert!(wait(&small.after(0.01, vec![])) > Duration::ZERO);
+        small.question = Some(question);
+        assert_eq!(wait(&small.after(0.01, vec![])), Duration::ZERO);
+    }
+}
+
+/// Enter answers in the frame in which the button goes up.
+#[test]
+fn a_button_that_is_up_again_costs_no_click() {
+    let beside = pos2(200., 280.);
+    let mut small = Small::asked();
+    small.then = vec![2];
+    small.after(0.1, [hover(beside), vec![primary(beside, true)]].concat());
+    let [enter, up] = [true, false].map(|down| key_with(Key::Enter, down, Modifiers::NONE));
+    small.after(0.1, vec![enter, primary(beside, false), up]);
+    small.after(0.01, vec![]);
+    assert!(!small.ctx.input(|i| i.pointer.any_down()));
+    small.click(0.5);
+    assert_eq!(small.said, [YES, (2, true)]);
+}
+
+/// egui would take the next click for one on what was under the first.
+#[test]
+fn a_button_that_went_up_unheard_answers_nothing() {
+    let mut small = Small::asked();
+    small.after(0.1, [hover(MIDDLE), vec![primary(MIDDLE, true)]].concat());
+    small.question = Some(2);
+    small.after(0.01, vec![]);
+    small.after(5., vec![]);
+    let beside = pos2(200., 200.);
+    let [press, release] = [true, false].map(|pressed| vec![primary(beside, pressed)]);
+    small.after(0.1, [hover(beside), press].concat());
+    small.after(0.05, release);
+    assert!(small.said.is_empty(), "{:?}", small.said);
+    small.click(0.5);
+    assert_eq!(small.said, [(2, true)]);
+}
+
+/// The frame that shows what the first click has opened takes a second.
+#[test]
+fn a_double_click_answers_nothing_it_has_opened_also_when_that_is_slow() {
+    for key in [false, true] {
+        let mut small = Small::new();
+        small.click(0.1);
+        small.question = Some(1);
+        small.after(0.01, vec![]);
+        if key {
+            // A key was pressed for what the user has opened.
+            small.tap(1., Key::Enter);
+        } else {
+            let twice = [true, false].map(|pressed| primary(MIDDLE, pressed));
+            small.after(1., [hover(MIDDLE), twice.into()].concat());
+        }
+        assert_eq!(small.said.len(), usize::from(key), "{:?}", small.said);
+        small.question = Some(1);
+        small.after(0.01, vec![]);
+        small.after(0.01, vec![]);
+        small.click(0.5);
+        assert_eq!(small.said.len(), 1 + usize::from(key));
+    }
+}
+
 #[test]
 fn a_slow_frame_does_not_use_up_the_pause() {
     let mut small = Small::asked();
