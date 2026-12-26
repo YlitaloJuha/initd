@@ -136,6 +136,14 @@ fn serve() -> Result<u16> {
                     "/embed" => format!(
                         "<!doctype html><title>embed</title><embed type='text/html' width=300 height=200 src='http://localhost:{port}/framed'>"
                     ),
+                    "/file" => {
+                        return write!(
+                            socket,
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\n\
+                             Content-Disposition: attachment; filename=a.zip\r\n\
+                             Content-Length: 4\r\nConnection: close\r\n\r\nPK\x05\x06"
+                        );
+                    }
                     "/none" => {
                         return write!(
                             socket,

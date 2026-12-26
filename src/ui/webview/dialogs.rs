@@ -111,7 +111,7 @@ pub(super) struct Dialogs {
     quiet: Cell<bool>,
     /// When the user or an agent told the page to go elsewhere. One that says
     /// something again and again would never get there.
-    going: Cell<Option<Instant>>,
+    pub(super) going: Cell<Option<Instant>>,
     /// The page may be left without another question.
     leaving: Cell<bool>,
     /// Where the page on its way comes from.
@@ -120,7 +120,7 @@ pub(super) struct Dialogs {
 }
 
 /// How long a page on its way out says nothing.
-const GOING: Duration = Duration::from_secs(5);
+pub(super) const GOING: Duration = Duration::from_secs(5);
 
 impl State {
     pub(super) fn ask(&self, ask: Ask, text: &str, from: String, way: Way) {
