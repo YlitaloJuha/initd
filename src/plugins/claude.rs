@@ -339,7 +339,7 @@ pub(super) fn offers(
     Ok(found)
 }
 
-fn newer(
+pub(super) fn newer(
     plugin: &Plugin,
     entry: &Plugin,
     files: &source::Files,
@@ -351,7 +351,8 @@ fn newer(
     {
         return None;
     }
-    let dir = files_of(entry, files, &mut vec![], cancel)
+    let mut gaps = vec![];
+    let dir = files_of(entry, files, &mut gaps, cancel)
         .ok()
         .filter(|dir| dir.is_dir());
     let (Some(dir), Some(folder)) = (dir, &plugin.folder) else {
@@ -363,6 +364,8 @@ fn newer(
         (None, Err(_)) => String::new(),
     };
     match if own.is_empty() { &entry.version } else { &own } {
+        // Without the files of a submodule nobody can tell.
+        version if version.is_empty() && !gaps.is_empty() => Some(New::Unknown),
         version if version.is_empty() => match source::same(folder, &dir) {
             Some(same) => (!same).then_some(New::Files),
             None => Some(New::Unknown),

@@ -463,13 +463,19 @@ mod fetching {
                 },
                 ..Default::default()
             };
-            let mut gaps = vec![];
-            let folder = claude::files_of(&plugin, &local(&LOCAL), &mut gaps, &NEVER)?;
-            anyhow::Ok((folder.ends_with("part"), gaps))
+            // Claude Code can have fetched the submodule too.
+            let installed = Plugin {
+                folder: Some(repo.dir.path().join("part")),
+                ..plugin.clone()
+            };
+            let (files, mut gaps) = (local(&LOCAL), vec![]);
+            let new = claude::newer(&installed, &plugin, &files, &NEVER);
+            claude::files_of(&plugin, &files, &mut gaps, &NEVER)?;
+            anyhow::Ok((gaps, new))
         };
         let gap = "initd did not look into a submodule of p.";
-        assert_eq!(look(true)?, (true, vec![gap.into()]));
-        assert_eq!(look(false)?, (true, vec![]));
+        assert_eq!(look(true)?, (vec![gap.into()], Some(New::Unknown)));
+        assert_eq!(look(false)?, (vec![], None));
         Ok(())
     }
 
