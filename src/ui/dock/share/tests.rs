@@ -1,0 +1,439 @@
+//! Agents and the user in the tabs of one session. There is no web view here,
+//! so each test plays its part. Every test has its own sites.
+use super::*;
+use crate::browser_tools::{Asked, Bridge};
+use crate::shared::{self, Page, Site, access::Place};
+use crate::store::Desk;
+use crate::ui::webview::{Ask as Kindly, Dialog as Shown, Event};
+use Provider::{Claude, Codex};
+
+const FREE: [&str; 2] = ["bypassPermissions", "danger-full-access"];
+
+struct Panel {
+    dock: Dock,
+    desk: Desk,
+    ctx: Context,
+    front: bool,
+    busy: [bool; 2],
+    dir: tempfile::TempDir,
+    questions: Vec<(Provider, interaction::Request)>,
+}
+impl Panel {
+    /// A panel with these pages, and the modes in which agents ask nothing.
+    fn with(pages: &[&str]) -> Self {
+        let ctx = Context::default();
+        let mut desk = Desk::default();
+        for (p, mode) in BOTH.into_iter().zip(FREE) {
+            desk.sessions[0].order.profiles[p as usize].mode = mode.into();
+        }
+        let mut dock = Dock::for_session(0);
+        for page in pages {
+            dock.loaded_browser(page);
+        }
+        let session = desk.sessions[0].id.clone();
+        let start = dock.panes[0].tabs[0].id;
+        dock.grant = Some(Grant {
+            bridge: Bridge::new(&session, ctx.clone()).unwrap(),
+            session,
+            share: Share::starting_in(start),
+        });
+        dock.panes[0].active = 0;
+        Self {
+            dock,
+            desk,
+            ctx,
+            front: true,
+            busy: [true; 2],
+            dir: tempfile::tempdir().unwrap(),
+            questions: vec![],
+        }
+    }
+    fn frame(&mut self) {
+        let busy = self.busy;
+        let around = Around {
+            ctx: &self.ctx,
+            front: self.front,
+            wait: false,
+            desk: &self.desk,
+            dir: self.dir.path(),
+            busy: &|_, p| busy[p as usize],
+        };
+        let questions = &mut self.questions;
+        self.dock.serve(&around, &mut |_, p, question| {
+            questions.push((p, question));
+            true
+        });
+        questions.retain(|(_, question)| !question.withdrawn());
+    }
+    fn ask(&mut self, p: Provider, action: Task) -> Asked {
+        let (request, asked) = Asked::new(action, p, FREE[p as usize]);
+        let share = &mut self.dock.grant.as_mut().unwrap().share;
+        share.0[p as usize].waiting.push_back(request);
+        self.frame();
+        asked
+    }
+    fn tab(&mut self, n: usize) -> &mut Browser {
+        self.dock.panes[0].tabs[n].browser().unwrap()
+    }
+    fn id(&self, n: usize) -> u64 {
+        self.dock.panes[0].tabs[n].id
+    }
+    fn active(&self) -> usize {
+        self.dock.panes[0].active
+    }
+    fn send(&mut self, n: usize, event: Event) {
+        let ctx = self.ctx.clone();
+        self.tab(n).send(&ctx, event);
+    }
+    /// Lets the action in a tab run to its end.
+    fn play(&mut self, n: usize, data: serde_json::Value) {
+        let ctx = self.ctx.clone();
+        self.tab(n).play(&ctx, &data);
+        self.frame();
+    }
+    fn list(&mut self, p: Provider) -> Vec<serde_json::Value> {
+        let said = self.ask(p, Task::Tabs).answer().unwrap();
+        let (list, note) = said.split_once('\n').unwrap();
+        assert!(note.contains("page text"));
+        let list: serde_json::Value = serde_json::from_str(list).unwrap();
+        list["tabs"].as_array().unwrap().clone()
+    }
+}
+fn click() -> Task {
+    Task::Click {
+        selector: "#go".into(),
+    }
+}
+fn open(url: &str) -> Task {
+    Task::OpenTab { url: url.into() }
+}
+
+#[test]
+fn an_agent_opens_a_tab_of_its_own_and_the_user_sees_it() {
+    let mut panel = Panel::with(&["https://my-own.test/"]);
+    let asked = panel.ask(Claude, open("https://its-own.test/a"));
+    let new = panel.id(1);
+    assert!(asked.answer().unwrap().contains(&format!("Tab {new} ")));
+    assert_eq!(panel.active(), 1);
+    assert_eq!(panel.tab(1).held_by(), Some(Claude));
+    assert_eq!(panel.tab(0).held_by(), None);
+    // Its next actions go there, and those of the other agent do not.
+    panel.dock.panes[0].active = 0;
+    panel.frame();
+    let asked = panel.ask(Codex, click());
+    assert!(asked.waiting());
+    panel.play(0, json!({"clicked":true, "label":"Save · Save all"}));
+    let hold = panel.tab(0).held_by();
+    assert_eq!(hold, Some(Codex));
+    let error = panel.ask(Claude, click()).answer().unwrap_err();
+    assert!(error.contains("does not see"));
+    // The other one works in the tab in front, so it is not taken away.
+    let select = || Task::SelectTab { tab: new };
+    assert!(
+        panel
+            .ask(Claude, select())
+            .answer()
+            .unwrap()
+            .contains("behind")
+    );
+    assert_eq!(panel.active(), 0);
+    panel.tab(0).let_go();
+    assert!(
+        panel
+            .ask(Claude, select())
+            .answer()
+            .unwrap()
+            .contains("sees it")
+    );
+    assert_eq!(panel.active(), 1);
+
+    // Nothing comes to the front while the user types in the panel.
+    panel.dock.panes[0].active = 0;
+    let field = edit_id(panel.id(0));
+    panel.ctx.memory_mut(|m| m.request_focus(field));
+    assert!(panel.dock.writing(&panel.ctx));
+    assert!(
+        panel
+            .ask(Claude, select())
+            .answer()
+            .unwrap()
+            .contains("behind")
+    );
+    assert!(
+        panel
+            .ask(Claude, open("https://its-own.test/b"))
+            .answer()
+            .is_ok()
+    );
+    assert_eq!((panel.active(), panel.dock.panes[0].tabs.len()), (0, 3));
+}
+
+#[test]
+fn a_new_tab_goes_again_if_the_user_says_no() {
+    let mut panel = Panel::with(&["https://stays-here.test/"]);
+    for profile in &mut panel.desk.sessions[0].order.profiles {
+        profile.mode = "manual".into();
+    }
+    let url = "https://asks-for-tab.test/";
+    let asked = panel.ask(Claude, open(url));
+    assert!(asked.waiting() && panel.dock.panes[0].tabs.len() == 2);
+    // The user goes on in the tab in front meanwhile.
+    assert_eq!(panel.active(), 0);
+    let (_, question) = panel.questions.remove(0);
+    assert_eq!(question.detail, format!("Open {url}\nIn a new tab"));
+    question.respond(interaction::Reply::Decline);
+    panel.frame();
+    assert!(asked.answer().unwrap_err().contains("declined"));
+    assert_eq!(panel.dock.panes[0].tabs.len(), 1);
+    // Its actions go where they went before.
+    let list = panel.list(Claude);
+    assert!(list[0]["yours"] == true && list.len() == 1);
+
+    shared::lock(Site::of(url).unwrap(), false);
+    panel.desk.sessions[0].order.profiles[0].mode = FREE[0].into();
+    assert!(panel.ask(Claude, open(url)).answer().is_err());
+    assert_eq!(panel.dock.panes[0].tabs.len(), 1);
+    shared::let_in_again(&Site::of(url).unwrap(), true);
+    // Nobody would see it.
+    for hidden in [true, false] {
+        panel.front = !hidden;
+        panel.dock.open = hidden;
+        let error = panel.ask(Claude, open("https://hidden-panel.test/"));
+        assert!(error.answer().unwrap_err().contains("does not see"));
+    }
+    panel.dock.open = true;
+    for _ in 0..TABS {
+        assert!(
+            panel
+                .ask(Claude, open("https://many-tabs.test/"))
+                .answer()
+                .is_ok()
+        );
+    }
+    let error = panel.ask(Claude, open("https://many-tabs.test/")).answer();
+    assert!(error.unwrap_err().contains("Close one"));
+}
+
+#[test]
+fn an_agent_closes_only_what_it_opened_and_nobody_uses() {
+    let mut panel = Panel::with(&["https://closes-mine.test/"]);
+    let mine = panel.id(0);
+    let close = |tab| Task::CloseTab { tab };
+    assert!(panel.ask(Claude, close(mine)).answer().is_err());
+    for used in [false, true] {
+        assert!(
+            panel
+                .ask(Claude, open("https://closes-its.test/"))
+                .answer()
+                .is_ok()
+        );
+        let its = panel.id(1);
+        let error = panel.ask(Claude, close(mine)).answer().unwrap_err();
+        assert!(error.contains("that you opened"));
+        assert!(panel.ask(Codex, close(its)).answer().is_err());
+        assert!(panel.ask(Codex, close(9_999_999)).answer().is_err());
+        if used {
+            panel.send(1, Event::Used);
+        }
+        assert_eq!(panel.ask(Claude, close(its)).answer().is_ok(), !used);
+        assert_eq!(panel.dock.panes[0].tabs.len(), 1 + usize::from(used));
+    }
+    // Access would end with the last tab, and only the user ends it.
+    panel.dock.close(0, 0);
+    panel.tab(0).touched = false;
+    panel.tab(0).let_go();
+    let last = panel.id(0);
+    let error = panel.ask(Claude, close(last)).answer().unwrap_err();
+    assert!(error.contains("only browser tab"));
+}
+
+#[test]
+fn the_list_says_nothing_of_pages_that_an_agent_may_not_read() {
+    let names =
+        ["open", "secret", "closed"].map(|n| format!("https://list-{n}.test/path?q=token#x"));
+    let mut panel = Panel::with(&names.each_ref().map(String::as_str));
+    for n in 0..3 {
+        panel.send(n, Event::Title(format!("Title\u{202e} {n}")));
+    }
+    let from = "https://list-open.test".to_owned();
+    let confirm = |from: &str| {
+        Event::Dialog(Shown {
+            id: 1,
+            ask: Kindly::Confirm,
+            text: "hello".into(),
+            from: from.into(),
+            again: false,
+        })
+    };
+    panel.send(0, confirm(&from));
+    panel.send(1, confirm("https://list-secret.test"));
+    shared::lock(Site::of(&names[2]).unwrap(), false);
+    panel.desk.sessions[0].order.profiles[0].mode = "manual".into();
+    let session = panel.desk.sessions[0].id.clone();
+    access::allow(&session, Claude, Place::of(&names[0]).unwrap());
+    let list = panel.list(Claude);
+    assert_eq!(list[0]["title"], "Title 0");
+    assert_eq!(list[0]["url"], format!("{from}/path"));
+    assert_eq!(list[0]["dialog"], true);
+    assert!(list[1]["access"].is_string() && list[2]["closed"] == true);
+    let rest = format!("{}{}", list[1], list[2]);
+    for word in ["secret.test", "Title", "path", "dialog", "list-"] {
+        assert!(!rest.contains(word), "{rest}");
+    }
+    // Full access reads all of them but the closed one.
+    let list = panel.list(Codex);
+    assert_eq!(list[1]["title"], "Title 1");
+    assert!(list[2]["closed"] == true && list[2]["title"].is_null());
+    assert!(panel.questions.is_empty());
+    shared::let_in_again(&Site::of(&names[2]).unwrap(), true);
+}
+
+#[test]
+fn one_agent_holds_a_tab_while_the_other_may_still_read_it() {
+    let mut panel = Panel::with(&["https://one-holds.test/"]);
+    let asked = panel.ask(Claude, click());
+    // The other one waits for its turn, and then hears who is there.
+    let second = panel.ask(Codex, click());
+    assert!(asked.waiting() && second.waiting());
+    panel.play(0, json!({"clicked":true}));
+    assert!(asked.answer().is_ok());
+    let error = second.answer().unwrap_err();
+    assert!(error.contains("Claude is using this tab"), "{error}");
+    let asked = panel.ask(Codex, Task::Inspect);
+    panel.play(0, json!({"text":"hello"}));
+    assert!(asked.answer().unwrap().contains("hello"));
+    assert_eq!(panel.tab(0).held_by(), Some(Claude));
+    assert_eq!(panel.list(Codex)[0]["used_by"], "the other agent");
+
+    // It ends some time after the last action, or with the turn.
+    for turn in [false, true] {
+        if turn {
+            panel.busy[0] = false;
+        } else {
+            panel.tab(0).hold.as_mut().unwrap().at -= Duration::from_secs(59);
+            panel.frame();
+            assert_eq!(panel.tab(0).held_by(), Some(Claude));
+            panel.tab(0).hold.as_mut().unwrap().at -= Duration::from_secs(2);
+        }
+        panel.frame();
+        assert_eq!(panel.tab(0).held_by(), None);
+        let asked = panel.ask(Codex, click());
+        assert!(asked.waiting());
+        panel.play(0, json!({"clicked":true}));
+        panel.tab(0).let_go();
+        panel.busy[0] = true;
+        let _asked = panel.ask(Claude, Task::Scroll { x: 0, y: 1 });
+        panel.play(0, json!({"x":0, "y":1}));
+        assert_eq!(panel.tab(0).held_by(), Some(Claude));
+    }
+    // Reading alone keeps nobody out.
+    panel.tab(0).let_go();
+    let _asked = panel.ask(Claude, Task::Inspect);
+    panel.play(0, json!({"text":"hello"}));
+    assert_eq!(panel.tab(0).held_by(), Some(Claude));
+    assert!(panel.ask(Codex, click()).waiting());
+}
+
+#[test]
+fn the_user_takes_over_and_gives_back() {
+    let mut panel = Panel::with(&["https://takes-over.test/"]);
+    // A click of the user says nothing while no agent is there.
+    panel.send(0, Event::Used);
+    assert!(!panel.tab(0).paused);
+    let asked = panel.ask(Claude, click());
+    panel.play(0, json!({"clicked":true}));
+    assert!(asked.answer().is_ok());
+
+    for by_hand in [false, true] {
+        let running = panel.ask(Claude, click());
+        assert!(running.waiting());
+        if by_hand {
+            panel.send(0, Event::Used);
+        } else {
+            panel.tab(0).take_over();
+        }
+        assert!(running.answer().unwrap_err().contains("taken over"));
+        for p in BOTH {
+            for action in [click(), Task::Scroll { x: 0, y: 1 }] {
+                let error = panel.ask(p, action).answer().unwrap_err();
+                assert!(error.contains("taken over"), "{error}");
+            }
+        }
+        // It may still look, and time does not give the tab back.
+        let asked = panel.ask(Claude, Task::Inspect);
+        panel.play(0, json!({"text":"hello"}));
+        assert!(asked.answer().is_ok());
+        panel.tab(0).hold.as_mut().unwrap().at -= Duration::from_secs(600);
+        panel.frame();
+        assert!(panel.tab(0).paused);
+        panel.tab(0).paused = false;
+        assert!(panel.ask(Claude, click()).waiting());
+        panel.play(0, json!({"clicked":true}));
+    }
+    // The next turn starts anew.
+    panel.tab(0).take_over();
+    panel.busy = [false; 2];
+    panel.frame();
+    assert!(!panel.tab(0).paused && panel.tab(0).hold.is_none());
+    // An address of the user takes the tab too.
+    panel.busy = [true; 2];
+    let _asked = panel.ask(Claude, Task::Scroll { x: 0, y: 1 });
+    panel.play(0, json!({"x":0, "y":1}));
+    panel.tab(0).open_by_user("https://takes-over.test/next");
+    assert!(panel.tab(0).paused);
+}
+
+#[test]
+fn stop_ends_everything_of_one_agent_only() {
+    let mut panel = Panel::with(&["https://stops-one.test/", "https://stops-two.test/"]);
+    let session = panel.desk.sessions[0].id.clone();
+    for p in BOTH {
+        access::allow(&session, p, Place::of("https://stops-one.test/").unwrap());
+    }
+    let running = panel.ask(Claude, click());
+    let waiting = panel.ask(Claude, click());
+    let second = panel.id(1);
+    assert!(
+        panel
+            .ask(Codex, Task::SelectTab { tab: second })
+            .answer()
+            .is_ok()
+    );
+    let other = panel.ask(Codex, Task::Inspect);
+    let grant = panel.dock.grant.as_mut().unwrap();
+    grant.share.stop(&session, Claude);
+    panel.frame();
+    for asked in [running, waiting, panel.ask(Claude, Task::Tabs)] {
+        assert_eq!(asked.answer(), Err(STOPPED.into()));
+    }
+    assert!(other.waiting());
+    let given = access::given(&session);
+    assert!(given.len() == 1 && given[0].provider == Codex);
+    let grant = panel.dock.grant.as_mut().unwrap();
+    grant.share.let_in(Claude);
+    assert!(panel.ask(Claude, Task::Tabs).answer().is_ok());
+    access::end_session(&session);
+}
+
+#[test]
+fn a_page_behind_another_can_be_read_and_never_used() {
+    let mut panel = Panel::with(&["https://in-front.test/", "https://in-back.test/"]);
+    let back = panel.id(1);
+    let select = panel.ask(Claude, Task::SelectTab { tab: back });
+    assert!(select.answer().is_ok());
+    for (front, open, active) in [(true, true, 0), (true, false, 1), (false, true, 1)] {
+        (panel.front, panel.dock.open) = (front, open);
+        panel.dock.panes[0].active = active;
+        let asked = panel.ask(Claude, Task::Inspect);
+        panel.play(1, json!({"text":"from behind"}));
+        assert!(asked.answer().unwrap().contains("from behind"));
+        let error = panel.ask(Claude, click()).answer().unwrap_err();
+        assert!(error.contains("does not see"));
+    }
+    // A closed site stays closed there too.
+    let site = Site::of("https://in-back.test/").unwrap();
+    shared::lock(site.clone(), false);
+    assert!(panel.ask(Claude, Task::Inspect).answer().is_err());
+    assert!(shared::may_touch(Some(&site), Page::Clean).is_err());
+    shared::let_in_again(&site, true);
+}

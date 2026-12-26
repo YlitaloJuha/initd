@@ -33,7 +33,7 @@ A warning names other sessions using the same files. Turn on **Use worktree** be
 
 Saved templates appear at the top of **New session**. Select one to fill in the name, color and folders, or choose **+ New template** to begin with the active tab’s folders. Use **−** to remove a folder and **+ Add folders** to browse. **Start session** uses your changes without updating the saved template.
 
-Switching tabs keeps the original terminal running in its own project and revokes agent access to the browser. Closing a tab hides the session. Reopen it using the **Sessions** history icon on the left, or press **⇧⌘T** on Mac or **Ctrl+Shift+T** on Windows for the last one. The speech bubble on the right focuses the active chat or toggles it alongside the editor. The tab list, project folders and drafts survive an app restart. Live terminals, editor buffers, browser tabs and temporary notes belong to the running app.
+Switching tabs keeps the original terminal running in its own project. An agent can still read its browser tabs there, but it clicks and types only in a page that you see. Closing a tab hides the session. Reopen it using the **Sessions** history icon on the left, or press **⇧⌘T** on Mac or **Ctrl+Shift+T** on Windows for the last one. The speech bubble on the right focuses the active chat or toggles it alongside the editor. The tab list, project folders and drafts survive an app restart. Live terminals, editor buffers, browser tabs and temporary notes belong to the running app.
 
 Files and Git open on the left. Use **Add file** in the Files header to create a file at the selected project’s root, or hover over a folder and click its document-plus button to create one there. Selecting a file puts the editor in the centre and the conversation on the right.
 
@@ -313,25 +313,25 @@ Drag the left edge to resize. **Split below** opens a second launcher with its o
 - **Browser settings → Session-only cookies** applies to new tabs. Existing tabs keep their current setting. Check **This tab** to see which mode is active. Temporary browser data clears when the last session-only tab closes. Switching modes leaves the persistent profile intact.
 - **Browser settings → Clear browser data** (macOS) removes cookies and website data of all sites. Close your other browser tabs first.
 - **Annotate** with the pen. Click an element or drag a rectangle on the captured viewport, add a comment, then select **Add to chat**. The main draft gets the marked screenshot, page address without the query or fragment, bounds, and a CSS selector when available. Review the full screenshot for private content before sending. Cancel leaves the draft unchanged.
-- The **Agent** switch in **Browser settings** is off by default. Turn it on before you send a prompt in the main chat to share that browser tab. Then ask Claude or Codex to open, read, capture, scroll, click or fill in a page. Their questions [appear in the chat](#what-agents-may-do-in-your-browser). Handle sign-in and secrets yourself. Entering a password [closes the site to agents](#passwords-and-agents). FreeHand and scheduled prompts have no access to the browser. Finish any running background work before you turn the switch on. The next provider process receives the new connection.
+- The **Agent** switch in **Browser settings** is off by default. Turn it on before you send a prompt in the main chat to share the browser tabs of this session. Then ask Claude or Codex to open, read, capture, scroll, click or fill in a page. They work in [tabs of their own](#see-where-an-agent-is) unless you ask for yours. Their questions [appear in the chat](#what-agents-may-do-in-your-browser). Handle sign-in and secrets yourself. Entering a password [closes the site to agents](#passwords-and-agents). FreeHand and scheduled prompts have no access to the browser. Finish any running background work before you turn the switch on. The next provider process receives the new connection.
 - **Terminal** opens Windows PowerShell or your macOS shell in the first working folder, or your home directory when no folder is open. Use the toolbar to search, copy output or interrupt a running command. Choose **Restart** after the shell exits. The shell runs locally. Hiding or changing tabs keeps it alive. Closing its tab stops the shell and its child processes. Drag across text to copy it on release. Double-click to copy a single visible row. The selection stays highlighted for **Add to chat**. A blank selection leaves the clipboard unchanged. Hold **⌘** on macOS or **Ctrl** on Windows and point at a web address or a file with a line, such as `src/cart.ts:42`. If it is underlined, a click opens it. The full path or address shows first. Only files in the session folders are links, and only when the path can mean just one of them. Text that ends right at the edge of the panel may be cut off, so it stays plain. An address over several rows may also turn plain when the panel changes size. Press **⌘F** on macOS or **Ctrl+F** on Windows to search terminal output, including up to 2,000 rows of scrollback. **Enter** goes to the next match, **Shift+Enter** goes back, and **Esc** returns to the shell. After a failed command in zsh or a supported PowerShell session, **Add to chat** appends the command, exit code and recent output to your current draft. Starting another command clears the offer. Check for credentials before sending.
 - **Commands** holds the commands you save for a project folder, such as `npm run dev`. Choose **+** beside the heading to add the first one and the pencil to edit or remove them. A name is optional. Select a command to run it in a terminal tab in that folder. When it has ended, the tab shows how, and **Run again** starts it once more. A failed command offers **Add to chat** in every shell. If the panel is too low to show them all, find the rest with **⌘K** or **Ctrl+K**. initd runs only commands that you typed there, and only when you choose one. A chat in a [worktree](#git-worktrees) has the commands of its project and runs them in the worktree.
 - **Notes** is a temporary lined scratchpad. **Copy note** puts the text on your clipboard. **Add to chat** appends the note to the main draft without sending it. Closing a tab containing text asks you to **Keep editing** or **Discard note**. Empty tabs close immediately. Notes are not saved across app restarts.
 
 ### What agents may do in your browser
 
-A question from Claude or Codex appears above the message box and names the agent, the action, the site and the full address. The browser panel shows **Waiting for your answer** and a **Show question** button. A question waits up to 10 minutes and ends with the turn or when the page changes.
+A question from Claude or Codex appears above the message box and names the agent, the action, the site and the full address. The bar above the page shows **Waiting for your answer** and a **Show question** button. A question waits up to 10 minutes and ends with the turn or when the page changes.
 
 - **Allow once** covers this one action.
 - **Allow for this session** lets this agent open and read this site without more questions. That includes screenshots and scrolling. It counts for the exact address before the first `/`, so `docs.example.org` and `example.org` are two sites. Claude and Codex are asked for separately. One answer covers all pages on `localhost` and other addresses of this computer.
-- **Clicking and typing** ask every time, except in Bypass and Full access on macOS. The question shows the control in the page's own words, such as “Show password”, and where a link or form leads. A page can choose misleading words, and its code can do something else with a click, so check the page too. If the control, its words or that address changes while the question is open, nothing is clicked or typed.
+- **Clicking, typing and answering a page’s question** ask every time, except in Bypass and Full access on macOS. The question shows the control in the page's own words, such as “Show password”, and where a link or form leads. A page can choose misleading words, and its code can do something else with a click, so check the page too. If the control, its words or that address changes while the question is open, nothing is clicked or typed.
 - An address with a `?` or `#` part can carry data to a site, so it asks even on an allowed site, unless the open page links to it. The path of an address can carry data too, and that does not ask. Allow a site for the session only if you trust it with what the agent reads elsewhere.
 - A **screenshot** of a page that shows a frame from a site the agent may not read asks each time and names that site, except in Bypass and Full access. Before macOS 27, initd can miss a frame that the page keeps in a closed shadow root, and then it does not ask. If a site in a frame is closed after a password, there is no screenshot.
 - On a page where a card number or one-time code is filled in, every action asks.
 
 What happens without a question depends on the permission mode:
 
-| Mode | Open, read and scroll | Click and type |
+| Mode | Open, read and scroll | Click, type and answer a page |
 | --- | --- | --- |
 | Claude **Bypass**, Codex **Full access** | Never ask | Never ask on macOS, ask each time on Windows |
 | Plan, Read only | Ask | Refused |
@@ -343,9 +343,43 @@ If you choose a stricter mode during a reply, it counts from the next action, al
 **In Bypass and Full access a web page or file could trick an agent** into opening one of your signed-in sites, passing on what it reads there and, on macOS, clicking and typing there as you. It could send a message or buy something without a question. Share a tab in these modes only if you accept that. A site where you entered a password still [closes to agents](#passwords-and-agents) in these modes, and agents cannot click or type on a page that shows a password field.
 
 - **Moves to another site.** For a minute after an agent's action, and as long as you do not use the page yourself, the page cannot move to a site that the agent may not read. The panel names the site, and the agent has to ask for the address. Bypass and Full access stop only moves to a site that is closed after a password.
-- **You have to see the page.** An action on a page that is hidden is refused. It works again when you return to the tab. Switching tabs or sessions does not end access.
-- **To end access**, turn **Agent** off or close the tab or the session. **Browser settings → Allowed for this session** lists your answers, each with **Remove**. Answers are not saved and end when you quit initd.
+- **You have to see the page** for an agent to change it. In a tab behind another one, or in another session, it can only read. Switching tabs or sessions does not end access.
+- **The list of tabs** needs no question. It tells an agent the title and address only of pages that it may read, without the part after `?` or `#`.
+- **To end access** of one agent, choose **Stop** above the page. To end it for both, turn **Agent** off or close the last browser tab or the session. **Browser settings → Allowed for this session** lists your answers, each with **Remove**. Answers are not saved and end when you quit initd.
 - **Local pages without asking** in **Browser settings** lets agents open and read pages of this computer without a question. It is off by default and is saved. Other devices on your network do not count as local.
+
+### See where an agent is
+
+While **Agent** is on, a bar above the page names the site first and then who is there, such as **Claude is using this tab · Clicked “Save”**. The name of a button is in the page's own words. A line in the agent's colour runs around the page, and the tab has a dot, so you also find it behind another tab.
+
+On macOS **a pointer with the agent's name** glides to a control before the agent clicks or types there. A ring shows the click. Claude's is orange. Codex's is white, or black in a light theme.
+
+- It is not your mouse. Yours never moves, and clicks go through the pointer to the page.
+- initd draws it above the page. The site cannot see, cover or fake it, and it is not in the agent's screenshots. A site decides where its buttons are, so it decides where the pointer goes.
+- When it arrives, initd checks everything again. If the control has changed or moved meanwhile, nothing is clicked.
+- With **Reduce motion** it jumps. On Windows there is no pointer yet.
+
+**Tabs of their own.** An agent opens a new tab for its work unless you ask it to use yours. The new tab comes to the front, except while you type in the panel or the other agent works in the tab you see. Then it stays behind. An agent can have up to eight tabs. It closes only tabs that it opened and that you have not used.
+
+**Claude and Codex together.** The one that clicks or types in a tab holds it until its turn ends or a minute passes. The other one can read there, but is told to use a tab of its own.
+
+- **Take over** makes the agent wait in this tab. A click or key press in the page does the same, and so does opening an address, **Back**, **Forward** or **Reload**. On Windows not every click is noticed, so use the button there.
+- **Give back** lets it go on. A new turn starts without the pause.
+- **Stop** ends all browser access of that agent in this session, in every tab. **Let Claude in again** or **Let Codex in again** takes that back. The turn itself goes on. Stop that in the chat.
+
+### When a page asks something
+
+A message or question of a page appears in a bar between the address and the page and starts with the site, such as **example.org asks**. A page can draw a box that looks like a question of initd, but only inside the page.
+
+- **Messages, yes or no, and a text:** choose **OK** or **Cancel**. From the second one on, **No more dialogs from this page** answers the rest with Cancel until you open another page.
+- **Leave this page?** appears when you go on, reload or close the tab with something unsaved. Quitting initd does not ask. On Windows, closing a tab does not ask either.
+- **Sign-in of a site or router:** enter the name and password in the bar. **Not encrypted** means that others on the way can read it. initd does not save it, and the site [closes to agents](#passwords-and-agents).
+- **Choose file…** opens the file window of your system, for uploads. Your own click in the page opens it at once.
+- **Camera and microphone** stay off in the browser on macOS. On Windows you can allow a permission once.
+
+A question in a tab behind another one waits, and the tab gets a dot. The buttons work after a moment, so a click meant for the page does not answer.
+
+**Agents** that may read the site see what the page asks. They can answer messages, yes or no and a text, under the same rules as a click. Only you can answer a sign-in, a permission, a file choice, a question that asks for a password and one that closes your tab, also in **Bypass** and **Full access**. From a closed site an agent hears nothing.
 
 ### Ads and trackers
 
@@ -390,7 +424,7 @@ To give access back, leave the page where the password was entered, open **Brows
 - Before macOS 27, initd cannot look into a closed shadow root, a part that some sites keep to themselves. Any text that you type there closes the site, just in case.
 - The page that holds the password stays closed for as long as it lives, also when you return to it with Back. **Annotate** is off there too.
 - Agents cannot click or type on a page once a password field is on show there, even while it is empty. A click could show the password before you type it, and typing would move your keyboard to another field. They can still read the page, scroll and open other pages. A login box that is still closed does not count if the page has taken it out of view completely. One that is only transparent, off the screen or folded away in a closed section still counts.
-- Before an agent clicks, types or opens a page, initd takes your keyboard out of the shared page, so that nothing you type lands there. On macOS, the page cannot take it back by itself, also not after you have clicked in it and gone back to the chat. The same goes for a page that opens within about ten seconds, or that the action started to load. It ends when that page has opened and you go into it. To go on typing, click in the page or reach it with **Tab** or VoiceOver. A page that you open from the address bar gets the keyboard as usual, unless you have gone on somewhere else before it is there. On Windows, a page may take the keyboard back, and none of this has been tried there yet. Look where you are typing before you enter anything secret beside a shared page.
+- Before an agent clicks, types or opens a page, initd takes your keyboard out of the shared page, so that nothing you type lands there. On macOS, the page cannot take it back by itself, also not after you have clicked in it and gone back to the chat. The same goes for a page that opens within about ten seconds, or that the action started to load. It ends when that page has opened and you go into it. To go on typing, click in the page or reach it with **Tab** or VoiceOver. A page that you open from the address bar gets the keyboard as usual, unless you have gone on somewhere else before it is there, with a click or with the keyboard. A question above the page counts as somewhere else too. On Windows, a page may take the keyboard back, and none of this has been tried there yet. Look where you are typing before you enter anything secret beside a shared page.
 - A password that the page filled in by itself, such as the details of a demo login, closes only that page, and only while it is there. The rest of the site stays open to agents.
 - The site stays closed after a restart, because you may still be signed in. initd saves the names of closed sites and nothing else about them. Names from tabs with **Session-only cookies** are never saved, and those sites are open again after a restart. If it cannot read that list, every site is closed until you choose **Let agents in again** there. From a tab with session-only cookies, that lasts until you quit initd.
 - Before each action, initd checks the page for a password. It checks again before an agent gets text or a screenshot. If a page does not answer within a second, the action is refused.

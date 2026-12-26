@@ -3,6 +3,10 @@
 #[cfg(debug_assertions)]
 #[path = "check.rs"]
 pub(crate) mod check;
+#[path = "cursor.rs"]
+mod cursor;
+#[path = "dialogs.rs"]
+mod dialogs;
 #[path = "menu.rs"]
 mod menu;
 #[path = "rules.rs"]
@@ -15,7 +19,7 @@ use eframe::egui;
 use objc2::{
     AnyThread, DefinedClass, MainThreadOnly, Message, available, define_class, msg_send,
     rc::Retained,
-    runtime::{AnyClass, AnyObject, ProtocolObject},
+    runtime::{AnyClass, AnyObject, Bool, ProtocolObject},
 };
 use objc2_app_kit::{
     NSBitmapImageFileType, NSBitmapImageRep, NSEvent, NSEventMask, NSEventModifierFlags,
@@ -23,13 +27,15 @@ use objc2_app_kit::{
     NSSelectionDirection, NSView,
 };
 use objc2_foundation::{
-    MainThreadMarker, NSDictionary, NSError, NSKeyValueObservingOptions, NSNotification,
+    MainThreadMarker, NSArray, NSDictionary, NSError, NSKeyValueObservingOptions, NSNotification,
     NSNotificationCenter, NSObject, NSObjectNSKeyValueObserverRegistration, NSObjectProtocol,
-    NSPoint, NSRect, NSRunLoop, NSSize, NSString, NSURL, NSURLRequest, NSUUID, ns_string,
+    NSPoint, NSRect, NSRunLoop, NSSize, NSString, NSURL, NSURLAuthenticationChallenge,
+    NSURLCredential, NSURLRequest, NSURLSessionAuthChallengeDisposition, NSUUID, ns_string,
 };
 use objc2_web_kit::{
-    WKContentRuleList, WKContentWorld, WKFrameInfo, WKNavigation, WKNavigationAction,
-    WKNavigationActionPolicy, WKNavigationDelegate, WKScriptMessage, WKScriptMessageHandler,
+    WKContentRuleList, WKContentWorld, WKFrameInfo, WKMediaCaptureType, WKNavigation,
+    WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKOpenPanelParameters,
+    WKPermissionDecision, WKScriptMessage, WKScriptMessageHandler, WKSecurityOrigin, WKUIDelegate,
     WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView,
     WKWebViewConfiguration, WKWebsiteDataStore,
 };
@@ -44,10 +50,11 @@ use std::{
 };
 
 use super::{
-    Event, LIST_WAIT, Lead, Seen, Shield, browser_shortcut, forget_focus, may_fill,
+    Ask, Event, LIST_WAIT, Lead, Seen, Shield, browser_shortcut, forget_focus, may_fill,
     password_entered, watch, web_url,
 };
 use crate::{blocklist::Cover, store::Blocking};
+use dialogs::{Dialogs, Way};
 use rules::Rules;
 
 struct State {
@@ -85,6 +92,14 @@ struct State {
     /// The next address comes from the user, and the page on its way that did.
     by_user: Cell<bool>,
     users: RefCell<Option<Retained<WKNavigation>>>,
+    world: Retained<WKContentWorld>,
+    dialogs: Dialogs,
+    /// The user or an agent has done something on this page.
+    used: Cell<bool>,
+    /// The last click or key of the user in the page, unless an agent came since.
+    pressed: Cell<Option<Instant>>,
+    /// An agent uses the page, so the first thing that the user does here counts.
+    watched: Cell<bool>,
 }
 
 /// Whether the next page may be the doing of an agent.
@@ -171,6 +186,15 @@ impl State {
     fn acted(&self, view: &WKWebView) {
         if self.agent.get() == Agent::Acts && !unsafe { view.isLoading() } {
             self.agent.set(Agent::Acted(Instant::now()));
+        }
+    }
+
+    /// The user has clicked or typed in the page.
+    fn by_hand(&self) {
+        self.used.set(true);
+        self.pressed.set(Some(Instant::now()));
+        if self.watched.take() {
+            self.send(Event::Used);
         }
     }
 
@@ -398,10 +422,11 @@ define_class!(
                 state.framed(&address);
             }
             if allowed && frame.is_some() {
-                if !embedded {
-                    self.ivars().protect(view, &address);
+                if embedded {
+                    decide.call((WKNavigationActionPolicy::Allow,));
+                } else {
+                    self.leave(view, address, decide);
                 }
-                decide.call((WKNavigationActionPolicy::Allow,));
             } else {
                 decide.call((WKNavigationActionPolicy::Cancel,));
                 if allowed {
@@ -421,6 +446,7 @@ define_class!(
         #[unsafe(method(webView:didCommitNavigation:))]
         fn committed(&self, view: &WKWebView, navigation: Option<&WKNavigation>) {
             let state = self.ivars();
+            state.new_page();
             state.committed.set(true);
             state.frames.borrow_mut().clear();
             state.framed.borrow_mut().clear();
@@ -451,6 +477,7 @@ define_class!(
             // The page before it stays, unless yet another one is on its way.
             let state = self.ivars();
             if !unsafe { view.isLoading() } {
+                state.stays();
                 state.protect(view, &state.page.borrow());
             }
             state.failure(error);
@@ -463,7 +490,81 @@ define_class!(
 
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
         fn terminated(&self, _view: &WKWebView) {
+            self.ivars().settle();
             self.ivars().send(Event::Error("WebKit stopped. Reload this page to continue.".into()));
+        }
+
+        #[unsafe(method(webView:didReceiveAuthenticationChallenge:completionHandler:))]
+        fn challenge(
+            &self,
+            _view: &WKWebView,
+            challenge: &NSURLAuthenticationChallenge,
+            done: &DynBlock<dyn Fn(NSURLSessionAuthChallengeDisposition, *mut NSURLCredential)>,
+        ) {
+            self.challenged(challenge, done);
+        }
+    }
+
+    unsafe impl WKUIDelegate for Delegate {
+        #[unsafe(method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn alert(&self, _view: &WKWebView, text: &NSString, frame: &WKFrameInfo, done: &DynBlock<dyn Fn()>) {
+            self.ivars().ask(Ask::Alert, &text.to_string(), origin(frame), Way::Alert(done.copy()));
+        }
+
+        #[unsafe(method(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn confirm(&self, _view: &WKWebView, text: &NSString, frame: &WKFrameInfo, done: &DynBlock<dyn Fn(Bool)>) {
+            self.ivars().ask(Ask::Confirm, &text.to_string(), origin(frame), Way::Confirm(done.copy()));
+        }
+
+        #[unsafe(method(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:))]
+        fn prompt(
+            &self,
+            _view: &WKWebView,
+            text: &NSString,
+            default: Option<&NSString>,
+            frame: &WKFrameInfo,
+            done: &DynBlock<dyn Fn(*mut NSString)>,
+        ) {
+            let default = default.map(|s| s.to_string().chars().take(2000).collect()).unwrap_or_default();
+            let way = Way::Prompt(done.copy());
+            self.ivars().ask(Ask::Prompt { default }, &text.to_string(), origin(frame), way);
+        }
+
+        #[unsafe(method(webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:))]
+        fn files(
+            &self,
+            _view: &WKWebView,
+            parameters: &WKOpenPanelParameters,
+            frame: &WKFrameInfo,
+            done: &DynBlock<dyn Fn(*mut NSArray<NSURL>)>,
+        ) {
+            self.wants_files(parameters, frame, done);
+        }
+
+        #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
+        fn capture(
+            &self,
+            _view: &WKWebView,
+            from: &WKSecurityOrigin,
+            _frame: &WKFrameInfo,
+            kind: WKMediaCaptureType,
+            done: &DynBlock<dyn Fn(WKPermissionDecision)>,
+        ) {
+            self.wants(dialogs::capture(kind), address_of(from), done);
+        }
+    }
+
+    impl Delegate {
+        // New in macOS 27, and the bindings do not have it yet.
+        #[unsafe(method(webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:))]
+        fn location(
+            &self,
+            _view: &WKWebView,
+            from: &WKSecurityOrigin,
+            _frame: &WKFrameInfo,
+            done: &DynBlock<dyn Fn(WKPermissionDecision)>,
+        ) {
+            self.wants("know your location", address_of(from), done);
         }
     }
 
@@ -508,8 +609,12 @@ define_class!(
 );
 
 fn origin(frame: &WKFrameInfo) -> String {
+    let origin = unsafe { frame.securityOrigin() };
+    address_of(&origin)
+}
+
+fn address_of(origin: &WKSecurityOrigin) -> String {
     let (scheme, host, port) = unsafe {
-        let origin = frame.securityOrigin();
         (
             origin.protocol().to_string(),
             origin.host().to_string(),
@@ -588,6 +693,10 @@ pub(crate) fn clear_website_data(profile: &Path, done: impl Fn() + 'static) -> a
     }
     Ok(())
 }
+
+/// The size of a page that opens behind another tab. Without one it would
+/// have no room for anything.
+const BEHIND: NSRect = NSRect::new(NSPoint::new(0., 0.), NSSize::new(1024., 768.));
 
 fn focused(view: &WKWebView) -> bool {
     view.window().is_some_and(|window| window.isKeyWindow()) && holds_keyboard(view)
@@ -702,6 +811,7 @@ fn heard(view: &WKWebView, state: &State, event: &NSEvent) -> bool {
         }
         if inside {
             state.lead.end();
+            state.by_hand();
             state.held.set(false);
         } else {
             state.elsewhere();
@@ -716,6 +826,7 @@ fn heard(view: &WKWebView, state: &State, event: &NSEvent) -> bool {
         return false;
     }
     state.lead.end();
+    state.by_hand();
     let Some(key) = shortcut(event) else {
         return false;
     };
@@ -788,6 +899,8 @@ pub(in crate::ui) struct WebView {
     world: Retained<WKContentWorld>,
     monitor: Option<Retained<AnyObject>>,
     menus: [Retained<ProtocolObject<dyn NSObjectProtocol>>; 2],
+    /// Above the page while an agent uses it.
+    cursor: RefCell<Option<cursor::Cursor>>,
 }
 
 /// One question to the page and all its frames.
@@ -873,6 +986,11 @@ impl WebView {
             held: Cell::new(false),
             by_user: Cell::new(false),
             users: RefCell::default(),
+            world: world.clone(),
+            dialogs: Dialogs::default(),
+            used: Cell::new(false),
+            pressed: Cell::new(None),
+            watched: Cell::new(false),
         });
         let this = Delegate::alloc(mtm).set_ivars(state.clone());
         let delegate: Retained<Delegate> = unsafe { msg_send![super(this), init] };
@@ -897,12 +1015,13 @@ impl WebView {
             );
             let view = PageView::alloc(mtm).set_ivars(state.clone());
             let view: Retained<PageView> = msg_send![
-                super(view), initWithFrame: NSRect::default(), configuration: &*config];
+                super(view), initWithFrame: BEHIND, configuration: &*config];
             let view = view.into_super();
             view.setHidden(true);
             view.setAllowsBackForwardNavigationGestures(true);
             view.setAllowsMagnification(true);
             view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+            view.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
             for key in observed_keys() {
                 view.addObserver_forKeyPath_options_context(
                     &delegate,
@@ -925,6 +1044,7 @@ impl WebView {
             world,
             monitor,
             menus,
+            cursor: RefCell::default(),
         })
     }
 
@@ -983,6 +1103,18 @@ impl WebView {
         }
     }
 
+    /// [`Event::Used`] follows once the user clicks or types in the page.
+    pub(in crate::ui) fn tell_use(&self) {
+        self.delegate.ivars().watched.set(true);
+    }
+
+    /// Whether the user is typing in the page.
+    pub(in crate::ui) fn typing(&self) -> bool {
+        const LATELY: Duration = Duration::from_secs(5);
+        let at = self.delegate.ivars().pressed.get();
+        holds_keyboard(&self.view) && at.is_some_and(|at| at.elapsed() < LATELY)
+    }
+
     pub(in crate::ui) fn focus_parent(&self) {
         if focused(&self.view)
             && let Some(window) = self.parent.window()
@@ -1020,6 +1152,7 @@ impl WebView {
         state.elsewhere();
         state.take_keyboard(&self.view);
         state.agent.set(Agent::Acts);
+        state.pressed.set(None);
     }
 
     /// The user opens the next address. The page on show gets no keyboard for
@@ -1079,6 +1212,7 @@ impl WebView {
 
     pub(in crate::ui) fn navigate(&self, url: &str) {
         let state = self.delegate.ivars();
+        state.settle();
         state.waiting.take();
         if state.blocking.borrow().cover(url) == Cover::Blocked
             && matches!(rules::get(), Rules::Loading)
@@ -1109,6 +1243,7 @@ impl WebView {
     }
 
     pub(in crate::ui) fn back(&self) {
+        self.delegate.ivars().settle();
         unsafe {
             if self.view.canGoBack() {
                 self.view.goBack();
@@ -1117,6 +1252,7 @@ impl WebView {
     }
 
     pub(in crate::ui) fn forward(&self) {
+        self.delegate.ivars().settle();
         unsafe {
             if self.view.canGoForward() {
                 self.view.goForward();
@@ -1125,6 +1261,7 @@ impl WebView {
     }
 
     pub(in crate::ui) fn reload(&self) {
+        self.delegate.ivars().settle();
         unsafe {
             self.view.reload();
         }
@@ -1132,6 +1269,7 @@ impl WebView {
 
     pub(in crate::ui) fn stop(&self) {
         let state = self.delegate.ivars();
+        state.settle();
         if state.waiting.take().is_some() {
             state.send(Event::Loading(false));
         }
@@ -1252,6 +1390,7 @@ impl WebView {
 impl Drop for WebView {
     fn drop(&mut self) {
         self.focus_parent();
+        self.delegate.ivars().settle();
         unsafe {
             if let Some(monitor) = self.monitor.take() {
                 NSEvent::removeMonitor(&monitor);
@@ -1260,6 +1399,7 @@ impl Drop for WebView {
                 NSNotificationCenter::defaultCenter().removeObserver(menu.as_ref());
             }
             self.view.setNavigationDelegate(None);
+            self.view.setUIDelegate(None);
             self.view
                 .configuration()
                 .userContentController()

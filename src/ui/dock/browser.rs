@@ -1,9 +1,11 @@
+mod bar;
 #[cfg(all(target_os = "macos", debug_assertions))]
 pub(super) mod check;
 mod search;
 #[cfg(test)]
 mod tests;
 use super::annotation::{Annotation, Edit};
+use super::ask::{self, Choice};
 use super::*;
 use crate::blocklist::Cover;
 use crate::browser_tools::{Action as Task, Request};
@@ -14,7 +16,9 @@ use crate::shared::{
     outgoing::outgoing,
 };
 use crate::store::SearchEngine;
-use crate::ui::webview::{Event, Seen, Shield, WebView};
+use crate::ui::motion::glide::Glide;
+use crate::ui::webview::{self as native, Ask, Event, Seen, Shield, WebView};
+use bar::{Hold, acts};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -59,7 +63,7 @@ pub(super) fn page_name(source: &str) -> String {
 }
 /// What the address bar shows at rest. The parser leaves internationalized
 /// hosts in their ASCII form, so a lookalike letter cannot pose as another.
-fn site(source: &str) -> String {
+pub(super) fn site(source: &str) -> String {
     let Ok(url) = Url::parse(source) else {
         return source.to_owned();
     };
@@ -185,9 +189,19 @@ fn readable(action: &Task, data: &Value) -> String {
         Task::Scroll { .. } => json!({"x":data["x"].as_f64(), "y":data["y"].as_f64()}),
         Task::Click { .. } => json!({"clicked":data["clicked"] == true}),
         Task::Type { .. } => json!({"filled":data["filled"] == true}),
-        Task::Screenshot | Task::Navigate { .. } => json!({}),
+        _ => json!({}),
     }
     .to_string()
+}
+
+/// An action for `page.js`, with what the user was asked about.
+fn told(action: &Task, approved: Option<&Yes>) -> Value {
+    let mut told = json!(action);
+    match approved {
+        None => told["free"] = true.into(),
+        Some(Yes { look, .. }) => told["look"] = json!(look.as_ref().map(|look| &look.0)),
+    }
+    told
 }
 
 fn stopped_note(to: &str) -> String {
@@ -322,6 +336,8 @@ struct Running {
     approved: Option<Yes>,
     /// The frames when the page was checked before the action.
     frames: BTreeSet<String>,
+    /// The pointer is at the control, and the page knows which one that was.
+    aimed: bool,
     step: Step,
 }
 impl Running {
@@ -332,6 +348,7 @@ impl Running {
             agent,
             approved,
             frames: BTreeSet::new(),
+            aimed: false,
             step: Step::Act,
         }
     }
@@ -342,6 +359,10 @@ enum Step {
     /// about.
     Probe(Instant),
     Probed(Reply<Value>),
+    /// The page is asked where the control is.
+    Aim(Instant),
+    /// The pointer is on its way there. Everything is checked again after it.
+    Glide,
     Act,
     CheckAgain(Instant, Reply<String>),
     /// A click may still take the page somewhere, or the keyboard to the page.
@@ -356,6 +377,11 @@ struct Asking {
     yes: Yes,
     asked: Asked,
 }
+/// For an agent that may not know what the dialog says.
+const WAITS: &str =
+    "The page waits for the user's answer to a dialog. Nothing works in it until then.";
+const GONE: &str =
+    "This dialog is no longer open. The user may have answered it. Inspect the page again.";
 const SETTLE: Duration = Duration::from_millis(250);
 const CHECK: Duration = Duration::from_secs(1);
 #[cfg(target_os = "macos")]
@@ -376,20 +402,22 @@ struct Fill {
 
 /// What surrounds the tab that agents use, in this frame.
 pub(super) struct Scene<'a> {
-    pub bridge: &'a Bridge,
     pub session: &'a str,
+    /// The user sees this very tab.
     pub visible: bool,
-    /// A dialog is open, so nothing new starts behind it.
-    pub wait: bool,
+    /// The user sees the panel, with this tab or another one.
+    pub panel: bool,
     /// What the modes selected now allow, by provider.
     pub modes: [Rights; 2],
+    /// Whose turn still runs.
+    pub busy: [bool; 2],
     pub local: bool,
     /// Puts a question in the chat. False if no turn is there to show it.
     pub ask: &'a mut dyn FnMut(Provider, interaction::Request) -> bool,
 }
 impl Scene<'_> {
     /// The stricter of the mode the prompt was sent with and the one now.
-    fn agent(&self, request: &Request) -> Agent {
+    pub(super) fn agent(&self, request: &Request) -> Agent {
         let provider = request.provider();
         Agent {
             session: self.session.to_owned(),
@@ -421,10 +449,9 @@ pub(super) struct Browser {
     /// What the user pressed in this frame is for the page: it opens an address
     /// or the list of logins.
     opens: bool,
-    /// What had the focus of egui when the user opened an address.
+    /// What the user opened the address with, while it still has the focus of
+    /// egui. Never a field, where the user may go on typing.
     from: Option<egui::Id>,
-    /// The user has reached the page with the keyboard in this frame.
-    at_page: bool,
     #[cfg(target_os = "macos")]
     fill: Fill,
     /// How often an agent's action took the keyboard from the page.
@@ -448,6 +475,41 @@ pub(super) struct Browser {
     framed: BTreeSet<String>,
     running: Option<Running>,
     serial: u64,
+    /// What the page asks the user, the oldest first.
+    dialogs: Vec<ask::Open>,
+    /// The page agrees that its tab closes.
+    pub(super) closes: bool,
+    /// The number of its tab.
+    pub(super) id: u64,
+    /// The agent that uses this tab.
+    pub(super) hold: Option<Hold>,
+    /// The user has taken over, and the agent waits.
+    pub(super) paused: bool,
+    /// The user has used this tab.
+    pub(super) touched: bool,
+    /// An agent asked for this tab, and no page is on its way yet.
+    fresh: bool,
+    /// The first page of an agent, until there is a view for it.
+    first: Option<(Agent, std::sync::Weak<()>, String)>,
+    /// This agent would like the user to see the tab.
+    comes: Option<Provider>,
+    /// The site that was open to agents in the last frame.
+    was_open: Option<Site>,
+    /// Where the agent that holds the tab points.
+    pointer: Option<(Provider, Glide)>,
+    /// The page was on show in the last frame.
+    seen: bool,
+    /// Goes the way of the pointer without a web view.
+    #[cfg(test)]
+    points: bool,
+    /// The pointer above the page in the last frame.
+    #[cfg(test)]
+    pointed: Option<native::Pointer>,
+    #[cfg(test)]
+    shown_at: Option<Rect>,
+    /// What the page was told.
+    #[cfg(test)]
+    said: Vec<(u64, String)>,
 }
 impl Browser {
     pub(super) fn new(address: String) -> Self {
@@ -470,7 +532,6 @@ impl Browser {
             area: None,
             opens: false,
             from: None,
-            at_page: false,
             #[cfg(target_os = "macos")]
             fill: Fill::default(),
             #[cfg(test)]
@@ -489,6 +550,26 @@ impl Browser {
             framed: BTreeSet::new(),
             running: None,
             serial: 0,
+            dialogs: vec![],
+            closes: false,
+            id: 0,
+            hold: None,
+            paused: false,
+            touched: false,
+            fresh: false,
+            first: None,
+            comes: None,
+            was_open: None,
+            pointer: None,
+            seen: false,
+            #[cfg(test)]
+            points: false,
+            #[cfg(test)]
+            pointed: None,
+            #[cfg(test)]
+            shown_at: None,
+            #[cfg(test)]
+            said: vec![],
         }
     }
     pub(super) fn preview(text: &str) -> std::io::Result<Self> {
@@ -514,7 +595,12 @@ impl Browser {
     }
     /// The page is another one now. A question about where to go still counts.
     fn cancel(&mut self) {
-        let here = |a: &mut Asking| !matches!(a.request.action, Task::Navigate { .. });
+        let here = |a: &mut Asking| {
+            !matches!(
+                a.request.action,
+                Task::Navigate { .. } | Task::OpenTab { .. }
+            )
+        };
         if let Some(asking) = self.asking.take_if(here) {
             asking
                 .request
@@ -564,6 +650,12 @@ impl Browser {
         shared::let_in_again(site, !self.session_cookies);
     }
     fn refuse(&mut self, reason: Refusal) {
+        self.refuse_all(&reason.to_string());
+    }
+    pub(super) fn refuse_all(&mut self, reason: &str) {
+        if self.running.is_some() {
+            self.keyboard_back();
+        }
         let waiting = self.asking.take().map(|a| a.request);
         for request in waiting
             .into_iter()
@@ -585,19 +677,17 @@ impl Browser {
         self.annotation = None;
         self.picking = None;
     }
-    /// Returns whether an agent that had access to this tab keeps it. `shown`
-    /// stays true behind a dialog, which hides the native view.
-    pub(super) fn finish(
-        &mut self,
-        ctx: &Context,
-        shown: bool,
-        visible: bool,
-        granted: bool,
-    ) -> bool {
+    /// `granted` is for all tabs of the session. `shown` stays true behind a
+    /// dialog, which hides the native view.
+    pub(super) fn finish(&mut self, ctx: &Context, shown: bool, visible: bool, granted: bool) {
         let closed = self.closed();
         if let Some(reason) = closed {
             self.refuse(reason);
-            if granted && let Some(site) = self.site() {
+            self.let_go();
+            if granted
+                && let Some(site) = self.site()
+                && self.was_open.as_ref() == Some(&site)
+            {
                 let why = match reason {
                     Refusal::Unreadable => "",
                     _ => ", because a password was entered",
@@ -609,15 +699,24 @@ impl Browser {
         } else if !granted {
             self.asking = None;
             self.cancel();
-        } else if !shown {
+            self.let_go();
+        } else if !shown
+            && self
+                .running
+                .as_ref()
+                .is_some_and(|r| acts(&r.request.action))
+        {
             self.interrupt("The page was hidden during the action. Inspect before retrying.");
         }
+        self.was_open = self.site().filter(|_| closed.is_none());
+        self.seen = visible;
         let area = self.area.take();
         if let Some(area) = area.filter(|_| visible) {
             tooltip::keep_clear(ctx, area);
         }
         #[cfg(test)]
         {
+            self.shown_at = area.filter(|_| visible);
             self.on_screen = webview::pixels(ctx, area.filter(|_| visible)).is_some();
         }
         if !visible {
@@ -634,13 +733,14 @@ impl Browser {
             i.pointer.any_pressed() && !at.is_some_and(|at| area.is_some_and(|a| a.contains(at)))
         });
         let elsewhere = hidden || !opens && pressed;
-        // A shortcut or Tab takes the user elsewhere without a press.
+        // A shortcut or Tab takes the user elsewhere without a press, to the
+        // chat or to what a page asks.
         let focus = ctx.memory(|m| m.focused());
         if opens {
-            self.from = focus;
+            self.opened_from(ctx);
         }
-        let at_page = std::mem::take(&mut self.at_page);
-        let writes = focus.is_some() && focus != self.from && !at_page;
+        let page = edit_id(self.id).with("page");
+        let writes = focus.is_some_and(|id| Some(id) != self.from && id != page);
         if focus != self.from {
             self.from = None;
         }
@@ -656,7 +756,14 @@ impl Browser {
             }
             view.bounds(webview::pixels(ctx, area.filter(|_| visible)));
         }
-        granted && closed.is_none()
+        let pointer = area.filter(|_| visible).and_then(|_| self.points_at(ctx));
+        if let Some(view) = &self.view {
+            view.cursor(pointer);
+        }
+        #[cfg(test)]
+        {
+            self.pointed = pointer;
+        }
     }
     fn moved(&mut self, source: String, editing_address: bool) {
         self.reset_page();
@@ -726,6 +833,10 @@ impl Browser {
                     self.framed.insert(url.origin().ascii_serialization());
                 }
             }
+            Event::Dialog(dialog) => self.asks(dialog),
+            Event::Answered(id) => self.dialog_over(id),
+            Event::Used => self.take_over(),
+            Event::Close => self.closes = true,
             Event::Shortcut('l') => self.focus_address(),
             Event::Shortcut('w') => return Some(Action::Close),
             Event::Shortcut('t') => return Some(Action::Add),
@@ -756,8 +867,29 @@ impl Browser {
                     run.step = Step::Probed(unpack(result));
                     ctx.request_repaint();
                 }
+                Some(run) if run.seq == seq && matches!(run.step, Step::Aim(_)) => {
+                    match unpack(result) {
+                        Ok(data) => self.point(ctx, &data),
+                        Err(e) => self.acted(seq, Err(e)),
+                    }
+                }
                 Some(run) if run.seq == seq => {
-                    let answer = unpack(result).map(|data| readable(&run.request.action, &data));
+                    let data = unpack(result);
+                    let answer = data
+                        .as_ref()
+                        .map(|data| readable(&run.request.action, data));
+                    let answer = answer.map_err(Clone::clone);
+                    // The bar names the control, in the first of its words.
+                    let label = data.as_ref().ok().and_then(|data| data["label"].as_str());
+                    if let Some(label) = label.and_then(|label| label.split(" · ").next()) {
+                        let (p, action) = (run.agent.provider, run.request.action.clone());
+                        self.takes(p, &action, label);
+                        if matches!(action, Task::Click { .. })
+                            && let Some((_, glide)) = &mut self.pointer
+                        {
+                            glide.press(ctx);
+                        }
+                    }
                     self.acted(seq, answer);
                 }
                 _ => {}
@@ -777,6 +909,198 @@ impl Browser {
             _ => {}
         }
         None
+    }
+    fn asks(&mut self, dialog: native::Dialog) {
+        // The user has just clicked for this, so the window needs no click more.
+        if let Ask::Files {
+            many,
+            folders,
+            by_user: true,
+        } = dialog.ask
+            && self.seen
+            && let Some(view) = &self.view
+        {
+            view.choose_files(dialog.id, many, folders);
+        }
+        let open = ask::Open::new(dialog);
+        let blocks = open.blocks();
+        self.dialogs.push(open);
+        if blocks {
+            self.met_dialog();
+        }
+    }
+    fn dialog_over(&mut self, id: u64) {
+        self.dialogs.retain(|open| open.dialog.id != id);
+        let about = |a: &mut Asking| matches!(a.request.action, Task::AnswerDialog { dialog, .. } if dialog == id);
+        if let Some(asking) = self.asking.take_if(about) {
+            asking.request.reply(Err(GONE.into()));
+        }
+    }
+    /// The dialog that keeps the page from doing anything else.
+    fn blocking(&self) -> Option<&ask::Open> {
+        self.dialogs.iter().find(|open| open.blocks())
+    }
+    /// What an agent hears of that dialog. `reads` is a yes of the user for the
+    /// page. The check for a password cannot run now, so what is known counts.
+    fn told(&self, agent: &Agent, reads: bool) -> Reply<String> {
+        let page = self.on_show();
+        if let Some(reason) = self.may_touch().err().filter(|r| *r != Refusal::Unknown) {
+            return Err(reason.to_string());
+        }
+        let reads = reads || agent.decide(Need::Read, page, false) == Verdict::Allow;
+        match self.blocking() {
+            Some(open) if reads && agent.may_follow(page, &open.dialog.from) => Ok(open.told()),
+            _ => Err(WAITS.into()),
+        }
+    }
+    /// The page runs nothing more now, so what an agent does would never end.
+    fn met_dialog(&mut self) {
+        let Some(run) = self.running.take() else {
+            return;
+        };
+        self.keyboard_back();
+        let reads = matches!(run.request.action, Task::Inspect | Task::Screenshot);
+        let told = self.told(&run.agent, reads && run.approved.is_some());
+        let result = match (&run.request.action, &run.step) {
+            (Task::Inspect | Task::Screenshot, _) => told,
+            (Task::Click { .. } | Task::Type { .. }, Step::Act | Step::Settle(..)) => Ok(format!(
+                "The page opened a dialog during this action. Do not repeat the action before you \
+                 have looked at the page.\n{}",
+                told.unwrap_or_else(|e| e)
+            )),
+            _ => Err(format!("Nothing was done.\n{}", told.unwrap_or_else(|e| e))),
+        };
+        self.finished(run.request, &run.agent, result);
+    }
+    /// Answers a dialog for an agent.
+    fn answer_for(&mut self, request: Request, agent: Agent) {
+        let Task::AnswerDialog {
+            dialog,
+            accept,
+            text,
+        } = &request.action
+        else {
+            return;
+        };
+        let Some(open) = self.dialogs.first().filter(|o| o.dialog.id == *dialog) else {
+            return request.reply(Err(GONE.into()));
+        };
+        let said = match (&open.dialog.ask, text) {
+            _ if !accept => native::Said::No,
+            (Ask::Prompt { .. }, Some(text)) => native::Said::Text(text.clone()),
+            (Ask::Prompt { default }, None) => native::Said::Text(default.clone()),
+            (_, None) => native::Said::Yes,
+            (_, Some(_)) => {
+                let reason = "Only a prompt takes a text. Nothing was answered.";
+                return request.reply(Err(reason.into()));
+            }
+        };
+        let id = *dialog;
+        self.takes(agent.provider, &request.action, "");
+        self.before_agent();
+        if let Some(view) = &self.view {
+            view.used();
+            view.lead().take(agent, request.process(), None);
+        }
+        self.say(id, said);
+        request.reply(Ok(
+            "The dialog is answered. Inspect the page for what came of it.".into(),
+        ));
+    }
+    /// Why this dialog cannot be answered by this agent, whatever the user says.
+    fn not_for(&self, agent: &Agent, id: u64) -> Option<String> {
+        let Some(n) = self.dialogs.iter().position(|open| open.dialog.id == id) else {
+            return Some(GONE.into());
+        };
+        let open = &self.dialogs[n];
+        if let Some(reason) = self.may_touch().err().filter(|r| *r != Refusal::Unknown) {
+            return Some(reason.to_string());
+        }
+        if !agent.may_follow(self.on_show(), &open.dialog.from) {
+            return Some(WAITS.into());
+        }
+        if !open.for_agents() {
+            return Some(open.told());
+        }
+        (n > 0).then(|| {
+            "Another question of this page comes first, and only the user can answer that.".into()
+        })
+    }
+    pub(super) fn waits(&self) -> bool {
+        !self.dialogs.is_empty()
+    }
+    pub(super) fn may_close(&self) -> bool {
+        self.view.as_ref().is_none_or(WebView::may_close)
+    }
+    /// The question of the page, for the user.
+    fn dialog(&mut self, ui: &mut Ui) {
+        let Some(open) = self.dialogs.first_mut() else {
+            return;
+        };
+        let Some(choice) = open.show(ui) else {
+            return;
+        };
+        self.answer(choice);
+        ui.ctx().request_repaint();
+    }
+    fn answer(&mut self, choice: Choice) {
+        let Some(open) = self.dialogs.first() else {
+            return;
+        };
+        let id = open.dialog.id;
+        let said = match choice {
+            Choice::Say(said) => said,
+            Choice::Never => {
+                if let Some(view) = &self.view {
+                    view.no_more_dialogs();
+                }
+                native::Said::No
+            }
+            Choice::Files => {
+                if let (Some(view), &Ask::Files { many, folders, .. }) =
+                    (&self.view, &open.dialog.ask)
+                {
+                    view.choose_files(id, many, folders);
+                }
+                return;
+            }
+        };
+        let secret = match &said {
+            native::Said::SignIn { .. } => true,
+            native::Said::Text(text) => open.secret() && !text.is_empty(),
+            _ => false,
+        };
+        if secret {
+            // Before the site can do anything with it.
+            let from = Site::of(&open.dialog.from);
+            let page = matches!(open.dialog.ask, Ask::Prompt { .. });
+            for site in from.into_iter().chain(page.then(|| self.site()).flatten()) {
+                shared::lock(site, !self.session_cookies);
+            }
+        }
+        self.touched = true;
+        self.say(id, said);
+    }
+    fn say(&mut self, id: u64, said: native::Said) {
+        let leaves = |open: &ask::Open| matches!(open.dialog.ask, Ask::Leave { .. });
+        if self.dialogs.first().is_some_and(leaves) && matches!(said, native::Said::No) {
+            self.address = self.source.clone();
+        }
+        #[cfg(test)]
+        self.said.push((
+            id,
+            match &said {
+                native::Said::No => "no".into(),
+                native::Said::Yes => "yes".into(),
+                native::Said::Text(text) => text.clone(),
+                native::Said::SignIn { name, password } => format!("{name} {password}"),
+                native::Said::Files(_) => "files".into(),
+            },
+        ));
+        self.dialog_over(id);
+        if let Some(view) = &self.view {
+            view.answer(id, said);
+        }
     }
     /// The user may be typing in the page, also a password. An action that can
     /// move the keyboard or change the page must not catch that.
@@ -816,6 +1140,12 @@ impl Browser {
             )
         {
             self.before_agent();
+            if let Some(view) = &self.view {
+                view.used();
+            }
+        }
+        if matches!(step, Step::Act) {
+            self.takes(run.agent.provider, &run.request.action, "");
         }
         self.serial += 1;
         let seq = self.serial;
@@ -828,10 +1158,19 @@ impl Browser {
                 }
                 (Step::Probe(_), action) => {
                     let link = match action {
-                        Task::Navigate { url } => json!(url),
+                        Task::Navigate { url } | Task::OpenTab { url } => json!(url),
                         _ => Value::Null,
                     };
                     view.execute(seq, &format!("({})({link})", include_str!("probe.js")));
+                }
+                (Step::Aim(_), action) => {
+                    // It can scroll, and the page hears of that.
+                    view.lead()
+                        .take(run.agent.clone(), run.request.process(), None);
+                    let mut aim = told(action, run.approved.as_ref());
+                    aim["then"] = aim["action"].take();
+                    aim["action"] = "aim".into();
+                    view.execute(seq, &script(&self.source, aim));
                 }
                 (Step::Act, action) => {
                     let process = run.request.process();
@@ -839,18 +1178,13 @@ impl Browser {
                     match action {
                         Task::Screenshot => view.screenshot(seq),
                         action => {
-                            let mut action = json!(action);
-                            match &run.approved {
-                                None => action["free"] = true.into(),
-                                Some(Yes { look, .. }) => {
-                                    action["look"] = json!(look.as_ref().map(|look| &look.0));
-                                }
-                            }
+                            let mut action = told(action, run.approved.as_ref());
+                            action["aimed"] = run.aimed.into();
                             view.execute(seq, &script(&self.source, action));
                         }
                     }
                 }
-                (Step::Probed(_) | Step::Settle(..), _) => {}
+                (Step::Probed(_) | Step::Glide | Step::Settle(..), _) => {}
             }
         }
         (run.seq, run.step) = (seq, step);
@@ -933,7 +1267,11 @@ impl Browser {
                     _ => run.agent.rights.free,
                 };
                 let next = if run.approved.is_some() || allowed {
-                    Step::Act
+                    if self.goes_there(&run) {
+                        Step::Aim(Instant::now())
+                    } else {
+                        Step::Act
+                    }
                 } else if picture && foreign && !self.frames_of_others(&run.agent).is_empty() {
                     Step::Probed(Ok(json!({"guarded":true})))
                 } else {
@@ -941,19 +1279,29 @@ impl Browser {
                 };
                 self.start(run, next);
             }
-            Step::CheckAgain(_, result) => self.finished(run.request, result),
+            Step::CheckAgain(_, result) => self.finished(run.request, &run.agent, result),
             _ => {}
         }
     }
     /// Hands over a result, with what the agent has to know about the page.
-    fn finished(&mut self, request: Request, result: Reply<String>) {
-        let result = result.map(|text| match request.action {
-            // There is no room for words beside a picture. The next result has it.
-            Task::Screenshot => text,
-            _ => match self.stopped.take() {
-                Some(to) => format!("{text}\n{}", stopped_note(&to)),
-                None => text,
-            },
+    fn finished(&mut self, request: Request, agent: &Agent, result: Reply<String>) {
+        // There is no room for words beside a picture. The next result has them.
+        let picture = matches!(request.action, Task::Screenshot) && self.blocking().is_none();
+        let result = result.map(|mut text| {
+            if picture {
+                return text;
+            }
+            if let Some(to) = self.stopped.take() {
+                text = format!("{text}\n{}", stopped_note(&to));
+            }
+            // The page works on behind these, and only the user can answer them.
+            let page = self.on_show();
+            for open in self.dialogs.iter().filter(|open| !open.blocks()) {
+                if agent.may_follow(page, &open.dialog.from) {
+                    text = format!("{text}\n{}", open.told());
+                }
+            }
+            text
         });
         request.reply(result);
     }
@@ -968,20 +1316,27 @@ impl Browser {
             _ if result.is_err() => None,
             Task::Inspect | Task::Screenshot => Some(Step::CheckAgain as fn(_, _) -> _),
             Task::Click { .. } | Task::Type { .. } => Some(Step::Settle as fn(_, _) -> _),
-            Task::Navigate { .. } | Task::Scroll { .. } => None,
+            _ => None,
         };
         if let Err(reason) = self.may_touch() {
             run.request.reply(Err(reason.to_string()));
         } else if let Some(step) = next {
             self.start(run, step(Instant::now(), result));
         } else {
-            self.finished(run.request, result);
+            self.finished(run.request, &run.agent, result);
         }
+    }
+    /// A link that is chosen with the keyboard keeps the focus of egui. That
+    /// does not lead away from the page it opens.
+    fn opened_from(&mut self, ctx: &Context) {
+        let focus = ctx.memory(|m| m.focused());
+        self.from = focus.filter(|id| egui::TextEdit::load_state(ctx, *id).is_none());
     }
     /// The user opens an address.
     fn navigate(&mut self, destination: Reply<String>) {
         match destination {
             Ok(dest) => {
+                self.take_over();
                 self.lead_ends();
                 if let Some(view) = &self.view {
                     view.navigate(&dest);
@@ -998,8 +1353,8 @@ impl Browser {
         self.address = dest;
     }
 
-    /// Answers the agents that have access to this tab. Runs in every frame,
-    /// also while the tab is hidden.
+    /// Goes on with what an agent does here. Runs in every frame, also while
+    /// the tab is hidden.
     pub(super) fn tend(&mut self, ctx: &Context, scene: &mut Scene) {
         if let Some(view) = &self.view {
             view.lead().update(|agent| Agent {
@@ -1008,30 +1363,37 @@ impl Browser {
                 ..agent.clone()
             });
         }
-        self.advance(scene);
-        self.answered(scene);
-        // Browser settings cover the page.
-        let wait = scene.wait || scene.visible && self.settings_open;
-        while !wait && self.asking.is_none() && self.running.is_none() {
-            let Some(request) = scene.bridge.try_recv() else {
-                return;
-            };
-            self.consider(request, scene, None);
+        if !scene.visible {
+            let _ = self.events(ctx, false);
         }
-        ctx.request_repaint_after(Duration::from_millis(100));
+        // A mode that got stricter counts from the next check on.
+        if let Some(run) = &mut self.running {
+            let now = scene.modes[run.agent.provider as usize];
+            run.agent.rights = run.agent.rights.stricter(now);
+        }
+        self.advance(ctx, scene);
+        self.answered(scene);
+        self.keep_hold(ctx, scene.busy);
+        if self.asking.is_some() || self.running.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
     }
-    fn advance(&mut self, scene: &mut Scene) {
+    fn advance(&mut self, ctx: &Context, scene: &mut Scene) {
         let late = |r: &mut Running| {
             r.request.expired()
-                || matches!(r.step, Step::Check(at) | Step::CheckAgain(at, _) | Step::Probe(at)
+                || matches!(r.step, Step::Check(at) | Step::CheckAgain(at, _) | Step::Probe(at) | Step::Aim(at)
                     if at.elapsed() > CHECK)
         };
         if let Some(run) = self.running.take_if(late) {
-            run.request.reply(Err(
-                "The page did not answer when it was checked for a password. Try again.".into(),
-            ));
+            run.request.reply(Err(match run.step {
+                Step::Aim(_) => "The page did not answer in time, so nothing was done. Try again.",
+                _ => "The page did not answer when it was checked for a password. Try again.",
+            }
+            .into()));
         }
+        let there = self.pointer.as_ref().is_none_or(|(_, g)| g.arrived(ctx));
         let done = |r: &mut Running| match r.step {
+            Step::Glide => there,
             Step::Probed(_) => true,
             Step::Settle(at, _) => at.elapsed() > SETTLE,
             _ => false,
@@ -1042,9 +1404,10 @@ impl Browser {
         let (need, address) = self.need(&run.request.action);
         let step = std::mem::replace(&mut run.step, Step::Act);
         match (step, &run.request.action) {
+            (Step::Glide, _) => self.landed(run, scene),
             (Step::Settle(_, result), _) => {
                 self.keyboard_back();
-                self.finished(run.request, result);
+                self.finished(run.request, &run.agent, result);
             }
             (Step::Probed(found), Task::Click { .. } | Task::Type { .. }) => match found {
                 // Only an agent that may read here learns what is not there.
@@ -1068,6 +1431,22 @@ impl Browser {
                 self.follow(run.request, run.agent, verdict, scene);
             }
         }
+    }
+    /// The pointer is there. The page and the user had time meanwhile, so all
+    /// that was true before counts for nothing.
+    fn landed(&mut self, mut run: Running, scene: &mut Scene) {
+        run.agent = scene.agent(&run.request);
+        let (need, address) = self.need(&run.request.action);
+        let refused = match run.agent.decide(need, &address, true) {
+            Verdict::Refuse(reason) => Some(reason),
+            _ => None,
+        };
+        let stands = self.stands(&mut run.request, &run.agent, scene.visible);
+        if let Some(reason) = stands.or(refused) {
+            return run.request.reply(Err(reason));
+        }
+        run.aimed = true;
+        self.start(run, Step::Check(Instant::now()));
     }
     fn answered(&mut self, scene: &mut Scene) {
         let Some(asking) = &self.asking else {
@@ -1107,11 +1486,11 @@ impl Browser {
     /// What an action needs, and the address that this is about.
     fn need(&self, action: &Task) -> (Need, String) {
         match action {
-            Task::Navigate { url } => (Need::Open, url.clone()),
+            Task::Navigate { url } | Task::OpenTab { url } => (Need::Open, url.clone()),
             Task::Click { .. } | Task::Type { .. } => (Need::Use, self.source.clone()),
-            Task::Inspect | Task::Screenshot | Task::Scroll { .. } => {
-                (Need::Read, self.source.clone())
-            }
+            Task::AnswerDialog { .. } => (Need::Use, self.on_show().into()),
+            _ if self.blocking().is_some() => (Need::Read, self.on_show().into()),
+            _ => (Need::Read, self.source.clone()),
         }
     }
     /// Why an action cannot run, whatever the user would answer.
@@ -1119,10 +1498,12 @@ impl Browser {
         if let Some(reason) = self.closed() {
             return Some(reason.to_string());
         }
-        if !visible {
+        let dialog = self.blocking().is_some();
+        // A page can be read while it is behind another one.
+        if !visible && acts(action) {
             return Some(
-                "The user does not see the shared tab now, so nothing was done. Ask them to show \
-                 it in the side panel, then try again."
+                "The user does not see your tab now, so nothing was done. Use select_tab to show it. \
+                 If that does not help, ask them to show it in the side panel, then try again."
                     .into(),
             );
         }
@@ -1135,7 +1516,7 @@ impl Browser {
         if self.annotation.is_some() || self.capture.is_some() {
             return Some("The user is annotating this page.".into());
         }
-        if let Task::Navigate { url: target } = action {
+        if let Task::Navigate { url: target } | Task::OpenTab { url: target } = action {
             return match url(target) {
                 Ok(dest) => {
                     let site = Site::of(&dest);
@@ -1146,6 +1527,20 @@ impl Browser {
                 Err(e) => Some(e),
             };
         }
+        // It can stand in the way of a page that still loads.
+        if dialog || matches!(action, Task::AnswerDialog { .. }) {
+            return None;
+        }
+        let signs_in = |open: &ask::Open| {
+            matches!(open.dialog.ask, Ask::SignIn { .. })
+                && shared::may_touch(Site::of(&open.dialog.from).as_ref(), Page::Clean).is_ok()
+        };
+        if self.loading && self.dialogs.iter().any(signs_in) {
+            return Some(
+                "The site asks the user to sign in, and only they can do that. Wait until they are done."
+                    .into(),
+            );
+        }
         // The address can already name a page that is still to come.
         let coming = !self.opened.is_empty() && Place::of(&self.opened) != Place::of(&self.source);
         if self.loading || coming || url(&self.source).is_err() {
@@ -1155,36 +1550,64 @@ impl Browser {
         let refusal = self.may_touch().err().filter(|r| *r != Refusal::Filled);
         refusal.map(|r| r.to_string())
     }
+    /// The same for this agent: who holds the tab, and what the page asks.
+    fn stands(&mut self, request: &mut Request, agent: &Agent, visible: bool) -> Option<String> {
+        if let Some(reason) = self.obstacle(&mut request.action, visible) {
+            return Some(reason);
+        }
+        let yours = acts(&request.action).then(|| self.not_yours(agent.provider));
+        yours.flatten().or_else(|| match request.action {
+            Task::AnswerDialog { dialog, .. } => self.not_for(agent, dialog),
+            Task::Inspect | Task::Screenshot => None,
+            _ if self.blocking().is_some() => {
+                let told = self.told(agent, false).unwrap_or_else(|e| e);
+                Some(format!("Nothing was done.\n{told}"))
+            }
+            _ => None,
+        })
+    }
+    pub(super) fn request(&mut self, request: Request, scene: &mut Scene) {
+        self.consider(request, scene, None);
+    }
     fn consider(&mut self, mut request: Request, scene: &mut Scene, approved: Option<Yes>) {
         if request.expired() {
             return;
         }
-        if let Some(reason) = self.obstacle(&mut request.action, scene.visible) {
+        let opens = matches!(request.action, Task::OpenTab { .. });
+        let visible = scene.visible || opens && scene.panel;
+        let agent = scene.agent(&request);
+        if let Some(reason) = self.stands(&mut request, &agent, visible) {
             request.reply(Err(reason));
             return;
         }
-        let agent = scene.agent(&request);
         if approved.is_none() {
             let (need, address) = self.need(&request.action);
             let verdict = agent.decide(need, &address, false);
             self.follow(request, agent, verdict, scene);
-        } else if matches!(request.action, Task::Navigate { .. }) {
+        } else if matches!(request.action, Task::Navigate { .. }) || opens {
             self.go(request, agent);
+        } else if matches!(request.action, Task::AnswerDialog { .. }) {
+            self.answer_for(request, agent);
         } else {
             self.begin(request, agent, approved);
         }
     }
     /// The first step of every action on the page.
     fn begin(&mut self, request: Request, agent: Agent, approved: Option<Yes>) {
+        if self.blocking().is_some() {
+            let told = self.told(&agent, approved.is_some());
+            return self.finished(request, &agent, told);
+        }
         let step = Step::Check(Instant::now());
         self.start(Running::new(request, agent, approved), step);
     }
     fn follow(&mut self, request: Request, agent: Agent, verdict: Verdict, scene: &mut Scene) {
-        let moves = matches!(request.action, Task::Navigate { .. });
+        let moves = matches!(request.action, Task::Navigate { .. } | Task::OpenTab { .. });
+        let answers = matches!(request.action, Task::AnswerDialog { .. });
         match verdict {
             Verdict::Refuse(reason) => request.reply(Err(reason)),
             // The question names the control, so initd looks at it first.
-            Verdict::Ask { .. } if self.need(&request.action).0 == Need::Use => {
+            Verdict::Ask { .. } if !answers && self.need(&request.action).0 == Need::Use => {
                 self.begin(request, agent, None);
             }
             Verdict::Ask { session } => self.ask(request, agent, session, None, scene),
@@ -1198,6 +1621,7 @@ impl Browser {
                 self.follow(request, agent, verdict, scene);
             }
             Verdict::Allow if moves => self.go(request, agent),
+            Verdict::Allow if answers => self.answer_for(request, agent),
             Verdict::Allow => self.begin(request, agent, None),
         }
     }
@@ -1210,7 +1634,7 @@ impl Browser {
         look: Option<&Look>,
         frames: &BTreeSet<String>,
     ) -> String {
-        let page = format!("Page: {}", self.source);
+        let page = format!("Page: {}", self.on_show());
         let control = || {
             look.map_or_else(
                 || "initd found no such control on the page now.".into(),
@@ -1219,6 +1643,9 @@ impl Browser {
         };
         let lines = match action {
             Task::Navigate { url } => vec![format!("Open {url}")],
+            Task::OpenTab { url } => vec![format!("Open {url}"), "In a new tab".into()],
+            // These never ask.
+            Task::Tabs | Task::SelectTab { .. } | Task::CloseTab { .. } => vec![],
             Task::Inspect => vec![format!("Read the text and controls of {place}"), page],
             Task::Screenshot => {
                 let mut lines = vec![format!("Take a screenshot of {place}")];
@@ -1246,6 +1673,18 @@ impl Browser {
                 page,
             ],
             Task::Scroll { x, y } => vec![format!("Scroll {place} by {x}, {y} px"), page],
+            Task::AnswerDialog {
+                dialog,
+                accept,
+                text,
+            } => {
+                let mut lines = vec![format!("Answer a dialog on {place}")];
+                if let Some(open) = self.dialogs.iter().find(|o| o.dialog.id == *dialog) {
+                    lines.extend(open.question(*accept, text.as_deref()));
+                }
+                lines.push(page);
+                lines
+            }
         };
         let lines: Vec<_> = lines.iter().map(|l| interaction::visible(l, &[])).collect();
         lines.join("\n")
@@ -1282,7 +1721,7 @@ impl Browser {
             (Need::Read, _) => {
                 "A card or code field on this page has text, so each action asks.".into()
             }
-            (Need::Use, _) => "Clicking and typing ask each time.".into(),
+            (Need::Use, _) => "Clicking, typing and answering a dialog ask each time.".into(),
         };
         let note = format!("{name} uses the sign-ins of your browser tabs. {more}");
         let (question, asked) = interaction::Request::from_initd(detail, note, session);
@@ -1303,51 +1742,30 @@ impl Browser {
     }
     /// Opens an address for an agent.
     fn go(&mut self, request: Request, agent: Agent) {
-        let Task::Navigate { url } = &request.action else {
+        let (Task::Navigate { url } | Task::OpenTab { url }) = &request.action else {
             return;
         };
         let dest = url.clone();
         self.stopped = None;
+        let p = agent.provider;
+        self.takes(p, &request.action, "");
         self.before_agent();
-        if let Some(view) = &self.view {
-            view.open_for(agent, request.process(), &dest);
+        match &self.view {
+            Some(view) => view.open_for(agent, request.process(), &dest),
+            None => self.first = Some((agent, request.process(), dest.clone())),
         }
         self.coming(dest);
+        if std::mem::take(&mut self.fresh) {
+            self.comes = Some(p);
+            let id = self.id;
+            request.reply(Ok(format!(
+                "Tab {id} opens and is yours now. Inspect the page after it loads."
+            )));
+            return;
+        }
         request.reply(Ok(
             "Navigation started. Inspect the page after it loads.".into()
         ));
-    }
-    fn shared_page(&self) -> String {
-        if self.source.is_empty() {
-            "New tab".into()
-        } else {
-            page_name(&self.source)
-        }
-    }
-    /// What an agent does here right now. Its questions are in the chat.
-    fn activity(&self, ui: &mut Ui, app: &mut App) {
-        if self.running.is_some() {
-            dots::line(ui, Sign::Work, label("Running browser action…"));
-            return;
-        }
-        let origin = self.shared_page();
-        // Below is the page, which would hide a plain tooltip.
-        let shared = egui::Label::new(label(&origin).color(colors().good)).truncate();
-        ui.add(shared.show_tooltip_when_elided(false)).tip(origin);
-        if self.asking.is_some() {
-            ui.horizontal(|ui| {
-                ui.label(label("Waiting for your answer").color(colors().warn));
-                if ui.button("Show question").clicked() {
-                    app.hide_chat = false;
-                    app.focus_request = true;
-                }
-            });
-        } else {
-            ui.add(
-                egui::Label::new(label("Shared with the main chat · Questions appear there"))
-                    .truncate(),
-            );
-        }
     }
     /// Page controls in two pills with the address between them, so that the
     /// page keeps everything below.
@@ -1412,19 +1830,21 @@ impl Browser {
         let c = colors();
         let (back, forward) = self.view.as_ref().map_or((false, false), WebView::history);
         ui.add_enabled_ui(back, |ui| {
-            if tool(ui, Icon::Back, None, c.muted, "Back").clicked()
-                && let Some(view) = &self.view
-            {
-                view.lead().end();
-                view.back();
+            if tool(ui, Icon::Back, None, c.muted, "Back").clicked() {
+                self.take_over();
+                self.lead_ends();
+                if let Some(view) = &self.view {
+                    view.back();
+                }
             }
         });
         ui.add_enabled_ui(forward, |ui| {
-            if tool(ui, Icon::Right, None, c.muted, "Forward").clicked()
-                && let Some(view) = &self.view
-            {
-                view.lead().end();
-                view.forward();
+            if tool(ui, Icon::Right, None, c.muted, "Forward").clicked() {
+                self.take_over();
+                self.lead_ends();
+                if let Some(view) = &self.view {
+                    view.forward();
+                }
             }
         });
         let (icon, hint) = if self.loading {
@@ -1433,14 +1853,13 @@ impl Browser {
             (Icon::Refresh, "Reload")
         };
         ui.add_enabled_ui(self.loading || !self.source.is_empty(), |ui| {
-            if tool(ui, icon, None, c.muted, hint).clicked()
-                && let Some(view) = &self.view
-            {
-                view.lead().end();
-                if self.loading {
-                    view.stop();
-                } else {
-                    view.reload();
+            if tool(ui, icon, None, c.muted, hint).clicked() {
+                self.take_over();
+                self.lead_ends();
+                match &self.view {
+                    Some(view) if self.loading => view.stop(),
+                    Some(view) => view.reload(),
+                    None => {}
                 }
             }
         });
@@ -1547,7 +1966,6 @@ impl Browser {
     #[cfg(target_os = "macos")]
     fn enter(&mut self, ui: &mut Ui, area: Rect, id: u64) {
         let page = ui.interact(area, edit_id(id).with("page"), Sense::click());
-        self.at_page = page.has_focus();
         page.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Web page"));
         if page.gained_focus() || page.clicked() {
             #[cfg(test)]
@@ -1695,16 +2113,16 @@ impl Browser {
                 });
                 ui.add_space(4.);
                 let closed = self.closed();
-                let can_share = self.ready && self.annotation.is_none() && closed.is_none();
+                let can_share = granted || self.ready && self.annotation.is_none();
                 ui.add_enabled_ui(can_share, |ui| {
                     preferences::setting_switch(ui, &mut enabled, "Agent").on_hover_text(
                         "Finish existing background work before changing agent access.",
                     );
                 });
                 ui.label(label(if cfg!(windows) {
-                    "Share this tab before sending. initd asks in the chat before an agent opens or reads a site, except in Bypass and Full access. Clicks and entries always ask."
+                    "Agents can use the browser tabs of this session. Turn it on before sending. initd asks in the chat before an agent opens or reads a site, except in Bypass and Full access. Clicks and entries always ask."
                 } else {
-                    "Share this tab before sending. initd asks in the chat before an agent opens or reads a site, clicks or types, except in Bypass and Full access."
+                    "Agents can use the browser tabs of this session. Turn it on before sending. initd asks in the chat before an agent opens or reads a site, clicks or types, except in Bypass and Full access."
                 }));
                 if preferences::setting_switch(
                     ui,
@@ -1801,6 +2219,39 @@ impl Browser {
         enabled != granted
     }
 
+    /// The page of this tab. It can open while another tab is in front.
+    pub(super) fn make_view(
+        &mut self,
+        parent: isize,
+        ctx: &Context,
+        desk: &crate::store::Desk,
+        dir: &std::path::Path,
+    ) {
+        if self.view.is_some() || !self.error.is_empty() || parent == 0 {
+            return;
+        }
+        self.session_cookies = desk.session_cookies;
+        let profile = dir.join(webview::PROFILE);
+        match WebView::new(parent, &profile, ctx.clone(), self.session_cookies) {
+            Ok(view) => {
+                view.blocking(&desk.blocking, &profile);
+                let first = self.first.take();
+                if let Some((agent, process, address)) = first {
+                    view.before_agent();
+                    view.open_for(agent, process, &address);
+                    self.view = Some(view);
+                } else {
+                    self.view = Some(view);
+                    self.opened_from(ctx);
+                    if !self.address.is_empty() {
+                        self.navigate(url(&self.address));
+                    }
+                }
+            }
+            Err(e) => self.error = format!("{e:#}"),
+        }
+    }
+
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,
@@ -1811,32 +2262,14 @@ impl Browser {
         active_pane: bool,
     ) -> Option<Action> {
         let ctx = ui.ctx().clone();
-        if self.view.is_none() && self.error.is_empty() && native_parent != 0 {
-            self.session_cookies = app.desk.session_cookies;
-            match WebView::new(
-                native_parent,
-                &app.store.dir.join(webview::PROFILE),
-                ctx.clone(),
-                self.session_cookies,
-            ) {
-                Ok(view) => {
-                    view.blocking(&app.desk.blocking, &app.store.dir.join(webview::PROFILE));
-                    self.view = Some(view);
-                    self.from = ctx.memory(|m| m.focused());
-                    if !self.address.is_empty() {
-                        self.navigate(url(&self.address));
-                    }
-                }
-                Err(e) => self.error = format!("{e:#}"),
-            }
-        }
+        self.make_view(native_parent, &ctx, &app.desk, &app.store.dir);
         if let Some(view) = &self.view {
             view.blocking(&app.desk.blocking, &app.store.dir.join(webview::PROFILE));
         }
         if let Some(a) = self.events(&ctx, ctx.memory(|m| m.has_focus(edit_id(id)))) {
             return Some(a);
         }
-        let granted = grant.as_ref().is_some_and(|g| g.tab == id);
+        let granted = grant.is_some();
         self.toolbar(ui, id, active_pane, app.desk.search_engine, granted);
         let editing = self.annotation.is_some();
         // The line stays clear of the page, which a native view paints over.
@@ -1861,6 +2294,7 @@ impl Browser {
             self.settings_open = false;
         }
         if self.settings_open {
+            self.dialog(ui);
             if !self.settings(ui, app, granted) {
                 return None;
             }
@@ -1874,9 +2308,9 @@ impl Browser {
                 match Bridge::new(&session, ctx.clone()) {
                     Ok(bridge) => {
                         *grant = Some(Grant {
-                            tab: id,
                             session,
                             bridge,
+                            share: Share::starting_in(id),
                         })
                     }
                     Err(e) => self.error = e.to_string(),
@@ -1885,13 +2319,14 @@ impl Browser {
             ctx.request_repaint();
             return None;
         }
-        if !self.error.is_empty() || granted {
+        if !self.error.is_empty() || granted || self.waits() {
             ScrollArea::vertical()
                 .id_salt("browser notices")
                 .min_scrolled_height(0.)
                 // The page has to stay on show. The user may be typing in it.
                 .max_height(ui.available_height() / 2.)
                 .show(ui, |ui| {
+                    self.dialog(ui);
                     if !self.error.is_empty() {
                         ui.horizontal(|ui| {
                             if ui
@@ -1911,8 +2346,11 @@ impl Browser {
                             .tip(&self.error);
                         });
                     }
-                    if granted && !editing && self.capture.is_none() {
-                        self.activity(ui, app);
+                    if let Some(grant) = grant
+                        && !editing
+                        && self.capture.is_none()
+                    {
+                        self.bar(ui, app, grant);
                     }
                 });
         }
@@ -1964,12 +2402,50 @@ impl Browser {
                 let text = egui::Label::new(label(text).size(14.));
                 ui.put(line.translate(vec2(0., 14.)), text);
             } else {
+                // The room for the line is always there, so that the page keeps
+                // its size when an agent comes and goes.
+                let mut r = r;
+                if granted {
+                    if let Some(hold) = self.hold.as_ref().filter(|_| !self.paused) {
+                        let ink = Icon::route(Route::Single(hold.provider)).1;
+                        let (line, inside) = (Stroke::new(2_f32, ink), egui::StrokeKind::Inside);
+                        ui.painter().rect_stroke(r, 0., line, inside);
+                    }
+                    r = r.shrink(2.);
+                }
                 self.area = Some(r);
                 #[cfg(target_os = "macos")]
                 self.enter(ui, r, id);
             }
         }
         None
+    }
+}
+
+/// The part of the web view, for tests of the panel.
+#[cfg(test)]
+impl Browser {
+    pub(super) fn send(&mut self, ctx: &Context, event: Event) {
+        assert!(self.event(ctx, event, false).is_none());
+    }
+    pub(super) fn open_by_user(&mut self, address: &str) {
+        self.navigate(Ok(address.into()));
+    }
+    /// Lets the page answer until the action is over.
+    pub(super) fn play(&mut self, ctx: &Context, data: &Value) {
+        while let Some(run) = &mut self.running {
+            let seq = run.seq;
+            match &mut run.step {
+                Step::Check(_) | Step::CheckAgain(..) => {
+                    self.send(ctx, Event::Checked(seq, Ok(Seen::default())));
+                }
+                Step::Settle(at, _) => {
+                    *at -= SETTLE * 2;
+                    return;
+                }
+                _ => self.send(ctx, Event::Script(seq, Ok(data.to_string()))),
+            }
+        }
     }
 }
 
@@ -1982,6 +2458,17 @@ impl Dock {
         browser.page = Page::Clean;
         self.open = true;
         self.add(0, None, Kind::Browser(Box::new(browser)));
+    }
+    /// The same page in a pane of its own, and which one has the keyboard.
+    pub(in crate::ui) fn beside(&mut self, source: &str) {
+        self.loaded_browser(source);
+        let tab = self.panes[0].tabs.pop().expect("no tab");
+        self.panes[0].active = 0;
+        self.split = 0.5;
+        self.add(1, None, tab.kind);
+    }
+    pub(in crate::ui) fn select_pane(&mut self, pane: usize) {
+        self.selected = pane;
     }
     /// Answers whatever initd asks the page on show.
     pub(in crate::ui) fn browser_answers(&mut self, ctx: &Context) {
@@ -2006,6 +2493,27 @@ impl Dock {
         let pane = &mut self.panes[self.selected];
         let browser = pane.tabs[pane.active].browser().expect("no browser");
         browser.fill.offered = true;
+    }
+    /// What the page on show was told since the last call.
+    pub(in crate::ui) fn dialogs_said(&mut self) -> Vec<(u64, String)> {
+        let pane = &mut self.panes[self.selected];
+        let browser = pane.tabs[pane.active].browser().expect("no browser");
+        std::mem::take(&mut browser.said)
+    }
+    /// As if an agent had just clicked something in the tab on show.
+    pub(in crate::ui) fn agent_clicked(&mut self, p: Provider, label: &str) {
+        let pane = &mut self.panes[self.selected];
+        let browser = pane.tabs[pane.active].browser().expect("no browser");
+        let click = Task::Click {
+            selector: String::new(),
+        };
+        browser.takes(p, &click, label);
+    }
+    /// Where the page of the tab on show is.
+    pub(in crate::ui) fn page_area(&mut self) -> Option<Rect> {
+        let pane = &mut self.panes[self.selected];
+        let browser = pane.tabs[pane.active].browser().expect("no browser");
+        browser.shown_at
     }
     /// Whether the native view of the tab on show has any room.
     pub(in crate::ui) fn page_on_screen(&mut self) -> bool {

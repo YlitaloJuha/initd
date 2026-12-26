@@ -2,6 +2,7 @@
 //! input. Only the opt-in signed-in tests submit prompts to providers.
 use super::*;
 mod accessibility;
+mod agent_bar;
 #[cfg(unix)]
 mod alerts;
 mod approvals;
@@ -30,6 +31,7 @@ mod live_chat;
 #[cfg(unix)]
 mod notifications;
 mod onboarding;
+mod page_dialogs;
 mod pages;
 #[cfg(unix)]
 mod plugins;
@@ -264,6 +266,17 @@ fn settings_close_pos(out: &egui::FullOutput) -> egui::Pos2 {
     button_pos(out, "Close settings")
 }
 fn button_pos(out: &egui::FullOutput, name: &str) -> egui::Pos2 {
+    named_pos(out, name, |role| role == egui::accesskit::Role::Button)
+}
+fn field_pos(out: &egui::FullOutput, name: &str) -> egui::Pos2 {
+    use egui::accesskit::Role::{PasswordInput, TextInput};
+    named_pos(out, name, |role| [PasswordInput, TextInput].contains(&role))
+}
+fn named_pos(
+    out: &egui::FullOutput,
+    name: &str,
+    kind: impl Fn(egui::accesskit::Role) -> bool,
+) -> egui::Pos2 {
     let bounds = out
         .platform_output
         .accesskit_update
@@ -271,10 +284,8 @@ fn button_pos(out: &egui::FullOutput, name: &str) -> egui::Pos2 {
         .unwrap()
         .nodes
         .iter()
-        .find(|(_, node)| {
-            node.role() == egui::accesskit::Role::Button && node.label() == Some(name)
-        })
-        .unwrap_or_else(|| panic!("missing accessible button {name}"))
+        .find(|(_, node)| kind(node.role()) && node.label() == Some(name))
+        .unwrap_or_else(|| panic!("missing accessible {name}"))
         .1
         .bounds()
         .unwrap();
@@ -2369,6 +2380,7 @@ fn previews() -> Result<()> {
             || name.starts_with("tooltip")
             || name.starts_with("emoji")
             || name.starts_with("dialog-")
+            || name.starts_with("agent-")
             || matches!(
                 name,
                 "demo" | "stacks-retina" | "collaboration" | "group-dark" | "group-light"
@@ -2618,6 +2630,9 @@ fn previews() -> Result<()> {
     }
     if std::env::var("INITD_SHOTS").is_ok_and(|s| s.starts_with("dialog-")) {
         return dialogs::previews(&mut draw);
+    }
+    if std::env::var("INITD_SHOTS").is_ok_and(|s| s.starts_with("agent-")) {
+        return agent_bar::previews(&mut draw);
     }
     if std::env::var("INITD_SHOTS").is_ok_and(|s| s.starts_with("dots")) {
         return running_signs::previews(&mut draw);
