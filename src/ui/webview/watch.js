@@ -60,6 +60,17 @@ say => {
     ].map(hint => (hint ?? "").replace(/forgot[^?]*\?/i, "").trim()).filter(hint => hint && hint.length <= 80);
     const onShow = el => el.type === "password" && shown(el);
     const inView = el => el.type === "password" && visible(el);
+    // Also not cut off by a box around it, or beside the page.
+    const beside = el => {
+        const at = el.getBoundingClientRect();
+        if (el.disabled || !inView(el) || at.right <= 0 || at.left >= innerWidth) return false;
+        for (let up = el.parentElement; up && up !== document.body; up = up.parentElement) {
+            const box = up.getBoundingClientRect();
+            if (getComputedStyle(up).overflow !== "visible" &&
+                (at.right <= box.left || at.left >= box.right || at.bottom <= box.top || at.top >= box.bottom)) return false;
+        }
+        return true;
+    };
     // A field that says it is for something else, such as "Workspace", is.
     const spoken = el => new Set(words(el).join(" ").toLowerCase().match(/\p{L}{3,}/gu)
         ?.filter(word => !["the", "your", "enter"].includes(word)));
@@ -122,7 +133,7 @@ say => {
         note(el);
         // Beside a password field of the same name, it is a field of its own.
         if (known.has(el) || masked(el) || shown(el) && called(el).some(name => names.has(name) &&
-            !passwords().some(old => inView(old) && called(old).includes(name)))) return true;
+            !passwords().some(old => beside(old) && called(old).includes(name)))) return true;
         return el.type === "text" &&
             (hints(el).some(hint => named.test(hint) && !about.test(hint)) && shown(el) ||
                 instead(el) && (hints(el).some(hint => short.test(hint)) || !hints(el).some(hint => other.test(hint))));

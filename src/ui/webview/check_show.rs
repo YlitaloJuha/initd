@@ -5,7 +5,7 @@ use super::*;
 use crate::browser_tools::Action;
 
 /// `t` shows the password and `z` is where it is typed then.
-const SWAPS: [(&str, &str); 20] = [
+const SWAPS: [(&str, &str); 23] = [
     (
         "s1",
         "<div id=b><input id=a type=password name=login_pass></div><button id=t onclick=\"b.innerHTML='<input id=z name=login_pass>'\">t</button>",
@@ -75,6 +75,19 @@ const SWAPS: [(&str, &str); 20] = [
     (
         "height",
         "<div><input id=a type=password><input id=z style='height:0;padding:0;border:0'></div><button id=t onclick=\"a.style.height=0;z.style.height='20px'\">t</button>",
+    ),
+    // The first field keeps its name and stays, but not where the user types.
+    (
+        "disabled",
+        "<input id=a type=password name=pw><div style='height:60px'></div><div id=c></div><button id=t onclick=\"a.disabled=true;c.innerHTML='<input id=z name=pw>'\">t</button>",
+    ),
+    (
+        "away",
+        "<div style='position:relative;height:30px'><input id=a type=password name=pw style='position:absolute;left:0'><span id=c style='position:absolute;left:0'></span></div><button id=t onclick=\"a.style.left='9999px';c.innerHTML='<input id=z name=pw>'\">t</button>",
+    ),
+    (
+        "slid",
+        "<div style='overflow:hidden;width:200px'><div id=r style='display:flex;width:400px;transform:translateX(-200px)'><div style='width:200px'><input id=z name=pw></div><div style='width:200px'><input id=a type=password name=pw></div></div></div><button id=t onclick=\"r.style.transform=''\">t</button>",
     ),
     // The new field is elsewhere by the time the user types.
     (

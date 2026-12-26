@@ -419,7 +419,8 @@ define_class!(
             state.login(None);
             // What the user is choosing or typing was meant for the page before.
             let agent = state.agent.replace(Agent::Idle).recent();
-            if navigation.is_some_and(|n| state.users.borrow().as_deref().is_some_and(|u| ptr::eq(u, n))) {
+            let users = navigation.is_some_and(|n| state.users.borrow().as_deref().is_some_and(|u| ptr::eq(u, n)));
+            if users && !state.choosing.get() {
                 state.held.set(false);
             } else if agent || state.choosing.get() {
                 state.take_keyboard(view);

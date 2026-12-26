@@ -489,6 +489,16 @@ pub(super) fn run(lab: &mut Lab, dir: &Path, view: WebView) -> Result<()> {
     let won = lab.opened.ends_with("/slow");
     ensure!(focused_in(lab) == won, "{} came first", lab.opened);
 
+    // A login that the user is choosing was meant for the page before.
+    lab.open("second")?;
+    lab.view.user_opens();
+    lab.view.navigate(&slow);
+    click(lab)?;
+    lab.view.delegate.ivars().choosing(true);
+    lab.loaded()?;
+    ensure!(!focused_in(lab), "a login could go to the next page");
+    ensure!(!lab.choosing(), "a login for the page before");
+
     // Some time after an agent's action, a page is the user's again.
     let agent = |lab: &Lab| lab.view.delegate.ivars().agent.get();
     let old = Instant::now().checked_sub(Duration::from_secs(11));
