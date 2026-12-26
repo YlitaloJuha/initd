@@ -169,6 +169,43 @@ fn an_agent_opens_a_tab_of_its_own_and_the_user_sees_it() {
 }
 
 #[test]
+fn no_tab_comes_while_the_user_answers_a_page() {
+    let from = "https://asks-while-typing.test";
+    let sign = || Kindly::SignIn {
+        secure: true,
+        again: false,
+    };
+    let prompt = || Kindly::Prompt {
+        default: String::new(),
+    };
+    for (ask, field) in [(sign(), "Name"), (sign(), "Password"), (prompt(), "Answer")] {
+        let mut panel = Panel::with(&[from]);
+        let dialog = Shown {
+            id: 1,
+            ask,
+            text: String::new(),
+            from: from.into(),
+            again: false,
+        };
+        panel.send(0, Event::Dialog(dialog));
+        let field = egui::Id::new(("page dialog", 1_u64)).with(field);
+        panel.ctx.memory_mut(|m| m.request_focus(field));
+        assert!(
+            panel
+                .ask(Codex, open("https://comes.test/"))
+                .answer()
+                .is_ok()
+        );
+        assert_eq!((panel.active(), panel.dock.panes[0].tabs.len()), (0, 2));
+        // It may come once the user is done.
+        panel.ctx.memory_mut(|m| m.surrender_focus(field));
+        let tab = panel.id(1);
+        assert!(panel.ask(Codex, Task::SelectTab { tab }).answer().is_ok());
+        assert_eq!(panel.active(), 1);
+    }
+}
+
+#[test]
 fn a_new_tab_goes_again_if_the_user_says_no() {
     let mut panel = Panel::with(&["https://stays-here.test/"]);
     for profile in &mut panel.desk.sessions[0].order.profiles {

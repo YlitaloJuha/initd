@@ -1047,6 +1047,10 @@ impl Browser {
     pub(super) fn waits(&self) -> bool {
         !self.dialogs.is_empty()
     }
+    /// The user is typing an answer to the page.
+    pub(super) fn answering(&self, ctx: &Context) -> bool {
+        self.dialogs.iter().any(|open| open.writing(ctx))
+    }
     pub(super) fn may_close(&self) -> bool {
         self.view.as_ref().is_none_or(WebView::may_close)
     }

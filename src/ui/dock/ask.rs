@@ -14,6 +14,9 @@ pub(super) struct Open {
     text: String,
 }
 
+/// The fields that a question can have.
+const FIELDS: [&str; 3] = ["Answer", "Name", "Password"];
+
 /// What the user did with it.
 pub(super) enum Choice {
     Say(Said),
@@ -172,9 +175,20 @@ impl Open {
         })
     }
 
+    fn id(&self) -> egui::Id {
+        egui::Id::new(("page dialog", self.dialog.id))
+    }
+
+    /// The user is typing an answer.
+    pub(super) fn writing(&self, ctx: &Context) -> bool {
+        FIELDS
+            .iter()
+            .any(|name| ctx.memory(|m| m.has_focus(self.id().with(name))))
+    }
+
     pub(super) fn show(&mut self, ui: &mut Ui) -> Option<Choice> {
         let c = colors();
-        let id = egui::Id::new(("page dialog", self.dialog.id));
+        let id = self.id();
         // A click for the one before must not answer this one.
         let rested = motion::rested(ui.ctx(), id, 0.4);
         let mut choice = None;
@@ -201,11 +215,12 @@ impl Open {
                 ui.add(egui::Label::new(label(note).color(ink)).wrap());
             }
             let mut enter = false;
+            let [answer, user, password] = FIELDS;
             let mut field = |ui: &mut Ui, text: &mut String, name: &str, secret: bool| {
                 let edit = TextEdit::singleline(text)
                     .id(id.with(name))
                     .password(secret)
-                    .hint_text(if name == "Answer" { "" } else { name })
+                    .hint_text(if name == answer { "" } else { name })
                     .desired_width(f32::INFINITY);
                 let edit = ui.add(edit);
                 art::field_name(&edit, name);
@@ -214,11 +229,11 @@ impl Open {
             match self.dialog.ask {
                 Ask::Prompt { .. } => {
                     let secret = self.secret();
-                    field(ui, &mut self.text, "Answer", secret);
+                    field(ui, &mut self.text, answer, secret);
                 }
                 Ask::SignIn { .. } => {
-                    field(ui, &mut self.name, "Name", false);
-                    field(ui, &mut self.text, "Password", true);
+                    field(ui, &mut self.name, user, false);
+                    field(ui, &mut self.text, password, true);
                 }
                 _ => {}
             }

@@ -223,6 +223,7 @@ impl Dock {
                         && ctx.memory(|m| {
                             m.has_focus(edit_id(t.id)) || m.has_focus(edit_id(t.id).with("comment"))
                         })
+                        || matches!(&t.kind, Kind::Browser(b) if b.answering(ctx))
                 })
             })
     }
