@@ -264,6 +264,51 @@ fn an_enter_right_after_shift_tab_does_not_allow_a_request() -> Result<()> {
     Ok(())
 }
 
+/// Neither a question with its answer chosen nor a plan is read any faster.
+#[test]
+fn whatever_an_agent_asks_waits_until_it_can_be_read() -> Result<()> {
+    for n in 0..3 {
+        let mut codex = vec![];
+        let mut next = approval(2);
+        match n {
+            0 => {
+                next = question(2);
+                next.questions[0].options[0].selected = true;
+                next.action = "Allow once";
+            }
+            1 => next.plan = Some("Delete the old totals.".into()),
+            // Both agents ask at the same time, and the lower one is pressed.
+            _ => codex = vec![approval(3), approval(4)],
+        }
+        let (_dir, mut app, ctx) = asked(vec![approval(1), next], codex)?;
+        ctx.enable_accesskit();
+        requests(&mut app, CODEX).pop_front();
+        let out = next_one(&mut app, &ctx, CLAUDE);
+        let left = |app: &mut App| BOTH.map(|p| requests(app, p).len()).iter().sum::<usize>();
+        let before = left(&mut app);
+        for (wait, answered) in [(0.01, 0), (0.4, 1)] {
+            after(&mut app, &ctx, wait, vec![reader(&out, "Allow once")]);
+            assert_eq!(before - left(&mut app), answered, "{n} {wait}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_refusal_with_a_reason_does_not_wait() -> Result<()> {
+    let mut next = approval(2);
+    next.reason = Some("Not there".into());
+    let (_dir, mut app, ctx) = asked(vec![approval(1), next], vec![])?;
+    next_one(&mut app, &ctx, CLAUDE);
+    app.focus_request = true;
+    for events in [vec![], stroke(Key::Tab), stroke(Key::Enter)] {
+        assert_eq!(requests(&mut app, CLAUDE).len(), 1);
+        after(&mut app, &ctx, 0.05, events);
+    }
+    assert!(requests(&mut app, CLAUDE).is_empty());
+    Ok(())
+}
+
 #[test]
 fn tab_goes_from_a_request_to_what_is_next() -> Result<()> {
     let (_dir, mut app, ctx) = asked(vec![approval(1)], vec![])?;
