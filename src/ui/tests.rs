@@ -275,6 +275,15 @@ fn button_pos(out: &egui::FullOutput, name: &str) -> egui::Pos2 {
         (bounds.y0 + bounds.y1) as f32 * 0.5,
     )
 }
+/// Whether a control is there but cannot be used now.
+fn off(out: &egui::FullOutput, name: &str) -> bool {
+    let update = out.platform_output.accesskit_update.as_ref().unwrap();
+    let mut nodes = update.nodes.iter();
+    let (_, node) = nodes
+        .find(|(_, node)| node.label() == Some(name))
+        .unwrap_or_else(|| panic!("Missing {name}"));
+    node.is_disabled()
+}
 fn label_pos(out: &egui::FullOutput, caption: &str) -> egui::Pos2 {
     label_below(out, caption, 0.)
 }
