@@ -130,7 +130,6 @@ fn along_the_side_rails_it_glides_beside_the_buttons() -> Result<()> {
     Ok(())
 }
 
-#[cfg(any(windows, target_os = "macos"))]
 /// The rails take no place from a button that is not in them.
 #[test]
 fn the_buttons_of_the_status_line_have_it_too() -> Result<()> {
@@ -186,6 +185,7 @@ fn there_is_only_one_tooltip_on_the_way_from_a_line_to_its_button() -> Result<()
     Ok(())
 }
 
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn a_tooltip_of_the_browser_bar_stays_out_of_the_page() -> Result<()> {
     for size in [SIZE, SMALL] {
@@ -225,6 +225,33 @@ fn a_tooltip_of_the_browser_bar_stays_out_of_the_page() -> Result<()> {
         let (rect, text) = hand.waits(site).unwrap();
         assert!(text == page && rect.bottom() < bar.top());
     }
+    Ok(())
+}
+
+/// The page of a preview in the chat covers what is painted there too.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn a_tooltip_in_the_chat_stays_out_of_the_page_below_it() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let s = app.desk.session_mut();
+    s.folders = vec![model::normalise(dir.path())?];
+    let text = "```html\n<h1>Test</h1>\n```";
+    s.history.push(Entry::output("Claude", text));
+    let out = settled(&mut app, &ctx, SIZE, 0.);
+    click(&mut app, &ctx, SIZE, label_pos(&out, "Preview here"));
+    assert!(app.html.is_some(), "{}", app.notice);
+    let time = ctx.input(|i| i.time) + 1.;
+    let out = settled(&mut app, &ctx, SIZE, time);
+    let at = label_pos(&out, "Show as web page");
+    let mut hand = Hand {
+        app: &mut app,
+        ctx,
+        size: SIZE,
+        at: Pos2::ZERO,
+    };
+    let (rect, text) = hand.waits(at).unwrap();
+    assert_eq!(text, "Open in the built-in Browser");
+    assert!(rect.bottom() < at.y, "{rect:?} is on the page below {at:?}");
     Ok(())
 }
 

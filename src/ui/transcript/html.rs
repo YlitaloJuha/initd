@@ -130,12 +130,16 @@ impl App {
         let blocked = self.hides_pages(ctx) || !self.notice.is_empty();
         let Some(inline) = &mut self.html else { return };
         let area = ctx.data_mut(|d| d.remove_temp::<Option<Rect>>(inline.id).flatten());
+        let area = area.filter(|_| !blocked);
+        if let Some(area) = area.filter(Rect::is_positive) {
+            tooltip::keep_clear(ctx, area);
+        }
         let Some(view) = &mut inline.view else { return };
         while let Some(event) = view.poll() {
             if let Event::Error(e) = event {
                 self.notice = e;
             }
         }
-        view.bounds(webview::pixels(ctx, area.filter(|_| !blocked)));
+        view.bounds(webview::pixels(ctx, area));
     }
 }
