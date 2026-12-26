@@ -288,6 +288,11 @@ impl Lab {
     }
     /// Hands initd a click in the middle of the page, before the page has it.
     fn press_mouse(&self) -> Result<()> {
+        self.view.view.setHidden(false);
+        self.press_there()
+    }
+    /// The same where the page would be, also while it is out of sight.
+    fn press_there(&self) -> Result<()> {
         // SAFETY: the window is alive and this is the main thread.
         let event: Option<Retained<NSEvent>> = unsafe {
             let window: isize = msg_send![&self.window, windowNumber];
@@ -297,7 +302,6 @@ impl Lab {
                 clickCount: 1_isize, pressure: 1_f32]
         };
         let event = event.context("No mouse event")?;
-        self.view.view.setHidden(false);
         heard(&self.view.view, self.view.delegate.ivars(), &event);
         Ok(())
     }
@@ -857,6 +861,12 @@ fn keyboard(lab: &mut Lab) -> Result<()> {
         ensure!(there == "\"z\"", "the slow page selects nothing: {there}");
         ensure!(chat(lab), "a slow page took the keyboard");
     }
+    // A press on what stands in front of the page is not for the page.
+    lab.view.view.setHidden(true);
+    lab.press_there()?;
+    ensure!(lab.view.delegate.ivars().held.get(), "a page out of sight");
+    lab.press_mouse()?;
+    ensure!(!lab.view.delegate.ivars().held.get(), "a page on show");
     // Where the user types in the page, it stays theirs.
     fill::hand(&lab.view);
     lab.view.stay_away();

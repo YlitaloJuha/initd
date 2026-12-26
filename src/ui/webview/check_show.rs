@@ -6,7 +6,7 @@ use crate::browser_tools::Action;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 /// `t` shows the password and `z` is where it is typed then.
-const SWAPS: [(&str, &str); 30] = [
+const SWAPS: [(&str, &str); 36] = [
     (
         "s1",
         "<div id=b><input id=a type=password name=login_pass></div><button id=t onclick=\"b.innerHTML='<input id=z name=login_pass>'\">t</button>",
@@ -102,7 +102,7 @@ const SWAPS: [(&str, &str); 30] = [
     // Without a name, only its place gives the new field away.
     (
         "drawer",
-        "<div style='overflow:clip;width:200px'><div id=r style='display:flex;width:400px'><div style='width:200px'><input id=a type=password></div><div style='width:200px'><input id=z></div></div></div><button id=t onclick=\"r.style.transform='translateX(-200px)'\">t</button>",
+        "<div style='overflow-x:clip;width:200px'><div id=r style='display:flex;width:400px'><div style='width:200px'><input id=a type=password></div><div style='width:200px'><input id=z></div></div></div><button id=t onclick=\"r.style.transform='translateX(-200px)'\">t</button>",
     ),
     // The box around it has no height, but does not hold what is fixed.
     (
@@ -113,6 +113,35 @@ const SWAPS: [(&str, &str); 30] = [
     (
         "absolute",
         "<div style='position:relative;height:120px'><div id=b style='height:0;overflow:hidden'><input id=a type=password style='position:absolute;left:0;top:30px'></div><button id=t onclick=\"b.outerHTML='<p style=margin-top:30px><input id=z></p>'\">t</button></div>",
+    ),
+    // An open popover or dialog is above every box around it.
+    (
+        "popover",
+        "<div style='overflow:hidden;position:relative;width:200px;height:40px'><div id=d popover=manual style='position:absolute;inset:auto;top:200px'><div id=b><input id=a type=password name=pw></div><button id=t onclick=\"b.innerHTML='';c.innerHTML='<input id=z name=pw>'\">t</button><p id=c></p></div></div><script>d.showPopover()</script>",
+    ),
+    // Here the box around it does hold what is absolute.
+    (
+        "contained",
+        "<div style='overflow:hidden;contain:paint;width:220px;height:80px'><div id=l style='position:absolute;left:0'><input id=a type=password name=pw></div><div id=r style='position:absolute;left:-300px'><input id=z name=pw></div></div><button id=t onclick=\"l.style.left='300px';r.style.left=0\">t</button>",
+    ),
+    (
+        "slides",
+        "<div style='position:relative;overflow:hidden;width:220px;height:80px'><div id=l style='position:absolute;left:0'><input id=a type=password name=pw></div><div id=r style='position:absolute;left:-300px'><input id=z name=pw></div></div><button id=t onclick=\"l.style.left='300px';r.style.left=0\">t</button>",
+    ),
+    // The box that hides the first one is in a shadow root around it.
+    (
+        "slotted",
+        "<div id=h><input slot=two type=password name=pw><input id=z slot=one name=pw></div><button id=t onclick=\"h.shadowRoot.querySelector('p').style.transform=''\">t</button><script>h.attachShadow({mode:'open'}).innerHTML='<div style=overflow:hidden;width:200px><p style=display:flex;width:400px;transform:translateX(-200px)><span style=width:200px><slot name=one></slot></span><span style=width:200px><slot name=two></slot></span></p></div>'</script>",
+    ),
+    // A box that is not drawn hides nothing.
+    (
+        "contents",
+        "<div style='display:contents;overflow:hidden'><div id=b><input id=a type=password></div><button id=t onclick=\"b.innerHTML='<input id=z>'\">t</button></div>",
+    ),
+    // Nobody can scroll to the right of this page.
+    (
+        "narrow",
+        "<style>body{overflow-x:hidden}</style><div id=l style='position:relative'><input id=a type=password name=pw></div><div id=c></div><button id=t onclick=\"l.style.left='100vw';c.innerHTML='<label>Visible <input id=z name=pw></label>'\">t</button>",
     ),
     // The page scrolls the first one away, and the user does not know.
     (
@@ -138,7 +167,7 @@ const SWAPS: [(&str, &str); 30] = [
         "<div style='text-align:center' id=c><div id=b><input id=a type=password></div></div><button id=t onclick=\"b.innerHTML='<input id=z>';setTimeout(()=>c.style.paddingLeft='400px',50)\">t</button>",
     ),
 ];
-const OTHERS: [(&str, &str); 34] = [
+const OTHERS: [(&str, &str); 43] = [
     // The text is the user's, whatever the page says about it.
     (
         "r1",
@@ -153,6 +182,11 @@ const OTHERS: [(&str, &str); 34] = [
         "words",
         "<div id=m style='display:none'><div id=b><input type=password></div></div><button id=t onclick=\"m.style.display='';b.innerHTML='<label>Visible <input id=z></label>'\">t</button>",
     ),
+    // The box held two, and the new field is for the first of them.
+    (
+        "pair",
+        "<div id=m style='display:none'><div id=b><label>Key <input type=password></label><label>Again <input type=password></label></div></div><button id=t onclick=\"m.style.display='';b.innerHTML='<label>Key <input id=z></label>'\">t</button>",
+    ),
     // Both fields are there, and the page scrolls to the other one.
     (
         "carousel",
@@ -162,6 +196,10 @@ const OTHERS: [(&str, &str); 34] = [
     (
         "mirror",
         "<input id=z><input id=a type=password><script>z.addEventListener('beforeinput',e=>{e.preventDefault();a.value+=e.data})</script>",
+    ),
+    (
+        "modal",
+        "<div style='overflow:hidden;transform:scale(1);width:200px;height:60px'><dialog id=d style='margin-top:200px'><div id=b><input id=a type=password></div><button id=t onclick=\"b.innerHTML='<input id=z>'\">t</button></dialog></div><script>d.showModal()</script>",
     ),
     // The first field is still there, but the user cannot get to it.
     (
@@ -243,6 +281,36 @@ const OTHERS: [(&str, &str); 34] = [
         "<div id=m style='display:none'><div id=s style='height:100px;overflow:auto'><input type=password><div style='height:900px'></div><label>Project title <input id=z></label></div></div><button id=t onclick=\"m.style.display='';s.scrollTop=900\">t</button>",
     ),
     ("dots", "<input id=z style='-webkit-text-security:disc'>"),
+    (
+        "undone",
+        "<input id=z style='-webkit-text-security:disc'><button id=t onclick=\"z.removeAttribute('style')\">t</button>",
+    ),
+    // The whole page is hidden while it loads, which makes it no login box.
+    (
+        "cloak",
+        "<style>body{display:none}</style><aside style='visibility:hidden'><input type=password></aside><label>City <input id=z></label><script>addEventListener('load',()=>document.body.style.display='block')</script>",
+    ),
+    (
+        "guest",
+        "<div id=p style='display:none'><div id=b><input type=password></div><button id=t onclick=\"b.remove();c.innerHTML='<input id=z>'\">t</button><div style='height:300px'></div><div id=c></div></div><script>addEventListener('load',()=>p.style.display='')</script>",
+    ),
+    (
+        "form",
+        "<div style='overflow:hidden;transform:scale(1);width:200px;height:60px'><button id=t onclick='d.showModal()'>t</button><dialog id=d style='margin-top:200px'><label>City <input id=z></label><input type=password></dialog></div>",
+    ),
+    // The user can also scroll sideways to it.
+    (
+        "wide",
+        "<label id=l style='position:absolute;left:0'>Key <input type=password name=value></label><br><br><label>Title <input id=z name=value></label><button id=t onclick=\"l.style.left='2000px'\">t</button>",
+    ),
+    (
+        "sidelong",
+        "<div style='display:flex;width:3000px;justify-content:space-between'><label>Key <input type=password name=value></label><label>Title <input id=z name=value></label></div><button id=t onclick='scrollTo(2400,0)'>t</button>",
+    ),
+    (
+        "sideways",
+        "<div id=s style='width:300px;overflow:auto'><div style='display:flex;width:2000px;justify-content:space-between'><label>Key <input type=password name=value></label><label>Title <input id=z name=value></label></div></div><button id=t onclick='s.scrollLeft=1700'>t</button>",
+    ),
     // It was there beside the password field, and stays when that one leaves.
     (
         "stays",
@@ -410,13 +478,20 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
         }
         lab.closed(name)?;
     }
-    for name in ["words", "carousel", "shifted", "sunk", "greyed"] {
+    for name in [
+        "words", "pair", "carousel", "modal", "shifted", "sunk", "greyed",
+    ] {
         lab.open(&format!("show/{name}"))?;
         lab.check(long)?;
         lab.page("t.click()")?;
         lab.enter(FIELD, "made-up-word")?;
         lab.closed(name)?;
     }
+    // The page hides the text itself until the user presses Show password.
+    lab.open("show/undone")?;
+    lab.page("z.focus(); t.click()")?;
+    lab.enter("z", "made-up-word")?;
+    lab.closed("a field that hid its text")?;
     // What a box hides is measured again after it has changed.
     lab.open("show/unfolds")?;
     lab.check(long)?;
@@ -447,6 +522,9 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
         "list",
         "scroller",
         "shell",
+        "wide",
+        "sidelong",
+        "sideways",
         "dialog",
         "stays",
         "reused",
@@ -454,6 +532,9 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
         "closed",
         "loading",
         "later",
+        "cloak",
+        "guest",
+        "form",
         "section",
         "workspace",
         "generated",
