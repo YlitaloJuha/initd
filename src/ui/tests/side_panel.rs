@@ -808,6 +808,38 @@ fn browser_settings_persist_and_plain_text_searches_only_on_submit() -> Result<(
     Ok(())
 }
 
+/// The user has entered an address and waits for its page.
+fn waits_for_a_page(size: [u32; 2]) -> Result<(tempfile::TempDir, App, Context)> {
+    let (dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    app.dock.loaded_browser("https://example.org/");
+    settled(&mut app, &ctx, size, 0.);
+    let focus = key_with(Key::L, true, command());
+    frame_at_scale(&mut app, &ctx, size, 3., vec![focus], 1., command());
+    frame(&mut app, &ctx, size, 3.1, typed("example.net"));
+    frame(&mut app, &ctx, size, 3.2, vec![key(Key::Enter)]);
+    for time in [3.3, 3.4] {
+        assert!(!app.dock.away_from_page(), "after Enter");
+        render(&mut app, &ctx, size, time);
+    }
+    Ok((dir, app, ctx))
+}
+
+#[test]
+fn a_press_where_the_page_will_be_does_not_lead_away_from_it() -> Result<()> {
+    let size = [1100, 700];
+    let (_dir, mut app, ctx) = waits_for_a_page(size)?;
+    let out = settled(&mut app, &ctx, size, 3.5);
+    let page = button_pos(&out, "Browser settings") + egui::vec2(-40., 200.);
+    frame(&mut app, &ctx, size, 4.5, vec![primary(page, true)]);
+    assert!(!app.dock.away_from_page(), "a press on the page");
+    frame(&mut app, &ctx, size, 4.6, vec![primary(page, false)]);
+    let chat = egui::pos2(200., 200.);
+    frame(&mut app, &ctx, size, 4.7, vec![primary(chat, true)]);
+    assert!(app.dock.away_from_page(), "a press in the chat");
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn tab_goes_from_the_toolbar_into_the_page() -> Result<()> {

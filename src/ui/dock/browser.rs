@@ -617,9 +617,14 @@ impl Browser {
         // Also one that is not on show yet, and would take the keyboard as it
         // opens. On Windows that would take it from a page in the other pane.
         let hidden = cfg!(target_os = "macos") && !visible;
-        // A press that opens an address leaves it to the page that comes.
+        // A press that opens an address leaves it to the page that comes, and so
+        // does one where that page will be.
         let opens = std::mem::take(&mut self.opens);
-        let elsewhere = hidden || !opens && ctx.input(|i| i.pointer.any_pressed());
+        let pressed = ctx.input(|i| {
+            let at = i.pointer.interact_pos();
+            i.pointer.any_pressed() && !at.is_some_and(|at| area.is_some_and(|a| a.contains(at)))
+        });
+        let elsewhere = hidden || !opens && pressed;
         #[cfg(test)]
         {
             self.elsewhere = elsewhere;
