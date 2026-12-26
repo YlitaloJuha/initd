@@ -361,8 +361,12 @@ fn find(text: &[u8], lines: Option<&Regex>, locks: bool) -> Vec<Find> {
                         let number = |part: &[u8]| {
                             part.len() >= 32 && part.iter().all(u8::is_ascii_hexdigit)
                         };
+                        // `sk` is also Slovak, and a file for it can have a checksum in its name.
+                        let after = &text[value.end()..];
+                        let file = matches!(after, [b'.', b'a'..=b'z', ..]);
                         random(bytes)
-                            && (parts.any(number) || bytes.iter().any(u8::is_ascii_uppercase))
+                            && (parts.any(number) && !file
+                                || bytes.iter().any(u8::is_ascii_uppercase))
                     }
                     _ => !filler(bytes),
                 };
@@ -458,6 +462,8 @@ pub(crate) mod tests {
             for text in [&key, &format!("<!--{key}-->"), &format!("Use {key}.")] {
                 assert_eq!(shown(super::text(text.as_bytes())), ["1 OpenAI key"]);
             }
+            let file = format!("assets/datepicker.{key}.js");
+            assert_eq!(shown(super::text(file.as_bytes())), [""; 0]);
         }
         for line in [
             // In parts, because the stricter script for this repository stops on them.
