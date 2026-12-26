@@ -26,6 +26,7 @@ use std::{
     process::Command,
     sync::{
         Arc, Weak,
+        atomic::AtomicBool,
         mpsc::{self, Receiver, Sender},
     },
     thread,
@@ -513,9 +514,18 @@ pub struct Page {
 }
 pub fn github(committed: bool, after: Option<String>) -> Result<Page> {
     let gh = process::locate("gh").context("Install GitHub CLI and run gh auth login first")?;
-    github_with(&gh, committed, after)
+    github_with(&gh, committed, after, 30)
 }
-fn github_with(gh: &Path, committed: bool, after: Option<String>) -> Result<Page> {
+/// It can be renewing its sign-in, which would be lost if it were killed. So it goes on when nobody
+/// waits any more.
+fn gh_says(cmd: Command, about: &str, seconds: u64, limit: usize) -> Result<Vec<u8>> {
+    let never = AtomicBool::new(false);
+    let (status, out, err) = process::let_finish(cmd, about, seconds, limit, (), &never)?;
+    let err = String::from_utf8_lossy(&err);
+    ensure!(status.success(), "gh exited with {status} · {}", err.trim());
+    Ok(out)
+}
+fn github_with(gh: &Path, committed: bool, after: Option<String>, seconds: u64) -> Result<Page> {
     let field = if committed {
         "repositoriesContributedTo(contributionTypes: [COMMIT], includeUserRepositories: true"
     } else {
@@ -536,7 +546,7 @@ fn github_with(gh: &Path, committed: bool, after: Option<String>) -> Result<Page
     if let Some(cursor) = after {
         cmd.args(["-f", &format!("end={cursor}")]);
     }
-    let bytes = process::output(&mut cmd, 30, 128 * 1024)?;
+    let bytes = gh_says(cmd, "repositories", seconds, 128 * 1024)?;
     let v: serde_json::Value = serde_json::from_slice(&bytes)?;
     if let Some(err) = v["errors"][0]["message"].as_str() {
         bail!("{err}")
@@ -554,25 +564,23 @@ fn github_with(gh: &Path, committed: bool, after: Option<String>) -> Result<Page
 pub fn clone_repo(remote: Remote, into: PathBuf) -> Result<PathBuf> {
     ensure!(remote.valid(), "Invalid repository");
     let gh = process::locate("gh").context("Install GitHub CLI first")?;
-    clone_with(&gh, remote, into)
+    clone_with(&gh, remote, into, process::HANGS)
 }
-fn clone_with(gh: &Path, remote: Remote, into: PathBuf) -> Result<PathBuf> {
+fn clone_with(gh: &Path, remote: Remote, into: PathBuf, seconds: u64) -> Result<PathBuf> {
     let parent = normalise(&into)?;
     let name = remote.name.split_once('/').unwrap().1;
     let dest = parent.join(name);
     ensure!(!dest.try_exists()?, "{} already exists", dest.display());
-    process::output(
-        process::command(gh).current_dir(&parent).args([
-            "repo",
-            "clone",
-            &format!("github.com/{}", remote.name),
-            name,
-            "--",
-            "--filter=blob:none",
-        ]),
-        600,
-        64 * 1024,
-    )?;
+    let mut cmd = process::command(gh);
+    cmd.current_dir(&parent).args([
+        "repo",
+        "clone",
+        &format!("github.com/{}", remote.name),
+        name,
+        "--",
+        "--filter=blob:none",
+    ]);
+    gh_says(cmd, &remote.name, seconds, 64 * 1024)?;
     normalise(&dest)
 }
 
@@ -757,17 +765,52 @@ else:
 "#,
         )?;
         fs::set_permissions(&gh, fs::Permissions::from_mode(0o700))?;
-        let first = github_with(&gh, true, None)?;
+        let first = github_with(&gh, true, None, 30)?;
         assert!(first.items[0].private);
         assert_eq!(first.cursor.as_deref(), Some("next"));
-        assert!(github_with(&gh, true, first.cursor)?.cursor.is_none());
-        let mut all = github_with(&gh, false, None)?;
+        assert!(github_with(&gh, true, first.cursor, 30)?.cursor.is_none());
+        let mut all = github_with(&gh, false, None, 30)?;
         let remote = all.items.remove(0);
         assert!(!remote.private);
-        let cloned = clone_with(&gh, remote.clone(), dir.path().into())?;
+        let cloned = clone_with(&gh, remote.clone(), dir.path().into(), 30)?;
         assert_eq!(cloned, normalise(dir.path())?.join("lib"));
-        let again = clone_with(&gh, remote, dir.path().into());
+        let again = clone_with(&gh, remote, dir.path().into(), 30);
         assert!(again.unwrap_err().to_string().contains("already exists"));
+        Ok(())
+    }
+    /// A sign-in that `gh` is renewing is lost when it is killed.
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_list_or_clone_is_not_killed_when_nobody_waits_any_more() -> Result<()> {
+        use std::{os::unix::fs::PermissionsExt, time::Duration, time::Instant};
+        let dir = tempfile::tempdir()?;
+        let gh = dir.path().join("offline-gh");
+        let at = |name: &str| dir.path().join(name);
+        let (go, ended) = (at("go"), at("ended"));
+        // It ends only once the test has stopped waiting for it.
+        let script = format!(
+            "#!/bin/sh\nwhile [ ! -e '{}' ]; do sleep 0.05; done\necho \"$1\" >> '{}'\n",
+            go.display(),
+            ended.display()
+        );
+        fs::write(&gh, script)?;
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o700))?;
+        let list = github_with(&gh, false, None, 1).err().unwrap();
+        let remote = Remote {
+            name: "example/lib".into(),
+            private: false,
+        };
+        let clone = clone_with(&gh, remote, dir.path().into(), 1).err().unwrap();
+        for error in [list, clone] {
+            assert_eq!(error.to_string(), "offline-gh did not answer in time.");
+        }
+        fs::write(go, "")?;
+        let end = Instant::now() + Duration::from_secs(20);
+        while fs::read_to_string(&ended).map_or(0, |text| text.lines().count()) < 2 {
+            assert!(Instant::now() < end, "it was killed");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        process::quiet(&gh);
         Ok(())
     }
     #[test]
