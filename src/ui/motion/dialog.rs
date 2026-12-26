@@ -27,7 +27,7 @@ const DIM: u8 = 100;
 /// Longer than the time between the clicks of a double-click.
 pub(in crate::ui) const PAUSE: f64 = 0.4;
 /// Farther than the second one lands from the first.
-const NEAR: f32 = 24.;
+pub(in crate::ui) const NEAR: f32 = 24.;
 /// The longest a key is down before it repeats.
 const REPEAT: f64 = 2.;
 /// The keys that answer a question.

@@ -258,3 +258,50 @@ fn a_reason_goes_on_when_the_other_agent_asks_above_it() -> Result<()> {
     assert_eq!(left, [1, 0]);
     Ok(())
 }
+
+/// The first click closes what stands in front of the request.
+#[test]
+fn a_double_click_on_a_dialog_or_a_command_does_not_allow_what_is_behind_it() -> Result<()> {
+    for command in [false, true] {
+        let (_dir, mut app, ctx) = asked(vec![approval(1)], vec![])?;
+        let mut next = |app: &mut App, wait: f64, events| {
+            frame(app, &ctx, [1240, 800], ctx.input(|i| i.time) + wait, events)
+        };
+        app.focus_prompt = command;
+        next(&mut app, 0.5, vec![]);
+        if command {
+            next(&mut app, 0.1, typed("/"));
+        } else {
+            app.dialog = Dialog::Closing;
+        }
+        next(&mut app, 0.5, vec![]);
+        let button = label_pos(&next(&mut app, 0.5, vec![]), "Allow once");
+        let mut left = vec![];
+        // A triple-click, one right beside it, and one that is for the request.
+        for (wait, x) in [(0.1, 0.), (0.15, 0.), (0.15, 0.), (0.15, 5.), (0.5, 0.)] {
+            let open = app.dialog != Dialog::None || app.desk.session().draft.text == "/";
+            assert_eq!(open, left.is_empty(), "{command}");
+            let at = button + egui::vec2(x, 0.);
+            next(&mut app, wait, mouse(at, true));
+            next(&mut app, 0.05, mouse(at, false));
+            next(&mut app, 0.01, vec![]);
+            left.push(requests(&mut app, CLAUDE).len());
+        }
+        assert_eq!(left, [1, 1, 1, 1, 0], "{command}");
+    }
+    Ok(())
+}
+
+/// Nobody double-clicks two places that are far from each other.
+#[test]
+fn a_click_soon_after_one_elsewhere_answers_a_request() -> Result<()> {
+    let (_dir, mut app, ctx) = asked(vec![approval(1)], vec![])?;
+    let button = label_pos(&after(&mut app, &ctx, 0.5, vec![]), "Allow once");
+    for at in [egui::pos2(button.x, 200.), button] {
+        assert_eq!(requests(&mut app, CLAUDE).len(), 1);
+        after(&mut app, &ctx, 0.1, mouse(at, true));
+        after(&mut app, &ctx, 0.05, mouse(at, false));
+    }
+    assert!(requests(&mut app, CLAUDE).is_empty());
+    Ok(())
+}

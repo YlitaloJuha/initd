@@ -306,9 +306,10 @@ struct Front {
     frame: u64,
     /// The button went down too early, and is still down.
     begun: bool,
-    /// When it last went down, and whether it did so again and again since before they came.
-    pressed: Option<f64>,
-    burst: bool,
+    /// When it last went down, and where.
+    pressed: Option<(f64, egui::Pos2)>,
+    /// Until then the clicks of a burst are for what was there when it began.
+    kept: f64,
 }
 
 /// How long the clicks of a burst from before a request are kept from it.
@@ -319,11 +320,12 @@ fn just_changed(ctx: &Context, requests: Vec<(usize, Provider, u64)>) -> bool {
     let id = egui::Id::new("requests in front");
     let mut front: Front = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
     let frame = ctx.cumulative_frame_nr();
-    let (now, pressed, up, key) = ctx.input(|i| {
+    let (now, at, pressed, up, key) = ctx.input(|i| {
         let released = i.pointer.any_released();
         let key = !released && (i.key_pressed(Key::Enter) || i.key_pressed(Key::Space));
         let up = !released && !i.pointer.any_down();
-        (i.time, i.pointer.any_pressed(), up, key)
+        let at = i.pointer.interact_pos().unwrap_or_default();
+        (i.time, at, i.pointer.any_pressed(), up, key)
     });
     if front.requests != requests {
         front = Front {
@@ -332,7 +334,7 @@ fn just_changed(ctx: &Context, requests: Vec<(usize, Provider, u64)>) -> bool {
             frame,
             begun: false,
             pressed: front.pressed,
-            burst: true,
+            kept: now + BURST,
         };
         ctx.request_repaint();
     }
@@ -341,10 +343,14 @@ fn just_changed(ctx: &Context, requests: Vec<(usize, Provider, u64)>) -> bool {
     if pressed {
         // The third click of a triple-click can come after the pause. The clicks of someone
         // who only began after the request came are for it, however fast they are.
-        let again = |last| now < last + motion::dialog::PAUSE;
-        front.burst &= front.pressed.is_some_and(again) && now < front.since + BURST;
-        front.pressed = Some(now);
-        front.begun = early || front.burst;
+        let again = |(last, old): (f64, egui::Pos2)| {
+            now < last + motion::dialog::PAUSE && at.distance(old) < motion::dialog::NEAR
+        };
+        if !front.pressed.is_some_and(again) {
+            front.kept = 0.;
+        }
+        front.pressed = Some((now, at));
+        front.begun = early || now < front.kept;
     } else if up {
         front.begun = false;
     }
@@ -352,6 +358,16 @@ fn just_changed(ctx: &Context, requests: Vec<(usize, Provider, u64)>) -> bool {
     ctx.data_mut(|d| d.insert_temp(id, front));
     // `was_here` already keeps a key from the wrong request.
     early && !key
+}
+
+/// The button went down on something else, as a menu or a dialog. When that closes, the second
+/// click of a double-click lands on what was behind it.
+fn pressed_elsewhere(ctx: &Context) {
+    let id = egui::Id::new("requests in front");
+    ctx.data_mut(|d| {
+        let front = d.get_temp_mut_or_default::<Front>(id);
+        front.kept = front.pressed.map_or(0., |(now, _)| now + BURST);
+    });
 }
 
 pub(super) fn mode_button(ui: &mut Ui, icon: Icon, name: &str, active: bool, hint: &str) -> bool {
@@ -1186,6 +1202,7 @@ impl App {
             Some((idx, p, job.sides[p as usize].requests.front()?.id))
         });
         let early = just_changed(ctx, front.collect());
+        let mut elsewhere = ctx.input(|i| i.pointer.any_pressed());
         for p in BOTH {
             if let Some(job) = self
                 .jobs
@@ -1210,6 +1227,7 @@ impl App {
                         let height = max_question_height;
                         provider_request(ui, p, request, count, height, &mut keyboard, &mut link)
                     });
+                    elsewhere &= !ui.rect_contains_pointer(shown.response.rect);
                     if std::mem::take(&mut badge) {
                         let at = shown.response.rect.right_top() + vec2(-10., 9.);
                         hints::badge(ctx, at, "J");
@@ -1225,6 +1243,9 @@ impl App {
                     ui.separator();
                 }
             }
+        }
+        if elsewhere {
+            pressed_elsewhere(ctx);
         }
         self.plan_link = link;
         // The next key must not answer a request that took this one's place.
