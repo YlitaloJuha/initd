@@ -189,7 +189,12 @@ define_class!(
                 state.held.set(false);
             }
             if !state.held.get() {
-                return unsafe { msg_send![super(self), becomeFirstResponder] };
+                let done: bool = unsafe { msg_send![super(self), becomeFirstResponder] };
+                if done {
+                    // Otherwise the rest goes to the chat field once this is hidden.
+                    forget_focus(&state.ctx);
+                }
+                return done.into();
             }
             // Then the window has the keyboard itself. Give it back to the one
             // before, which may be a page in the other pane.

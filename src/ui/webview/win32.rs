@@ -16,7 +16,7 @@ use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     CapturePreviewCompletedHandler, ContentLoadingEventHandler,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    DocumentTitleChangedEventHandler, ExecuteScriptCompletedHandler,
+    DocumentTitleChangedEventHandler, ExecuteScriptCompletedHandler, FocusChangedEventHandler,
     FrameChildFrameCreatedEventHandler, FrameCreatedEventHandler,
     FrameWebMessageReceivedEventHandler, LaunchingExternalUriSchemeEventHandler,
     Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
@@ -800,6 +800,17 @@ impl State {
                                 }
                             }
                         }
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+            // Otherwise the rest goes to the chat field once the page is hidden.
+            let weak = Rc::downgrade(self);
+            controller.0.add_GotFocus(
+                &FocusChangedEventHandler::create(Box::new(move |_, _| {
+                    if let Some(state) = weak.upgrade() {
+                        forget_focus(&state.ctx);
                     }
                     Ok(())
                 })),

@@ -436,8 +436,17 @@ pub(super) fn run(lab: &mut Lab, dir: &Path, view: WebView) -> Result<()> {
         lab.view.before_agent();
         lab.page("z.focus()")?;
         ensure!(!focused_in(lab), "{way}: too early");
+        ctx.memory_mut(|m| m.request_focus(chat));
         go(&lab.view);
         ensure!(focused_in(lab), "{way}: the page has no keyboard");
+        // The page may be hidden before the user has typed the last character.
+        lab.view.bounds(None);
+        ensure!(!focused_in(lab), "{way}: a hidden page has the keyboard");
+        ensure!(
+            ctx.memory(|m| m.focused()).is_none(),
+            "{way}: the rest goes on in the chat field"
+        );
+        lab.view.view.setHidden(false);
     }
 
     lab.view.enter();
