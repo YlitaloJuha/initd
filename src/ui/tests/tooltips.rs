@@ -1,6 +1,6 @@
 //! The tooltip that goes from button to button, where the app has buttons.
 use super::*;
-use egui::{Pos2, Rect, accesskit::Role, pos2};
+use egui::{Pos2, Rect, accesskit::Role, pos2, vec2};
 
 const SIZE: [u32; 2] = [1240, 800];
 const SMALL: [u32; 2] = [790, 570];
@@ -28,6 +28,8 @@ impl Hand<'_> {
     fn sees(&self) -> Option<(Rect, String)> {
         let (shown, clear) = tooltip::shown(&self.ctx);
         let (rect, text) = shown?;
+        let plain = egui::Tooltip::seconds_since_last_tooltip(&self.ctx);
+        assert!(plain > 0., "{text:?} is beside a plain one");
         assert!(!rect.contains(self.at), "{text:?} covers the pointer");
         let window = self.ctx.content_rect();
         assert!(window.contains_rect(rect), "{text:?} leaves the window");
@@ -129,6 +131,61 @@ fn along_the_side_rails_it_glides_beside_the_buttons() -> Result<()> {
 }
 
 #[cfg(any(windows, target_os = "macos"))]
+/// The rails take no place from a button that is not in them.
+#[test]
+fn the_buttons_of_the_status_line_have_it_too() -> Result<()> {
+    for size in [SIZE, SMALL] {
+        let (_dir, mut app, ctx) = app()?;
+        ctx.enable_accesskit();
+        running(&mut app, &ctx, Provider::Claude, working(), 60);
+        let out = settled(&mut app, &ctx, size, 0.);
+        let name = "Working agents and subsessions";
+        let at = place(&buttons(&out), name).center();
+        let mut hand = Hand {
+            app: &mut app,
+            ctx,
+            size,
+            at: Pos2::ZERO,
+        };
+        assert_eq!(hand.waits(at).unwrap().1, name, "{size:?}");
+    }
+    Ok(())
+}
+
+/// A line with a plain tooltip that has a button in it.
+#[test]
+fn there_is_only_one_tooltip_on_the_way_from_a_line_to_its_button() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    provider_versions(&mut app);
+    app.setup.info[1].exe = "/opt/homebrew/bin/codex".into();
+    app.dialog = Dialog::Setup;
+    settled(&mut app, &ctx, SIZE, 0.);
+    let page = settings::Page::Provider(Provider::Codex, false);
+    app.open_page(page, None, &ctx);
+    for n in 0..60 {
+        render(&mut app, &ctx, SIZE, 1. + 0.05 * f64::from(n));
+    }
+    let out = settled(&mut app, &ctx, SIZE, 5.);
+    let copy = place(&buttons(&out), "Copy path").center();
+    let mut hand = Hand {
+        app: &mut app,
+        ctx: ctx.clone(),
+        size: SIZE,
+        at: Pos2::ZERO,
+    };
+    let mut plain = 0;
+    let line = copy - vec2(60., 0.);
+    hand.waits(line);
+    for n in 0..90 {
+        hand.to(line + vec2(f32::from(n.min(60_u8)), 0.));
+        hand.sees();
+        plain += usize::from(egui::Tooltip::seconds_since_last_tooltip(&ctx) == 0.);
+    }
+    assert!(plain > 0, "the line has shown none");
+    Ok(())
+}
+
 #[test]
 fn a_tooltip_of_the_browser_bar_stays_out_of_the_page() -> Result<()> {
     for size in [SIZE, SMALL] {

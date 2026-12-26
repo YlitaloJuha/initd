@@ -214,7 +214,7 @@ fn rail(ui: &mut Ui, rect: Rect, order: &mut model::Order, filter: &mut Filter) 
         c.bubble,
     );
     let mut ui = pane(ui, "provider rail", rect.shrink(4.));
-    tooltip::keep_clear(ui.ctx(), rect);
+    tooltip::column(ui.ctx(), rect);
     ui.spacing_mut().item_spacing.y = 4.;
     let side = egui::Vec2::splat(36.);
     let (r, resp) = ui.allocate_exact_size(side, Sense::click());

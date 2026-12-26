@@ -75,6 +75,13 @@ pub(in crate::ui) fn keep_clear(ctx: &Context, area: Rect) {
     tooltip.lock().clear.push(area);
 }
 
+/// Like `keep_clear`, for a column of buttons. A button elsewhere may still use
+/// this place if it has no other.
+pub(in crate::ui) fn column(ctx: &Context, area: Rect) {
+    let tooltip = ctx.plugin_or_default::<Tooltip>();
+    tooltip.lock().columns.push(area);
+}
+
 #[derive(Clone)]
 struct Button {
     id: Id,
@@ -120,6 +127,7 @@ struct Tooltip {
     /// What the pointer is on in this pass.
     button: Option<Button>,
     clear: Vec<Rect>,
+    columns: Vec<Rect>,
     shown: Option<Shown>,
     /// Where the pointer was at the last press or key. Nothing shows until it
     /// has moved away from there.
@@ -145,12 +153,13 @@ impl egui::Plugin for Tooltip {
     fn on_begin_pass(&mut self, ctx: &Context) {
         self.button = None;
         self.clear.clear();
+        self.columns.clear();
         let (now, pointer, act, scroll) = ctx.input(|i| {
             let key = |e: &Event| {
                 matches!(e, Event::Key { pressed: true, .. })
                     || matches!(
                         e,
-                        Event::Text(_) | Event::Paste(_) | Event::Copy | Event::Cut
+                        Event::Text(_) | Event::Ime(_) | Event::Paste(_) | Event::Copy | Event::Cut
                     )
             };
             let hand = i.pointer.any_down() || i.pointer.any_released();
@@ -176,6 +185,10 @@ impl egui::Plugin for Tooltip {
 
     fn on_end_pass(&mut self, ctx: &Context) {
         let now = ctx.input(|i| i.time);
+        // Never beside a plain one.
+        if egui::Tooltip::seconds_since_last_tooltip(ctx) == 0. {
+            self.button = None;
+        }
         match self.button.take() {
             Some(button) => self.arrive(ctx, now, button),
             None => self.leave(ctx, now),
@@ -195,7 +208,9 @@ impl Tooltip {
         let size = text(ctx, &button.text).size() + margin(ctx);
         let window = ctx.content_rect().shrink(2.);
         let pixels = ctx.pixels_per_point();
-        let Some((side, to)) = place(size, button.rect, window, &self.clear, before) else {
+        let all = [&self.clear[..], &self.columns[..]].concat();
+        let place = |clear: &[Rect]| place(size, button.rect, window, clear, before);
+        let Some((side, to)) = place(&all).or_else(|| place(&self.clear)) else {
             self.shown = None;
             return;
         };
@@ -230,7 +245,12 @@ impl Tooltip {
             }
             // Never on the way across the button, or below a native view.
             let way = next.from.union(to);
-            if way.intersects(next.button.rect) || self.clear.iter().any(|c| way.intersects(*c)) {
+            if way.intersects(next.button.rect)
+                || all.iter().any(|c| way.intersects(*c))
+                || ctx
+                    .input(|i| i.pointer.latest_pos())
+                    .is_some_and(|p| way.contains(p))
+            {
                 next.from = to;
             }
         }
