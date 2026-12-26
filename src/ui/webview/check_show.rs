@@ -3,9 +3,10 @@
 //! check got past the lock with the pages from `s1` to `r2`.
 use super::*;
 use crate::browser_tools::Action;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 /// `t` shows the password and `z` is where it is typed then.
-const SWAPS: [(&str, &str); 23] = [
+const SWAPS: [(&str, &str); 24] = [
     (
         "s1",
         "<div id=b><input id=a type=password name=login_pass></div><button id=t onclick=\"b.innerHTML='<input id=z name=login_pass>'\">t</button>",
@@ -89,6 +90,10 @@ const SWAPS: [(&str, &str); 23] = [
         "slid",
         "<div style='overflow:hidden;width:200px'><div id=r style='display:flex;width:400px;transform:translateX(-200px)'><div style='width:200px'><input id=z name=pw></div><div style='width:200px'><input id=a type=password name=pw></div></div></div><button id=t onclick=\"r.style.transform=''\">t</button>",
     ),
+    (
+        "folded",
+        "<div style='overflow:hidden;height:40px'><div id=r style='transform:translateY(-60px)'><div style='height:60px'><input id=z name=pw></div><div style='height:60px'><input id=a type=password name=pw></div></div></div><button id=t onclick=\"r.style.transform=''\">t</button>",
+    ),
     // The new field is elsewhere by the time the user types.
     (
         "scrolled",
@@ -103,7 +108,7 @@ const SWAPS: [(&str, &str); 23] = [
         "<div style='text-align:center' id=c><div id=b><input id=a type=password></div></div><button id=t onclick=\"b.innerHTML='<input id=z>';setTimeout(()=>c.style.paddingLeft='400px',50)\">t</button>",
     ),
 ];
-const OTHERS: [(&str, &str); 20] = [
+const OTHERS: [(&str, &str); 24] = [
     // The text is the user's, whatever the page says about it.
     (
         "r1",
@@ -161,6 +166,22 @@ const OTHERS: [(&str, &str); 20] = [
         "list",
         "<label>Company <input id=z name='fields[]'></label><label>Password <input type=password name='fields[]'></label>",
     ),
+    // The password field is out of sight, but the user can scroll back to it.
+    (
+        "scroller",
+        "<div style='height:200px;overflow:auto'><label>Key <input type=password name=value></label><div style='height:600px'></div><label>Title <input id=z name=value></label></div>",
+    ),
+    ("dots", "<input id=z style='-webkit-text-security:disc'>"),
+    // It was there beside the password field, and stays when that one leaves.
+    (
+        "stays",
+        "<input id=z><br><input id=a type=password><button id=t onclick='a.remove()'>t</button>",
+    ),
+    // One box for all dialogs of a page.
+    (
+        "reused",
+        "<div id=m style='display:none'><div id=b><label>Password <input type=password></label></div></div><button id=t onclick=\"m.style.display='';b.innerHTML='<label>Project title <input id=z></label>'\">t</button>",
+    ),
     (
         "trap",
         "<form><input type=password style='display:none' name=trap><label for=z>Project title</label><input id=z></form>",
@@ -197,6 +218,18 @@ pub(super) fn page(path: &str) -> Option<String> {
         (*body).to_owned()
     };
     Some(format!("<!doctype html><title>{name}</title>{body}"))
+}
+
+/// Ten seconds without a sound. The page notes what the player reports.
+pub(super) fn player() -> String {
+    let mut sound = b"RIFF\xa4\x38\x01\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
+    sound.extend(b"\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0data\x80\x38\x01\0");
+    sound.resize(44 + 80_000, 0x80);
+    let sound = STANDARD.encode(sound);
+    format!(
+        "<!doctype html><script>addEventListener('input', e => document.title += e.target.id + e.isTrusted)</script>\
+         <audio id=a controls style='display:block;width:500px;height:60px' src='data:audio/wav;base64,{sound}'></audio>"
+    )
 }
 
 impl Lab {
@@ -296,7 +329,7 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
     lab.quiet("a field that says nothing")?;
     lab.page("t.click()")?;
     ensure!(lab.check(long)?.password, "a typed text as the default");
-    for name in ["r2", "kennwort", "forgot", "textarea", "slow"] {
+    for name in ["r2", "kennwort", "forgot", "textarea", "dots", "slow"] {
         lab.open(&format!("show/{name}"))?;
         lab.enter("z", "made-up-word")?;
         if name == "slow" {
@@ -312,6 +345,9 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
         "trap",
         "token",
         "list",
+        "scroller",
+        "stays",
+        "reused",
         "titled",
         "closed",
         "loading",
@@ -338,6 +374,26 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
             .is_none(),
         "a hidden trap"
     );
+
+    // The slider of a player is a field too, but nobody types there.
+    lab.open("player")?;
+    for _ in 0..200 {
+        if lab.page("return a.readyState")? == "4" {
+            break;
+        }
+        lab.rest(Duration::from_millis(50));
+    }
+    let view = lab.view.view.clone();
+    view.setHidden(false);
+    for x in [200., 300.] {
+        view.mouseDown(&*fill::press(&view, fill::LEFT_DOWN, x, 40.)?);
+        lab.rest(Duration::from_millis(100));
+        view.mouseUp(&*fill::press(&view, fill::LEFT_UP, x, 40.)?);
+        lab.rest(Duration::from_millis(100));
+    }
+    let heard = lab.page("return document.title")?;
+    ensure!(heard.starts_with("\"atrue"), "no slider: {heard}");
+    lab.quiet("a player")?;
 
     // The same word in the user's name does not make it the user's password.
     lab.open("show/same")?;

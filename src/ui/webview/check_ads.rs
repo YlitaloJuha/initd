@@ -275,11 +275,15 @@ pub(super) fn run(lab: &mut Lab, dir: &Path, view: WebView) -> Result<()> {
     ] {
         let waits = matches!(state, rules::Rules::Loading);
         rules::set(state);
+        ads.asked.lock().unwrap().clear();
         let start = Instant::now();
-        let asked = ads.visit(news)?;
+        ads.lab.view.navigate(news);
+        let waiting = ads.lab.view.delegate.ivars().waiting.borrow().is_some();
+        ensure!(waiting == waits, "{shield:?}: waits {waiting}");
+        let asked = ads.after()?;
         ensure!(asked.len() == ALL.len() + 1, "{shield:?}: {asked:?}");
         ensure!(
-            waits == (start.elapsed() > Duration::from_millis(1400)),
+            !waits || start.elapsed() >= super::super::LIST_WAIT,
             "{shield:?}: {:?}",
             start.elapsed()
         );

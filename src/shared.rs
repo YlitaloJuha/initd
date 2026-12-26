@@ -228,6 +228,12 @@ impl Locks {
         self.unsaved = result.is_err().then(Instant::now);
         result.context("Could not save which sites are closed to agents")
     }
+    fn save_again(&mut self, now: bool) -> Result<()> {
+        match self.unsaved {
+            Some(failed) if now || failed.elapsed() >= RETRY => self.save(),
+            _ => Ok(()),
+        }
+    }
     fn may_touch(&self, site: Option<&Site>, page: Page) -> Result<(), Refusal> {
         let site = site.and_then(|site| self.refusal(site));
         match (page, site) {
@@ -273,11 +279,7 @@ pub(crate) fn unsaved() -> bool {
 
 /// Tries a failed save again. Without `now`, only once [`RETRY`] has passed.
 pub(crate) fn save_again(now: bool) -> Result<()> {
-    let mut locks = locks();
-    match locks.unsaved {
-        Some(failed) if now || failed.elapsed() >= RETRY => locks.save(),
-        _ => Ok(()),
-    }
+    locks().save_again(now)
 }
 
 /// Every way for an agent to see or touch a page asks this first. That includes
@@ -487,13 +489,17 @@ mod tests {
         let path = dir.path().join(FILE);
         fs::create_dir(&path)?;
         locks.lock(bank.clone(), true);
-        assert!(locks.unsaved.is_some() && locks.save().is_err());
+        assert!(locks.unsaved.is_some() && locks.save_again(true).is_err());
         assert_eq!(
             locks.may_touch(Some(&bank), Page::Clean),
             Err(Refusal::Locked)
         );
         fs::remove_dir(&path)?;
-        locks.save()?;
+        // Not in every frame, and right away once initd quits.
+        locks.unsaved = Some(Instant::now() + RETRY);
+        locks.save_again(false)?;
+        assert!(locks.unsaved.is_some() && !path.exists());
+        locks.save_again(true)?;
         assert!(locks.unsaved.is_none());
         assert_eq!(
             Locks::open(dir.path()).may_touch(Some(&bank), Page::Clean),

@@ -88,6 +88,7 @@ fn serve() -> Result<u16> {
                     "/filled" => FILLED.to_owned(),
                     "/fields" => FIELDS.to_owned(),
                     "/demo" => DEMO.to_owned(),
+                    "/player" => show::player(),
                     "/greedy" => fill::GREEDY.to_owned(),
                     "/slow" => {
                         thread::sleep(Duration::from_millis(700));
@@ -109,6 +110,9 @@ fn serve() -> Result<u16> {
                     ),
                     "/sandbox" => format!(
                         "<!doctype html><title>sandbox</title><iframe sandbox src='http://localhost:{port}/framed'></iframe>"
+                    ),
+                    "/boxed" => format!(
+                        "<!doctype html><title>boxed</title><iframe sandbox src='http://localhost:{port}/inner'></iframe>"
                     ),
                     "/object" => format!(
                         "<!doctype html><title>object</title><object type='text/html' width=300 height=200 data='http://localhost:{port}/framed'></object>"
@@ -450,6 +454,9 @@ fn probe(lab: &mut Lab) -> Result<()> {
     )?;
     let answer = ask(lab)?;
     ensure!(answer == r#"{"link":true,"guarded":true}"#, "{answer}");
+    lab.page("card.value = ''; document.body.insertAdjacentHTML('beforeend', '<label>Card number <input value=1></label>')")?;
+    let answer = ask(lab)?;
+    ensure!(answer.contains(r#""guarded":true"#), "a label: {answer}");
     // A card field in a page inside this one.
     for kind in ["iframe src", "object type=text/html data"] {
         lab.open("second")?;
@@ -502,6 +509,15 @@ fn frames(lab: &mut Lab) -> Result<()> {
             lab.framed.iter().any(|at| at.starts_with(&other)),
             "{path}: a frame that did not stay"
         );
+    }
+    // It says nothing when Back shows it again, and is asked all the same.
+    lab.open("boxed")?;
+    for case in ["at first", "after Back"] {
+        let seen = lab.check(Duration::from_secs(20))?;
+        ensure!(seen.field && seen.shown, "a frame {case}: {seen:?}");
+        lab.open("second")?;
+        lab.view.back();
+        lab.loaded()?;
     }
     for path in ["object", "embed"] {
         lab.open(path)?;
@@ -608,6 +624,68 @@ fn controls(lab: &mut Lab) -> Result<()> {
         // One yes is one click.
         ensure!(lab.action(&click(selector, &seen))?["error"].is_string());
     }
+    Ok(())
+}
+
+/// What no agent gets from a page or does there, also in a mode that never asks.
+fn limits(lab: &mut Lab) -> Result<()> {
+    lab.open("second?token=made-up")?;
+    lab.page(
+        "document.body.insertAdjacentHTML('beforeend', '<style>.x{display:block;height:20px}</style>\
+         <input id=note class=x><input id=card class=x autocomplete=cc-number><input id=pin class=x placeholder=\"One-time code\">\
+         <input id=named class=x name=user_password><input id=fixed class=x readonly><button id=off class=x disabled>Off</button>\
+         <button id=unseen class=x style=\"opacity:0\">Unseen</button><button id=none style=\"display:none\">None</button>\
+         <input id=file class=x type=file><label id=pick class=x>File <input type=file style=\"display:none\"></label>\
+         <div style=\"position:relative\"><button id=under class=x>Under</button><div style=\"position:absolute;inset:0\"></div></div>\
+         <button id=pay class=x>Pay</button><div style=\"height:3000px\"></div>'); \
+         document.onclick = e => { if (e.target.id) document.title += e.target.id }",
+    )?;
+    let before = lab.page("return document.title")?;
+    for selector in [
+        "#off", "#unseen", "#none", "#file", "#pick", "#under", ".x", "#gone",
+    ] {
+        let request = json!({"action":"click", "selector":selector, "free":true});
+        let answer = lab.action(&request)?;
+        ensure!(answer["error"].is_string(), "{selector}: {answer}");
+    }
+    ensure!(lab.page("return document.title")? == before, "clicked");
+    let fill =
+        |selector: &str| json!({"action":"type", "selector":selector, "text":"hello", "free":true});
+    for selector in ["#card", "#pin", "#named", "#fixed", "#pay"] {
+        let answer = lab.action(&fill(selector))?;
+        ensure!(answer["error"].is_string(), "{selector}: {answer}");
+        let value = lab.page(&format!(
+            "return document.querySelector('{selector}').value"
+        ))?;
+        ensure!(value == "\"\"", "{selector}: {value}");
+    }
+    ensure!(lab.action(&fill("#note"))?["filled"] == true);
+    ensure!(lab.page("return note.value")? == "\"hello\"", "no text");
+
+    let read = lab.action(&json!({"action":"inspect"}))?;
+    // The rest of an address can hold a key.
+    let address = format!("http://127.0.0.1:{}/second", lab.port);
+    ensure!(read["url"] == address.as_str(), "{}", read["url"]);
+    let controls = read["controls"].as_array().context("No controls")?;
+    let seen = |id: &str| controls.iter().any(|c| c["selector"] == id);
+    ensure!(seen("#pay") && seen("#note") && !seen("#unseen") && !seen("#none"));
+    ensure!(read["text"].as_str().is_some_and(|t| t.contains("Pay")));
+    let request = json!({"action":"scroll", "x":0, "y":400});
+    ensure!(lab.action(&request)?["y"] == 400);
+
+    // The page has become another one that initd has not heard of yet.
+    let known = lab.opened.clone();
+    lab.page("history.pushState(0, '', '/next')")?;
+    for request in [
+        json!({"action":"inspect"}),
+        json!({"action":"click", "selector":"#pay", "free":true}),
+    ] {
+        lab.opened.clone_from(&known);
+        let answer = lab.action(&request)?;
+        let error = answer["error"].as_str().unwrap_or_default();
+        ensure!(error.contains("Page changed"), "another page: {answer}");
+    }
+    ensure!(lab.page("return document.title")? == before, "clicked");
     Ok(())
 }
 
@@ -747,6 +825,23 @@ fn keyboard(lab: &mut Lab) -> Result<()> {
     to_chat(lab);
     lab.rest(Duration::from_millis(700));
     ensure!(chat(lab), "a press beside the page");
+    // The user opens a slow address and goes on in the chat before it is there.
+    let away: [fn(&WebView) -> Result<()>; 2] = [fill::press_beside, |view| {
+        view.focus_parent();
+        Ok(())
+    }];
+    for go in away {
+        lab.press_mouse()?;
+        lab.view.user_opens();
+        let slow = format!("http://127.0.0.1:{}/slow", lab.port);
+        lab.view.navigate(&slow);
+        go(&lab.view)?;
+        to_chat(lab);
+        lab.loaded()?;
+        let there = lab.page("return document.activeElement.id")?;
+        ensure!(there == "\"z\"", "the slow page selects nothing: {there}");
+        ensure!(chat(lab), "a slow page took the keyboard");
+    }
     Ok(())
 }
 
@@ -790,13 +885,13 @@ pub(crate) fn run() -> Result<()> {
         framed: vec![],
     };
     let long = Duration::from_secs(20);
-
     moves(&mut lab)?;
     keyboard(&mut lab)?;
     opened_page(&mut lab)?;
     probe(&mut lab)?;
     frames(&mut lab)?;
     controls(&mut lab)?;
+    limits(&mut lab)?;
 
     lab.open("login")?;
     lab.quiet("an untouched login page")?;
@@ -950,6 +1045,8 @@ pub(crate) fn run() -> Result<()> {
         lab.rest(Duration::from_millis(400));
         let seen = lab.check(long)?;
         ensure!(seen.filled && !seen.password, "{path}: {seen:?}");
+        // Also one in a frame, or an agent could click there.
+        ensure!(seen.shown, "{path}: {seen:?}");
         lab.quiet(path)?;
         ensure!(
             !lab.locked("localhost"),

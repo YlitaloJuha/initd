@@ -1231,15 +1231,6 @@ fn servers_are_asked_again_when_something_changed_meanwhile() -> Result<()> {
     Ok(())
 }
 
-fn off(out: &egui::FullOutput, name: &str) -> bool {
-    let update = out.platform_output.accesskit_update.as_ref().unwrap();
-    let mut nodes = update.nodes.iter();
-    let (_, node) = nodes
-        .find(|(_, node)| node.label() == Some(name))
-        .unwrap_or_else(|| panic!("Missing {name}"));
-    node.is_disabled()
-}
-
 fn look_at_dialog(app: &mut App, ctx: &Context, dialog: Dialog) -> egui::FullOutput {
     app.dialog = dialog;
     look(app, ctx)

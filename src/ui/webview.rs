@@ -280,6 +280,15 @@ fn a_page_follows_an_agent_only_where_it_may_go() {
     assert!(lead.stops(here, there));
     lead.end();
     assert!(!lead.stops(here, there));
+    // It also ends by itself after a while, and not before.
+    lead.take(agent("manual"), Arc::downgrade(&process), None);
+    let ago = |secs| Instant::now().checked_sub(Duration::from_secs(secs));
+    if let (Some(soon), Some(late)) = (ago(50), ago(61)) {
+        for (since, stops) in [(soon, true), (late, false)] {
+            lead.0.borrow_mut().as_mut().unwrap().since = since;
+            assert_eq!(lead.stops(here, there), stops);
+        }
+    }
     lead.take(agent("manual"), Arc::downgrade(&process), None);
     drop(process);
     assert!(!lead.stops(here, there));

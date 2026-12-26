@@ -342,8 +342,11 @@ fn browser_agent_switch_shares_one_tab_until_it_or_the_session_closes() -> Resul
     label_pos(&out, "Shared with the main chat · Questions appear there");
     let reopened = click(&mut app, &ctx, size, settings);
     assert_eq!(agent, label_pos(&reopened, "Agent"));
+    let place = || crate::shared::access::Place::of("https://example.org/").unwrap();
+    crate::shared::access::allow(&session, Provider::Claude, place());
     click(&mut app, &ctx, size, agent);
     assert!(Grant::for_turn(&session).is_none());
+    assert!(crate::shared::access::given(&session).is_empty());
     click(&mut app, &ctx, size, settings);
     click(&mut app, &ctx, size, agent);
     assert!(Grant::for_turn(&session).is_some());
@@ -359,8 +362,7 @@ fn browser_agent_switch_shares_one_tab_until_it_or_the_session_closes() -> Resul
     app.new_chat(&ctx, false);
     settled(&mut app, &ctx, size, 2.6);
     assert!(Grant::for_turn(&session).is_some());
-    let place = crate::shared::access::Place::of("https://example.org/").unwrap();
-    crate::shared::access::allow(&session, Provider::Claude, place);
+    crate::shared::access::allow(&session, Provider::Claude, place());
     app.close_tab(&ctx, 0);
     assert!(Grant::for_turn(&session).is_none());
     assert!(crate::shared::access::given(&session).is_empty());
@@ -371,6 +373,7 @@ fn browser_agent_switch_shares_one_tab_until_it_or_the_session_closes() -> Resul
     let out = click(&mut app, &ctx, size, button_pos(&out, "Browser settings"));
     click(&mut app, &ctx, size, label_pos(&out, "Agent"));
     assert!(Grant::for_turn(&session).is_some());
+    crate::shared::access::allow(&session, Provider::Claude, place());
     frame_at_scale(
         &mut app,
         &ctx,
@@ -382,6 +385,7 @@ fn browser_agent_switch_shares_one_tab_until_it_or_the_session_closes() -> Resul
     );
     settled(&mut app, &ctx, size, 5.1);
     assert!(Grant::for_turn(&session).is_none());
+    assert!(crate::shared::access::given(&session).is_empty());
     Ok(())
 }
 
@@ -503,6 +507,34 @@ fn browser_actions_wait_for_an_answer_about_the_page_they_were_asked_on() -> Res
     assert!(crate::shared::access::given(&session).is_empty());
     click(&mut app, &ctx, size, settings);
 
+    // Browser settings cover the page, so nothing starts behind them.
+    let covered = |app: &mut App| {
+        for _ in 0..40 {
+            app.dock.browser_answers(&ctx);
+            let out = render(app, &ctx, size, ctx.input(|i| i.time) + 0.01);
+            assert!(!shows(&out, "Allow once"));
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    click(&mut app, &ctx, size, settings);
+    let socket = ask(pay())?;
+    covered(&mut app);
+    click(&mut app, &ctx, size, settings);
+    let out = shown(&mut app, "Deny");
+    click(&mut app, &ctx, size, label_pos(&out, "Deny"));
+    render(&mut app, &ctx, size, ctx.input(|i| i.time) + 0.1);
+    assert!(answer(socket)?.unwrap_err().contains("The user declined."));
+    // Another tab in front of the shared one hides the page.
+    app.dock.launch(dock::Launch::Notes);
+    render(&mut app, &ctx, size, ctx.input(|i| i.time) + 0.1);
+    let socket = ask(pay())?;
+    covered(&mut app);
+    assert!(answer(socket)?.unwrap_err().contains("does not see"));
+    let close = key_with(Key::W, true, command());
+    let t = ctx.input(|i| i.time);
+    frame_at_scale(&mut app, &ctx, size, t + 0.1, vec![close], 1., command());
+    settled(&mut app, &ctx, size, t + 0.2);
+
     let socket = ask(pay())?;
     shown(&mut app, "Allow once");
     let focus = key_with(Key::L, true, command());
@@ -514,6 +546,14 @@ fn browser_actions_wait_for_an_answer_about_the_page_they_were_asked_on() -> Res
     let out = render(&mut app, &ctx, size, t + 0.4);
     assert!(!shows(&out, "Allow once"));
     assert!(answer(socket)?.unwrap_err().contains("context changed"));
+    // Another session in front hides it as well.
+    app.new_chat(&ctx, false);
+    let socket = ask(pay())?;
+    for n in 0..40 {
+        render(&mut app, &ctx, size, t + 0.5 + 0.01 * f64::from(n));
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(answer(socket)?.unwrap_err().contains("does not see"));
     Ok(())
 }
 
@@ -573,6 +613,9 @@ fn a_password_ends_agent_access_until_the_user_lets_agents_in_again() -> Result<
     assert!(Grant::for_turn(&session).is_some());
 
     // The page the user types a password into.
+    let t = ctx.input(|i| i.time);
+    let out = settled(&mut app, &ctx, size, t + 0.1);
+    assert!(!off(&out, "Annotate"));
     app.dock
         .browser_event(&ctx, Event::Watch { password: true });
     crate::shared::lock(
@@ -583,6 +626,7 @@ fn a_password_ends_agent_access_until_the_user_lets_agents_in_again() -> Result<
     let out = settled(&mut app, &ctx, size, t + 0.1);
     assert!(Grant::for_turn(&session).is_none());
     assert!(mentions(&out, "Agent access to panel-lock.test has ended"));
+    assert!(off(&out, "Annotate"));
     let out = click(&mut app, &ctx, size, settings);
     assert!(mentions(&out, "This page still holds the password"));
     click(&mut app, &ctx, size, label_pos(&out, again));
@@ -746,7 +790,16 @@ fn browser_settings_persist_and_plain_text_searches_only_on_submit() -> Result<(
     let badge = label_pos(&out, "Shift+B");
     assert!(badge.y - go.y >= 20. && go.x + 13. < 750.);
     assert!(label_pos(&out, "L").x + 20. < go.x);
-    let out = click(&mut app, &ctx, size, go);
+    // A quick tap comes in one frame. The page that opens may have the keyboard.
+    frame(
+        &mut app,
+        &ctx,
+        size,
+        3.3,
+        vec![primary(go, true), primary(go, false)],
+    );
+    assert!(!app.dock.away_from_page());
+    let out = frame(&mut app, &ctx, size, 3.4, vec![]);
     label_pos(&out, "https://duckduckgo.com/?q=asdasdasd");
     assert!(app.save_now());
     let desk = saved(app)?;
