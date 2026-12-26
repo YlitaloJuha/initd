@@ -87,7 +87,7 @@ pub(super) fn permissions(
         );
         let hint = format!("Permissions · {name}");
         art::field_name(&response, &hint);
-        response.on_hover_text(hint)
+        response.tip(hint)
     } else {
         let r = icon.button(ui, 28., false, &format!("Permissions · {name}"));
         if profile.unrestricted() {
@@ -214,6 +214,7 @@ fn rail(ui: &mut Ui, rect: Rect, order: &mut model::Order, filter: &mut Filter) 
         c.bubble,
     );
     let mut ui = pane(ui, "provider rail", rect.shrink(4.));
+    tooltip::keep_clear(ui.ctx(), rect);
     ui.spacing_mut().item_spacing.y = 4.;
     let side = egui::Vec2::splat(36.);
     let (r, resp) = ui.allocate_exact_size(side, Sense::click());
@@ -225,7 +226,7 @@ fn rail(ui: &mut Ui, rect: Rect, order: &mut model::Order, filter: &mut Filter) 
         if filter.starred { c.fg } else { c.muted },
     );
     if selectable(resp, filter.starred, "Favorite models")
-        .on_hover_text("Favorite models")
+        .tip("Favorite models")
         .clicked()
     {
         filter.starred = !filter.starred;
@@ -250,7 +251,7 @@ fn rail(ui: &mut Ui, rect: Rect, order: &mut model::Order, filter: &mut Filter) 
             ui.painter().rect_filled(marker, 2., c.accent);
         }
         if selectable(resp, on, &format!("{} models", p.name()))
-            .on_hover_text(p.name())
+            .tip(p.name())
             .clicked()
         {
             if !on {
@@ -355,7 +356,7 @@ fn row(
         Icon::Star.draw(ui.painter(), star.center(), 14., ink);
         let action = if fav { "Remove favorite" } else { "Favorite" };
         selectable(mark, fav, &format!("{action} · {text}"))
-            .on_hover_text(action)
+            .tip(action)
             .clicked()
     });
     (resp, toggled)
@@ -449,7 +450,7 @@ fn scale(ui: &mut Ui, profile: &mut model::Profile, levels: &[String], default: 
     }
     if let Some(over) = slid.over {
         let hint = format!("{} · /effort {}", name(over), level(over));
-        slid.response.on_hover_text(hint);
+        slid.response.tip(hint);
     }
 
     let small = FontId::proportional(11.5);
@@ -557,11 +558,10 @@ impl Picker<'_> {
         {
             name = chrome::short(&name, name.chars().count() - 1);
         }
-        let button =
-            chrome::tinted(ui, Some(mark), &name, colors().fg, true, font).on_hover_text(format!(
-                "{} · {caption}\nModel and reasoning",
-                self.order.route.name()
-            ));
+        let button = chrome::tinted(ui, Some(mark), &name, colors().fg, true, font).tip(format!(
+            "{} · {caption}\nModel and reasoning",
+            self.order.route.name()
+        ));
         let mut changed = false;
         let id = button.id.with("filter");
         let mut filter = if button.clicked() {
@@ -729,7 +729,7 @@ impl Picker<'_> {
             let macro_button = ui.add_enabled_ui(available, |ui| {
                 toggle(ui, Icon::TextQuote, "Macro", active)
             }).inner;
-            edit = macro_button.on_hover_text("Edit this model’s macro")
+            edit = macro_button.tip("Edit this model’s macro")
                 .on_disabled_hover_text("Choose a model to add a macro").clicked();
 
             let supports_fast = self.info[i].models.iter().any(|m| m.id == profile.model && m.fast.is_some());

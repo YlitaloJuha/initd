@@ -356,7 +356,7 @@ impl View<'_> {
             heading(ui, "Connectors", "", |ui| {
                 let manage = ui.link(label("Manage").color(colors().accent));
                 let hint = "Sign in and manage plugins in Settings";
-                if manage.on_hover_text(hint).clicked() {
+                if manage.tip(hint).clicked() {
                     act = Some(Act::Plugins);
                 }
             });

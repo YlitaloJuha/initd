@@ -454,7 +454,7 @@ fn tools(ui: &mut Ui, editor: &mut Editor) {
                     motion::slider::Slider::new("Width", 2.0..=32., 0.)
                         .width(72.)
                         .live(ui, &mut editor.width)
-                        .on_hover_text("Width");
+                        .tip("Width");
                     divider(ui);
                 });
                 let undo = !editor.undo.is_empty();
@@ -740,7 +740,7 @@ impl App {
                         if ui
                             .add_enabled(can_attach, primary("Annotate"))
                             .on_disabled_hover_text("Maximum of eight images per prompt.")
-                            .on_hover_text("Annotate a copy for your draft")
+                            .tip("Annotate a copy for your draft")
                             .clicked()
                         {
                             editor.annotate_copy = true;

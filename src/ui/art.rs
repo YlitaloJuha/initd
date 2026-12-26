@@ -466,10 +466,10 @@ pub(super) fn named_action(resp: Response, hint: &str, enabled: bool) -> Respons
         egui::WidgetInfo::labeled(egui::WidgetType::Button, resp.enabled() && enabled, hint)
     });
     if !enabled {
-        return resp.on_hover_text(hint);
+        return resp.tip(hint);
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(hint)
+        .tip(hint)
 }
 
 pub(super) fn file_icon(p: &Painter, center: Pos2, path: &Path) {

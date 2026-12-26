@@ -356,7 +356,7 @@ impl App {
             if ui
                 .add_sized(size, primary("Choose folders…"))
                 .hint("O")
-                .on_hover_text(shortcut("O"))
+                .tip(shortcut("O"))
                 .clicked()
             {
                 self.pick(ctx);

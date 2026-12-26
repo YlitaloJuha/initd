@@ -179,7 +179,7 @@ pub(in crate::ui) fn named(ui: &mut Ui, sign: Sign, text: &str) {
     let (slot, response) = ui.allocate_exact_size(Vec2::splat(SIZE), egui::Sense::hover());
     late(ui.painter(), response.id, slot.center(), SIZE, sign);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
-    response.on_hover_text(text);
+    response.tip(text);
 }
 
 #[cfg(test)]

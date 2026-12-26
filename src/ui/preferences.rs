@@ -85,7 +85,7 @@ fn theme_button(ui: &mut Ui, width: f32, pair: &ThemePair, selected: bool) -> bo
         )
     });
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(&pair.name)
+        .tip(&pair.name)
         .clicked()
 }
 

@@ -116,7 +116,7 @@ impl View {
                 dots::named(&mut within(ui, at), Sign::Load, "Loading the plugins");
             } else {
                 let button = Icon::Refresh.button(ui, 28., false, "Check for updates");
-                if button.on_hover_text(self.checked()).clicked() {
+                if button.tip(self.checked()).clicked() {
                     *act = Some(Act::Refresh);
                 }
             }

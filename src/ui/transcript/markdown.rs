@@ -607,7 +607,7 @@ fn code_block(ui: &mut Ui, tag: &str, code: &str, size: u8, _action: &mut Option
                     if overflow
                         && ui
                             .add(theme::choice_button(wrap, label("Wrap")))
-                            .on_hover_text(if wrap {
+                            .tip(if wrap {
                                 "Disable line wrap"
                             } else {
                                 "Wrap long lines"

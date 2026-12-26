@@ -108,9 +108,9 @@ fn draw<'a, T: Copy + PartialEq>(
         });
         let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
         if !hint.is_empty() {
-            response.on_hover_text(hint);
+            response.tip(hint);
         } else if clipped {
-            response.on_hover_text(name);
+            response.tip(name);
         }
     }
     changed

@@ -110,7 +110,7 @@ impl Editor {
                 });
                 if swatch
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(name)
+                    .tip(name)
                     .clicked()
                 {
                     self.draft.color = rgb;
@@ -520,7 +520,7 @@ impl App {
                                         );
                                     }
                                     if t.name.chars().count() > 28 {
-                                        item.on_hover_text(&t.name);
+                                        item.tip(&t.name);
                                     }
                                 }
                             });
@@ -564,7 +564,7 @@ impl App {
                 ui.spacing_mut().interact_size.y = 34.;
                 start = ui
                     .add(primary("Start session").min_size(vec2(117., 34.)))
-                    .on_hover_text("Use these settings once without changing saved templates")
+                    .tip("Use these settings once without changing saved templates")
                     .clicked();
                 save = ui
                     .add(Button::new("Save template").min_size(vec2(105., 34.)))

@@ -9,6 +9,7 @@ mod guard;
 pub(super) mod page;
 pub(super) mod reorder;
 pub(super) mod slider;
+pub(super) mod tooltip;
 
 use super::*;
 use egui::Id;

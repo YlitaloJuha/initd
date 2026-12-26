@@ -146,12 +146,11 @@ impl KeyHint for Response {
 pub(super) fn status(ui: &mut Ui, closed: bool, back: bool) {
     let current = state(ui.ctx());
     let (r, response) = ui.allocate_exact_size(vec2(137., 20.), Sense::click());
-    let response =
-        art::named(response, "Show keyboard shortcuts").on_hover_text(if current.pinned {
-            "Hide shortcut hints (Esc)".to_owned()
-        } else {
-            format!("Hold {MOD} to see shortcuts, or click to keep them visible")
-        });
+    let response = art::named(response, "Show keyboard shortcuts").tip(if current.pinned {
+        "Hide shortcut hints (Esc)".to_owned()
+    } else {
+        format!("Hold {MOD} to see shortcuts, or click to keep them visible")
+    });
     let p = ui.painter();
     let ink = if response.hovered() || current.visible {
         colors().fg

@@ -193,7 +193,7 @@ impl Documents {
                         ui.end_row();
                         if ui
                             .button("Use reference")
-                            .on_hover_text("Leave only the file references in your draft")
+                            .tip("Leave only the file references in your draft")
                             .clicked()
                         {
                             self.jobs.remove(&s.id);

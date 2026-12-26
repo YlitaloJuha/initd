@@ -363,7 +363,7 @@ impl View {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 stop = ui
                     .button("Turn off")
-                    .on_hover_text("Clear the index and revoke agent access")
+                    .tip("Clear the index and revoke agent access")
                     .clicked();
                 if ui.add_enabled(!busy, Button::new("Refresh")).clicked() {
                     service.refresh();
@@ -523,7 +523,7 @@ impl View {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add_enabled(n > 0, primary("Add to chat"))
-                    .on_hover_text("Append up to 32 results to the editable draft")
+                    .tip("Append up to 32 results to the editable draft")
                     .clicked()
                 {
                     let subject = self
@@ -678,7 +678,7 @@ impl View {
                         }
                     }
                     if response
-                        .on_hover_text(format!("{} · line {}", hit.path.display(), hit.line))
+                        .tip(format!("{} · line {}", hit.path.display(), hit.line))
                         .clicked()
                     {
                         action = Some(Action::Open(crate::locations::Location {

@@ -43,7 +43,7 @@ impl Selection {
     pub(super) fn button(&mut self, ui: &mut Ui, current: &[PathBuf], locked: bool) -> bool {
         let button = ui
             .button(self.caption())
-            .on_hover_text("Edit local time, days and folders");
+            .tip("Edit local time, days and folders");
         let id = button.id.with("automation selection");
         let mut applied = false;
         egui::Popup::from_toggle_button_response(&button)
@@ -137,8 +137,7 @@ impl Selection {
                             .custom_formatter(|n, _| format!("{n:02.0}")),
                     ),
                     name,
-                )
-                .on_hover_text(name);
+                );
             }
             ui.label(label("24 h"));
         });

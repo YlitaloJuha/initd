@@ -593,6 +593,9 @@ impl Browser {
             self.interrupt("The page was hidden during the action. Inspect before retrying.");
         }
         let area = self.area.take();
+        if let Some(area) = area.filter(|_| visible) {
+            tooltip::keep_clear(ctx, area);
+        }
         #[cfg(test)]
         {
             self.on_screen = webview::pixels(ctx, area.filter(|_| visible)).is_some();
@@ -1281,8 +1284,9 @@ impl Browser {
             return;
         }
         let origin = self.shared_page();
-        ui.add(egui::Label::new(label(&origin).color(colors().good)).truncate())
-            .on_hover_text(origin);
+        // Below is the page, which would hide a plain tooltip.
+        let shared = egui::Label::new(label(&origin).color(colors().good)).truncate();
+        ui.add(shared.show_tooltip_when_elided(false)).tip(origin);
         if self.asking.is_some() {
             ui.horizontal(|ui| {
                 ui.label(label("Waiting for your answer").color(colors().warn));
@@ -1332,7 +1336,7 @@ impl Browser {
             let ink = if granted { c.good } else { c.muted };
             let hint = "Browser settings";
             if tool(ui, Icon::Adjustments, None, ink, hint)
-                .on_hover_text("Search, cookies and agent access")
+                .tip("Search, cookies and agent access")
                 .clicked()
             {
                 self.settings_open = !self.settings_open;
@@ -1452,7 +1456,7 @@ impl Browser {
         let open = rest.then(|| {
             ui.interact(area, key.with("open"), Sense::CLICK | Sense::DRAG)
                 .on_hover_cursor(egui::CursorIcon::Text)
-                .on_hover_text(&self.source)
+                .tip(&self.source)
         });
         if open.is_some_and(|r| r.clicked()) || (rest && edit.gained_focus()) {
             self.focus = true;
@@ -1521,7 +1525,7 @@ impl Browser {
         ui.add_enabled_ui(can_mark, |ui| {
             let caption = caption.then_some("Annotate");
             if tool(ui, Icon::Pen, caption, colors().muted, "Annotate")
-                .on_hover_text("Select part of this page and add a comment")
+                .tip("Select part of this page and add a comment")
                 .clicked()
                 && let Some(view) = &self.view
             {
@@ -1542,10 +1546,9 @@ impl Browser {
             return;
         }
         let Some(site) = self.site() else { return };
-        let button =
-            tool(ui, Icon::Key, None, colors().accent, "Choose a login").on_hover_text(format!(
-                "Opens the Edit menu. Choose AutoFill, then Passwords, and a login for {site}."
-            ));
+        let button = tool(ui, Icon::Key, None, colors().accent, "Choose a login").tip(format!(
+            "Opens the Edit menu. Choose AutoFill, then Passwords, and a login for {site}."
+        ));
         if button.clicked()
             && let Some(view) = &self.view
             && let Some(at) = webview::pixels(ui.ctx(), Some(button.rect))
@@ -1562,7 +1565,7 @@ impl Browser {
                 (Icon::Link, colors().muted, "Copy link")
             };
             if tool(ui, icon, None, ink, name)
-                .on_hover_text("The current page address, including query and fragment")
+                .tip("The current page address, including query and fragment")
                 .clicked()
             {
                 // Both webviews send validated HTTP(S) sources. The editable
@@ -1847,9 +1850,10 @@ impl Browser {
                             }
                             ui.add(
                                 egui::Label::new(label(&self.error).color(colors().warn))
-                                    .truncate(),
+                                    .truncate()
+                                    .show_tooltip_when_elided(false),
                             )
-                            .on_hover_text(&self.error);
+                            .tip(&self.error);
                         });
                     }
                     if granted && !editing && self.capture.is_none() {

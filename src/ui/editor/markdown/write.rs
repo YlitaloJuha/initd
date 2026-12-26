@@ -365,7 +365,7 @@ pub(in crate::ui::editor) fn toolbar(
                 let mut button = |ui: &mut Ui, label: RichText, hint: &str, command| {
                     let response = ui.add(Button::new(label.size(13.)).min_size(vec2(24., 24.)));
                     art::field_name(&response, hint);
-                    if response.on_hover_text(hint).clicked() {
+                    if response.tip(hint).clicked() {
                         action = Some(command);
                     }
                 };
@@ -396,9 +396,7 @@ pub(in crate::ui::editor) fn toolbar(
                 button(ui, RichText::new("Link"), "Insert link", Action::Link);
                 if ui
                     .button("Table")
-                    .on_hover_text(
-                        "Edit the table at the cursor or insert a new table below this line",
-                    )
+                    .tip("Edit the table at the cursor or insert a new table below this line")
                     .clicked()
                 {
                     let caret = cursor.map_or(body.len(), |r| byte(body, r.primary.index));

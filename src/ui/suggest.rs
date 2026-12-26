@@ -435,10 +435,7 @@ impl Suggestions {
                                     egui::FontId::proportional(14.),
                                     c.fg,
                                 );
-                                if art::named(response, &item.value)
-                                    .on_hover_text(&item.value)
-                                    .clicked()
-                                {
+                                if art::named(response, &item.value).clicked() {
                                     self.selected = n;
                                     accept = true;
                                 }
