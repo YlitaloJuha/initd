@@ -6,7 +6,7 @@ use crate::browser_tools::Action;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 /// `t` shows the password and `z` is where it is typed then.
-const SWAPS: [(&str, &str); 30] = [
+const SWAPS: [(&str, &str); 33] = [
     (
         "s1",
         "<div id=b><input id=a type=password name=login_pass></div><button id=t onclick=\"b.innerHTML='<input id=z name=login_pass>'\">t</button>",
@@ -114,6 +114,21 @@ const SWAPS: [(&str, &str); 30] = [
         "absolute",
         "<div style='position:relative;height:120px'><div id=b style='height:0;overflow:hidden'><input id=a type=password style='position:absolute;left:0;top:30px'></div><button id=t onclick=\"b.outerHTML='<p style=margin-top:30px><input id=z></p>'\">t</button></div>",
     ),
+    // An open popover or dialog is above every box around it.
+    (
+        "popover",
+        "<div style='overflow:hidden;position:relative;width:200px;height:40px'><div id=d popover=manual style='position:absolute;inset:auto;top:200px'><div id=b><input id=a type=password name=pw></div><button id=t onclick=\"b.innerHTML='';c.innerHTML='<input id=z name=pw>'\">t</button><p id=c></p></div></div><script>d.showPopover()</script>",
+    ),
+    // Here the box around it does hold what is absolute.
+    (
+        "contained",
+        "<div style='overflow:hidden;contain:paint;width:220px;height:80px'><div id=l style='position:absolute;left:0'><input id=a type=password name=pw></div><div id=r style='position:absolute;left:-300px'><input id=z name=pw></div></div><button id=t onclick=\"l.style.left='300px';r.style.left=0\">t</button>",
+    ),
+    // Nobody can scroll to the right of this page.
+    (
+        "narrow",
+        "<style>body{overflow-x:hidden}</style><div id=l style='position:relative'><input id=a type=password name=pw></div><div id=c></div><button id=t onclick=\"l.style.left='100vw';c.innerHTML='<label>Visible <input id=z name=pw></label>'\">t</button>",
+    ),
     // The page scrolls the first one away, and the user does not know.
     (
         "pushed",
@@ -138,7 +153,7 @@ const SWAPS: [(&str, &str); 30] = [
         "<div style='text-align:center' id=c><div id=b><input id=a type=password></div></div><button id=t onclick=\"b.innerHTML='<input id=z>';setTimeout(()=>c.style.paddingLeft='400px',50)\">t</button>",
     ),
 ];
-const OTHERS: [(&str, &str); 34] = [
+const OTHERS: [(&str, &str); 37] = [
     // The text is the user's, whatever the page says about it.
     (
         "r1",
@@ -162,6 +177,10 @@ const OTHERS: [(&str, &str); 34] = [
     (
         "mirror",
         "<input id=z><input id=a type=password><script>z.addEventListener('beforeinput',e=>{e.preventDefault();a.value+=e.data})</script>",
+    ),
+    (
+        "modal",
+        "<div style='overflow:hidden;transform:scale(1);width:200px;height:60px'><dialog id=d style='margin-top:200px'><div id=b><input id=a type=password></div><button id=t onclick=\"b.innerHTML='<input id=z>'\">t</button></dialog></div><script>d.showModal()</script>",
     ),
     // The first field is still there, but the user cannot get to it.
     (
@@ -243,6 +262,15 @@ const OTHERS: [(&str, &str); 34] = [
         "<div id=m style='display:none'><div id=s style='height:100px;overflow:auto'><input type=password><div style='height:900px'></div><label>Project title <input id=z></label></div></div><button id=t onclick=\"m.style.display='';s.scrollTop=900\">t</button>",
     ),
     ("dots", "<input id=z style='-webkit-text-security:disc'>"),
+    (
+        "form",
+        "<div style='overflow:hidden;transform:scale(1);width:200px;height:60px'><button id=t onclick='d.showModal()'>t</button><dialog id=d style='margin-top:200px'><label>City <input id=z></label><input type=password></dialog></div>",
+    ),
+    // This page scrolls to the right, where its password field is.
+    (
+        "wide",
+        "<label style='position:absolute;left:2000px'>Key <input type=password name=value></label><label>Title <input id=z name=value></label>",
+    ),
     // It was there beside the password field, and stays when that one leaves.
     (
         "stays",
@@ -410,7 +438,7 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
         }
         lab.closed(name)?;
     }
-    for name in ["words", "carousel", "shifted", "sunk", "greyed"] {
+    for name in ["words", "carousel", "modal", "shifted", "sunk", "greyed"] {
         lab.open(&format!("show/{name}"))?;
         lab.check(long)?;
         lab.page("t.click()")?;
@@ -447,6 +475,7 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
         "list",
         "scroller",
         "shell",
+        "wide",
         "dialog",
         "stays",
         "reused",
@@ -454,6 +483,7 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
         "closed",
         "loading",
         "later",
+        "form",
         "section",
         "workspace",
         "generated",

@@ -55,14 +55,23 @@ say => {
         for (; el; el = el.getRootNode().host) if (box.contains(el)) return true;
         return false;
     };
+    // An open dialog or popover is above the whole page. No box around it cuts it.
+    const onTop = el => [":modal", ":popover-open"].some(state => {
+        try { return el.matches(state); } catch { return false; }
+    });
+    // Whether a fixed field moves with this box too.
+    const carries = style => ["transform", "translate", "rotate", "scale", "perspective", "filter"]
+        .some(name => !["none", undefined].includes(style[name])) ||
+        /transform|translate|rotate|scale|perspective|filter/.test(style.willChange) || /paint|layout|strict|content/.test(style.contain);
     // The box that it moves with. One that is fixed or absolute leaves the plain
     // boxes around it.
     const carrier = el => {
+        if (onTop(el)) return null;
         const {position} = getComputedStyle(el);
         let up = above(el);
         if (position === "fixed" || position === "absolute") for (; up; up = above(up)) {
             const style = getComputedStyle(up);
-            if (style.transform !== "none" || position === "absolute" && style.position !== "static") break;
+            if (carries(style) || position === "absolute" && style.position !== "static") break;
         }
         return up;
     };
@@ -91,9 +100,16 @@ say => {
         }
         return now;
     };
+    // Nor does anybody scroll to the right of a page that does not allow it.
+    const narrow = () => {
+        if (!rooms.has(document)) rooms.set(document, [document.documentElement, document.body]
+            .some(el => el && ["hidden", "clip"].includes(getComputedStyle(el).overflowX)));
+        return rooms.get(document);
+    };
     const cut = (el, later) => {
         const at = el.getBoundingClientRect(), [x, y] = room(el).slice(later ? 2 : 0);
-        return at.right <= x[0] || at.left >= x[1] || at.bottom <= y[0] || at.top >= y[1];
+        return at.right <= x[0] || at.left >= x[1] || at.bottom <= y[0] || at.top >= y[1] ||
+            at.left >= innerWidth && narrow();
     };
     const masked = el => !["", "none", undefined].includes(getComputedStyle(el).webkitTextSecurity);
     const called = el => [el.name, /\d/.test(el.id) ? "" : el.id].filter(Boolean);
