@@ -2455,6 +2455,10 @@ impl Browser {
     pub(super) fn open_by_user(&mut self, address: &str) {
         self.navigate(Ok(address.into()));
     }
+    /// As if the user had chosen Annotate, and the picture is still to come.
+    pub(super) fn annotate_now(&mut self) {
+        self.capture = Some(0);
+    }
     /// Lets the page answer until the action is over or the user is asked.
     pub(super) fn play(&mut self, ctx: &Context, data: &Value) {
         while let Some(run) = &mut self.running {

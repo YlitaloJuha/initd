@@ -206,6 +206,28 @@ fn no_tab_comes_while_the_user_answers_a_page() {
 }
 
 #[test]
+fn no_tab_comes_while_the_user_marks_a_page() {
+    let mut png = std::io::Cursor::new(vec![]);
+    image::RgbaImage::new(8, 8)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let mut panel = Panel::with(&["https://gets-marked.test/"]);
+    panel.tab(0).annotate_now();
+    assert!(
+        panel
+            .ask(Codex, open("https://comes.test/"))
+            .answer()
+            .is_ok()
+    );
+    assert_eq!(panel.active(), 0);
+    panel.send(0, Event::Screenshot(0, Ok(png.into_inner())));
+    let tab = panel.id(1);
+    let select = panel.ask(Codex, Task::SelectTab { tab });
+    assert!(select.answer().unwrap().contains("behind"));
+    assert_eq!(panel.active(), 0);
+}
+
+#[test]
 fn no_tab_comes_before_one_that_the_other_agent_asks_about() {
     let mut panel = Panel::with(&["https://asks-to-click.test/"]);
     panel.desk.sessions[0].order.profiles[0].mode = "manual".into();
