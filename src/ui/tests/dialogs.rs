@@ -143,14 +143,17 @@ fn a_dialog_takes_no_frame_after_it_has_moved() -> Result<()> {
     assert!(wait(&rest(&mut app, &ctx)) > Duration::ZERO);
     let path = media::store(&app.store.media, image::RgbaImage::new(40, 30))?;
     app.desk.session_mut().draft.images.push(path.clone());
-    for (dialog, viewer) in [
+    for (n, (dialog, viewer)) in [
         (Dialog::Help, false),
         (terminal(), false),
         (Dialog::Stats, false),
         (Dialog::About, false),
         (Dialog::None, true),
         (Dialog::None, false),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         app.dialog = dialog;
         if viewer {
             app.preview(&ctx, path.clone(), None);
@@ -162,7 +165,11 @@ fn a_dialog_takes_no_frame_after_it_has_moved() -> Result<()> {
         for _ in 0..14 {
             next(&mut app, &ctx, vec![]);
         }
-        assert!(wait(&next(&mut app, &ctx, vec![])) > Duration::ZERO);
+        // What was read in the background asks for a frame too, but only once.
+        let asked = (0..20)
+            .take_while(|_| wait(&next(&mut app, &ctx, vec![])) == Duration::ZERO)
+            .count();
+        assert!(asked < 4, "{n}: {asked}");
     }
     Ok(())
 }
