@@ -180,7 +180,7 @@ const SWAPS: [(&str, &str); 39] = [
         "<div style='text-align:center' id=c><div id=b><input id=a type=password></div></div><button id=t onclick=\"b.innerHTML='<input id=z>';setTimeout(()=>c.style.paddingLeft='400px',50)\">t</button>",
     ),
 ];
-const OTHERS: [(&str, &str); 46] = [
+const OTHERS: [(&str, &str); 47] = [
     // The text is the user's, whatever the page says about it.
     (
         "r1",
@@ -347,6 +347,11 @@ const OTHERS: [(&str, &str); 46] = [
     (
         "reused",
         "<div id=m style='display:none'><div id=b><label>Password <input type=password></label></div></div><button id=t onclick=\"m.style.display='';b.innerHTML='<label>Project title <input id=z></label>'\">t</button>",
+    ),
+    // Many words of other scripts have two letters.
+    (
+        "scripts",
+        "<div id=m style='display:none'><div id=b><label>&#23494;&#30721; <input type=password></label></div></div><button id=t onclick=\"m.style.display='';b.innerHTML='<label>&#26631;&#39064; <input id=z></label>'\">t</button>",
     ),
     (
         "trap",
@@ -560,6 +565,7 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
         "dialog",
         "stays",
         "reused",
+        "scripts",
         "titled",
         "closed",
         "loading",

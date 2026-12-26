@@ -143,7 +143,7 @@ say => {
         return right > 0 && bottom > 0;
     };
     // A field that says it is for something else, such as "Workspace", is.
-    const spoken = el => new Set(words(el).join(" ").toLowerCase().match(/\p{L}{3,}/gu)
+    const spoken = el => new Set(words(el).join(" ").toLowerCase().match(/[\p{L}\p{M}]{3,}|\p{Lo}{2}/gu)
         ?.filter(word => !["the", "your", "enter"].includes(word)));
     const differs = (el, old) => {
         const now = spoken(el);
