@@ -398,6 +398,14 @@ fn agents_do_nothing_while_the_user_chooses_a_login() {
     }
     assert!(tab.browser.running.is_none() && tab.browser.source.contains("choosing-login"));
     tab.send(Event::Choosing(false));
+    // The list opens between the check and the action.
+    let asked = tab.allow(Task::Click {
+        selector: "#pay".into(),
+    });
+    tab.browser.fill.choosing = true;
+    tab.check("0");
+    assert_eq!(asked.answer(), Err(CHOOSING.into()));
+    tab.send(Event::Choosing(false));
     assert!(tab.allow(Task::Inspect).waiting());
 }
 
