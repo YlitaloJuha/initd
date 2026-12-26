@@ -50,7 +50,13 @@ impl Terminal {
                         if ui.button("Cancel").clicked() {
                             action = Action::CancelPaste;
                         }
-                        if ui.add(primary("Paste")).on_hover_text(preview).clicked() {
+                        // All of the lines could be higher than the window.
+                        let mut hint: Vec<_> = preview.lines().take(8).collect();
+                        if hint.join("\n").len() < paste.trim_end().len() {
+                            hint.push("…");
+                        }
+                        let hint = hint.join("\n");
+                        if ui.add(primary("Paste")).on_hover_text(hint).clicked() {
                             action = Action::Paste;
                         }
                     });
