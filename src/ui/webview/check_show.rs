@@ -6,7 +6,7 @@ use crate::browser_tools::Action;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 /// `t` shows the password and `z` is where it is typed then.
-const SWAPS: [(&str, &str); 23] = [
+const SWAPS: [(&str, &str); 24] = [
     (
         "s1",
         "<div id=b><input id=a type=password name=login_pass></div><button id=t onclick=\"b.innerHTML='<input id=z name=login_pass>'\">t</button>",
@@ -90,6 +90,10 @@ const SWAPS: [(&str, &str); 23] = [
         "slid",
         "<div style='overflow:hidden;width:200px'><div id=r style='display:flex;width:400px;transform:translateX(-200px)'><div style='width:200px'><input id=z name=pw></div><div style='width:200px'><input id=a type=password name=pw></div></div></div><button id=t onclick=\"r.style.transform=''\">t</button>",
     ),
+    (
+        "folded",
+        "<div style='overflow:hidden;height:40px'><div id=r style='transform:translateY(-60px)'><div style='height:60px'><input id=z name=pw></div><div style='height:60px'><input id=a type=password name=pw></div></div></div><button id=t onclick=\"r.style.transform=''\">t</button>",
+    ),
     // The new field is elsewhere by the time the user types.
     (
         "scrolled",
@@ -104,7 +108,7 @@ const SWAPS: [(&str, &str); 23] = [
         "<div style='text-align:center' id=c><div id=b><input id=a type=password></div></div><button id=t onclick=\"b.innerHTML='<input id=z>';setTimeout(()=>c.style.paddingLeft='400px',50)\">t</button>",
     ),
 ];
-const OTHERS: [(&str, &str); 22] = [
+const OTHERS: [(&str, &str); 24] = [
     // The text is the user's, whatever the page says about it.
     (
         "r1",
@@ -166,6 +170,12 @@ const OTHERS: [(&str, &str); 22] = [
     (
         "scroller",
         "<div style='height:200px;overflow:auto'><label>Key <input type=password name=value></label><div style='height:600px'></div><label>Title <input id=z name=value></label></div>",
+    ),
+    ("dots", "<input id=z style='-webkit-text-security:disc'>"),
+    // It was there beside the password field, and stays when that one leaves.
+    (
+        "stays",
+        "<input id=z><br><input id=a type=password><button id=t onclick='a.remove()'>t</button>",
     ),
     // One box for all dialogs of a page.
     (
@@ -319,7 +329,7 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
     lab.quiet("a field that says nothing")?;
     lab.page("t.click()")?;
     ensure!(lab.check(long)?.password, "a typed text as the default");
-    for name in ["r2", "kennwort", "forgot", "textarea", "slow"] {
+    for name in ["r2", "kennwort", "forgot", "textarea", "dots", "slow"] {
         lab.open(&format!("show/{name}"))?;
         lab.enter("z", "made-up-word")?;
         if name == "slow" {
@@ -336,6 +346,7 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
         "token",
         "list",
         "scroller",
+        "stays",
         "reused",
         "titled",
         "closed",
