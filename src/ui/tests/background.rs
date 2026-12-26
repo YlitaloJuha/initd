@@ -270,7 +270,7 @@ fn pending_background_answers_stay_with_their_session_and_draft() -> Result<()> 
         assert!(app.jobs.is_empty() && app.desk.session_mut().queue.pop_front().is_some());
         let size = [790, 570];
         render(&mut app, &ctx, size, 0.);
-        let mut out = render(&mut app, &ctx, size, 0.3);
+        let mut out = render(&mut app, &ctx, size, 0.5);
         if p == Provider::Claude {
             out = click(&mut app, &ctx, size, label_pos(&out, "Src"));
         }

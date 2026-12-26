@@ -1,0 +1,206 @@
+//! Which click is for a request in the chat that has only just come.
+use super::*;
+use egui::{Event, FullOutput, Pos2};
+use provider::interaction::{Choice, Question, Request};
+
+const SIZE: [u32; 2] = [790, 570];
+const CLAUDE: Provider = Provider::Claude;
+const CODEX: Provider = Provider::Codex;
+
+fn approval(id: u64) -> Request {
+    let mut ask = Request::questionnaire(vec![]);
+    (ask.id, ask.action) = (id, "Allow once");
+    ask
+}
+
+/// It needs a higher composer, which is then drawn twice in its first frame.
+fn higher(id: u64) -> Request {
+    let mut ask = approval(id);
+    ask.note = Some("One more line.\nAnd another.".into());
+    ask
+}
+
+fn question(id: u64) -> Request {
+    let options = ["Red", "Blue"].map(|label| Choice {
+        label: label.into(),
+        description: String::new(),
+        selected: false,
+    });
+    let mut ask = Request::questionnaire(vec![Question {
+        key: "colour".into(),
+        text: "Which colour?".into(),
+        options: options.into(),
+        multiple: false,
+        freeform: false,
+        other: String::new(),
+    }]);
+    ask.id = id;
+    ask
+}
+
+fn after(app: &mut App, ctx: &Context, seconds: f64, events: Vec<Event>) -> FullOutput {
+    frame(app, ctx, SIZE, ctx.input(|i| i.time) + seconds, events)
+}
+fn mouse(at: Pos2, pressed: bool) -> Vec<Event> {
+    vec![Event::PointerMoved(at), primary(at, pressed)]
+}
+fn stroke(key: Key) -> Vec<Event> {
+    [true, false]
+        .map(|down| key_with(key, down, Default::default()))
+        .into()
+}
+
+/// A chat in which Claude, and Codex in the background, have asked a while ago.
+fn asked(claude: Vec<Request>, codex: Vec<Request>) -> Result<(tempfile::TempDir, App, Context)> {
+    let (dir, mut app, ctx) = app()?;
+    running(
+        &mut app,
+        &ctx,
+        CODEX,
+        codex.into_iter().map(Signal::Ask).collect(),
+        0,
+    );
+    let job = app.jobs.remove(&0).unwrap();
+    app.background_jobs.insert((0, CODEX), job);
+    running(
+        &mut app,
+        &ctx,
+        CLAUDE,
+        claude.into_iter().map(Signal::Ask).collect(),
+        0,
+    );
+    settled(&mut app, &ctx, SIZE, 1.);
+    settled(&mut app, &ctx, SIZE, 2.);
+    Ok((dir, app, ctx))
+}
+
+fn requests(app: &mut App, p: Provider) -> &mut std::collections::VecDeque<Request> {
+    let job = match p {
+        Provider::Claude => app.jobs.get_mut(&0),
+        Provider::Codex => app.background_jobs.get_mut(&(0, CODEX)),
+    };
+    &mut job.unwrap().sides[p as usize].requests
+}
+
+/// The agent takes its request back, and the next one is on the screen.
+fn next_one(app: &mut App, ctx: &Context, p: Provider) -> FullOutput {
+    requests(app, p).pop_front();
+    let out = after(app, ctx, 0.01, vec![]);
+    let wait = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    assert_eq!(
+        wait,
+        Duration::ZERO,
+        "a late frame would take the first click"
+    );
+    out
+}
+
+/// The button goes down before anybody has read the request, whenever it goes up again.
+#[test]
+fn a_press_too_early_never_answers_a_request() -> Result<()> {
+    type Make = fn(u64) -> Request;
+    for (n, next, press, release, typed) in [
+        // For longer than the pause, but not for what egui calls a long press.
+        (0, approval as Make, 0.1, 0.5, false),
+        (1, approval, 0.35, 0.1, false),
+        // The frame that shows it takes a second, and the press waits for its end.
+        (2, approval, 1., 0.01, false),
+        (3, higher, 1., 0.01, false),
+        (4, higher, 1., 0., false),
+        // Somebody types in the message box meanwhile.
+        (5, approval, 0.1, 0.1, true),
+    ] {
+        let (_dir, mut app, ctx) = asked(vec![approval(1), next(2)], vec![])?;
+        let button = label_pos(&next_one(&mut app, &ctx, CLAUDE), "Allow once");
+        if press < 1. {
+            after(&mut app, &ctx, 0.01, vec![]);
+        }
+        let keys = if typed { stroke(Key::Space) } else { vec![] };
+        let up = [keys, mouse(button, false)].concat();
+        if release == 0. {
+            after(&mut app, &ctx, press, [mouse(button, true), up].concat());
+        } else {
+            after(&mut app, &ctx, press, mouse(button, true));
+            after(&mut app, &ctx, release, up);
+        }
+        assert_eq!(
+            requests(&mut app, CLAUDE).len(),
+            1,
+            "{n}: nobody has read it"
+        );
+        // The next one is a click like any other.
+        let out = after(&mut app, &ctx, 0.5, vec![]);
+        click(&mut app, &ctx, SIZE, label_pos(&out, "Allow once"));
+        assert!(requests(&mut app, CLAUDE).is_empty(), "{n}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_option_is_not_chosen_by_a_click_that_came_too_early() -> Result<()> {
+    let (_dir, mut app, ctx) = asked(vec![approval(1), question(2)], vec![])?;
+    let blue = label_pos(&next_one(&mut app, &ctx, CLAUDE), "Blue");
+    let mut chosen = vec![];
+    for wait in [0.01, 0.5] {
+        after(&mut app, &ctx, wait, vec![]);
+        click(&mut app, &ctx, SIZE, blue);
+        chosen.push(requests(&mut app, CLAUDE)[0].questions[0].options[1].selected);
+    }
+    assert_eq!(chosen, [false, true]);
+    Ok(())
+}
+
+/// Codex's request stands below the one of Claude, which stays.
+#[test]
+fn the_request_of_the_other_agent_waits_too() -> Result<()> {
+    let (_dir, mut app, ctx) = asked(vec![approval(1)], vec![approval(2), approval(3)])?;
+    let button = label_pos(&next_one(&mut app, &ctx, CODEX), "Allow once");
+    for (wait, left) in [(0.01, 1), (0.5, 0)] {
+        after(&mut app, &ctx, wait, vec![]);
+        click(&mut app, &ctx, SIZE, button);
+        assert_eq!(requests(&mut app, CODEX).len(), left);
+    }
+    assert_eq!(requests(&mut app, CLAUDE).len(), 1);
+    Ok(())
+}
+
+/// The user has gone there with the keyboard, so the key is for what stands there.
+#[test]
+fn a_key_answers_a_new_request_at_once() -> Result<()> {
+    let (_dir, mut app, ctx) = asked(vec![approval(1), approval(2)], vec![])?;
+    next_one(&mut app, &ctx, CLAUDE);
+    app.focus_request = true;
+    for events in [vec![], vec![], stroke(Key::Tab), vec![], stroke(Key::Enter)] {
+        assert_eq!(requests(&mut app, CLAUDE).len(), 1);
+        after(&mut app, &ctx, 0.01, events);
+    }
+    assert!(requests(&mut app, CLAUDE).is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_screen_reader_answers_after_a_moment_also_when_a_click_was_lost() -> Result<()> {
+    use egui::accesskit::{Action, ActionRequest};
+    let (_dir, mut app, ctx) = asked(vec![approval(1), approval(2)], vec![])?;
+    ctx.enable_accesskit();
+    let out = next_one(&mut app, &ctx, CLAUDE);
+    let tree = out.platform_output.accesskit_update.as_ref().unwrap();
+    let mut nodes = tree.nodes.iter();
+    let button = nodes.find(|(_, node)| node.label() == Some("Allow once"));
+    let press = || {
+        vec![Event::AccessKitActionRequest(ActionRequest {
+            action: Action::Click,
+            target: button.unwrap().0,
+            data: None,
+        })]
+    };
+    after(&mut app, &ctx, 0.01, vec![]);
+    after(&mut app, &ctx, 0.01, press());
+    let at = label_pos(&out, "Allow once");
+    after(&mut app, &ctx, 0.01, mouse(at, true));
+    after(&mut app, &ctx, 0.01, mouse(at, false));
+    assert_eq!(requests(&mut app, CLAUDE).len(), 1);
+    after(&mut app, &ctx, 0.5, press());
+    assert!(requests(&mut app, CLAUDE).is_empty());
+    Ok(())
+}

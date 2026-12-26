@@ -4,6 +4,7 @@ use super::*;
 mod accessibility;
 #[cfg(unix)]
 mod alerts;
+mod approvals;
 #[cfg(unix)]
 mod awake;
 #[cfg(unix)]
@@ -1840,7 +1841,7 @@ fn narrow_questions_are_actionable_and_leave_the_next_prompt_alone() -> Result<(
             .is_empty())?);
         app.jobs.insert(0, job);
         render(&mut app, &ctx, size, 0.);
-        let mut out = render(&mut app, &ctx, size, 0.2);
+        let mut out = render(&mut app, &ctx, size, 0.5);
         if p == Provider::Claude {
             out = click(&mut app, &ctx, size, label_pos(&out, "Src"));
         }
@@ -3751,6 +3752,7 @@ fn closing_the_window_never_drops_unsaved_files_or_an_unsaved_session() -> Resul
     // The frame in which the window is asked to close, then the dialog that keeps it open.
     let close = |app: &mut App| {
         let t = ctx.input(|i| i.time);
+        let new = app.dialog != Dialog::Closing;
         let mut input = egui::RawInput {
             time: Some(t + 0.1),
             ..Default::default()
@@ -3761,7 +3763,13 @@ fn closing_the_window_never_drops_unsaved_files_or_an_unsaved_session() -> Resul
         let commands = &out.viewport_output[&egui::ViewportId::ROOT].commands;
         assert!(commands.contains(&egui::ViewportCommand::CancelClose));
         assert!(app.dialog == Dialog::Closing && !app.ready_to_close);
-        settled(app, &ctx, size, t + 0.2);
+        if new {
+            // The system can ask too, so a click was maybe for what stood there before.
+            let out = render(app, &ctx, size, t + 0.11);
+            let review = label_pos(&out, "Review");
+            tap(app, &ctx, size, review, egui::PointerButton::Primary);
+            assert!(app.dialog == Dialog::Closing);
+        }
         settled(app, &ctx, size, t + 0.6)
     };
     let out = close(&mut app);
