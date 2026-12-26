@@ -628,3 +628,35 @@ fn names_of_files_for_keys() {
         assert!(!holds_keys(name), "{name}");
     }
 }
+
+/// Whoever can write to the profile must not reach other files through it.
+#[test]
+fn a_changed_list_leads_to_no_file_outside_the_project() -> Result<()> {
+    let p = Project::new("echo Base > a; echo Agent > ../outside")?;
+    let id = p.reply("echo Agent > a")?;
+    let list = p.store.join(&id).join("changes.json");
+    let text = fs::read_to_string(&list)?;
+    let odd = text.replace(r#""path":"a""#, r#""path":"../outside""#);
+    assert_ne!(odd, text);
+    fs::write(&list, odd)?;
+    assert_eq!(
+        p.undo(&id, false)?,
+        ["../outside Its name is not valid here."]
+    );
+    p.sh("[ \"$(cat ../outside)\" = Agent ]")?;
+    for id in ["../shop", "/", ""] {
+        let error = open(&p.store, id).err().unwrap().to_string();
+        assert_eq!(error, "Invalid reply");
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_file_that_comes_back_keeps_its_attributes() -> Result<()> {
+    let p = Project::new("echo Base > a")?;
+    p.sh("xattr -w dev.initd.test Mine a")?;
+    let id = p.reply("echo Agent > a")?;
+    assert!(p.undo(&id, false)?.is_empty());
+    p.sh("[ \"$(cat a; xattr -p dev.initd.test a)\" = \"$(printf 'Base\\nMine')\" ]")
+}

@@ -151,3 +151,43 @@ pub(crate) fn links(file: &File) -> Result<u64> {
     }
     Ok(info.nNumberOfLinks.into())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::bail;
+
+    /// Other programs can write at any moment, also between a look and what follows it.
+    #[test]
+    fn what_came_in_between_is_neither_removed_nor_replaced() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("a");
+        let names = || fs::read_dir(dir.path()).unwrap().count();
+        fs::write(&path, "Mine")?;
+        let error = remove(&path, |aside| {
+            assert!(!path.exists() && fs::read(aside)? == b"Mine");
+            bail!("It was changed since.")
+        });
+        assert_eq!(error.unwrap_err().to_string(), "It was changed since.");
+        assert_eq!((fs::read(&path)?, names()), (b"Mine".to_vec(), 1));
+
+        // Its place can be taken by then. Both stay.
+        let error = remove(&path, |_| {
+            fs::write(&path, "New")?;
+            bail!("It was changed since.")
+        });
+        let error = error.unwrap_err().to_string();
+        assert!(error.starts_with("What was there is now in "), "{error}");
+        let kept = error.split_once(" now in ").unwrap().1;
+        assert_eq!(fs::read(kept)?, b"Mine");
+        assert_eq!((fs::read(&path)?, names()), (b"New".to_vec(), 2));
+
+        let mut new = NamedTempFile::new_in(dir.path())?;
+        std::io::Write::write_all(&mut new, b"Old")?;
+        assert!(create(new.into_temp_path(), &path).is_err());
+        assert_eq!(fs::read(&path)?, b"New");
+        remove(&path, |_| Ok(()))?;
+        assert_eq!(names(), 1);
+        Ok(())
+    }
+}
