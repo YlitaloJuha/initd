@@ -153,7 +153,7 @@ const SWAPS: [(&str, &str); 33] = [
         "<div style='text-align:center' id=c><div id=b><input id=a type=password></div></div><button id=t onclick=\"b.innerHTML='<input id=z>';setTimeout(()=>c.style.paddingLeft='400px',50)\">t</button>",
     ),
 ];
-const OTHERS: [(&str, &str); 39] = [
+const OTHERS: [(&str, &str); 40] = [
     // The text is the user's, whatever the page says about it.
     (
         "r1",
@@ -262,6 +262,10 @@ const OTHERS: [(&str, &str); 39] = [
         "<div id=m style='display:none'><div id=s style='height:100px;overflow:auto'><input type=password><div style='height:900px'></div><label>Project title <input id=z></label></div></div><button id=t onclick=\"m.style.display='';s.scrollTop=900\">t</button>",
     ),
     ("dots", "<input id=z style='-webkit-text-security:disc'>"),
+    (
+        "undone",
+        "<input id=z style='-webkit-text-security:disc'><button id=t onclick=\"z.removeAttribute('style')\">t</button>",
+    ),
     // The whole page is hidden while it loads, which makes it no login box.
     (
         "cloak",
@@ -454,6 +458,11 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
         lab.enter(FIELD, "made-up-word")?;
         lab.closed(name)?;
     }
+    // The page hides the text itself until the user presses Show password.
+    lab.open("show/undone")?;
+    lab.page("z.focus(); t.click()")?;
+    lab.enter("z", "made-up-word")?;
+    lab.closed("a field that hid its text")?;
     // What a box hides is measured again after it has changed.
     lab.open("show/unfolds")?;
     lab.check(long)?;
