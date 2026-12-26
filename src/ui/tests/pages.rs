@@ -249,6 +249,9 @@ fn with_reduce_motion_a_page_is_there_and_gone_at_once() -> Result<()> {
     assert_eq!(shown, 255);
     film.next();
     assert_eq!(film.page(), Some((at, 255)));
+    // Only the picture of what is behind it can still come.
+    film.rest();
+    assert_eq!(film.page(), Some((at, 255)));
     assert!(!film.moves());
     let notes = film.node("What’s new").unwrap();
     film.click(notes.center());
@@ -648,6 +651,84 @@ fn shoot(scheme: crate::store::Scheme, way: &str, times: [usize; 6]) -> Result<i
         }
     }
     Ok(sheet)
+}
+
+/// How much there is of the picture behind the page.
+fn behind(film: &Film) -> Option<u8> {
+    film.out.shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Rect(r) if r.brush.is_some() && r.rect.width() > 1000. => Some(r.fill.a()),
+        _ => None,
+    })
+}
+
+#[test]
+fn reduce_motion_or_one_slow_frame_does_not_cost_the_picture() -> Result<()> {
+    for (reduce, slow) in [(true, 0.01), (false, 0.12), (true, 0.12)] {
+        let mut film = Film::new(Dialog::Setup, SIZE)?;
+        film.app.desk.appearance.reduce_motion = reduce;
+        film.app.changed(&film.ctx);
+        film.rest();
+        film.open("Codex");
+        let picture = egui::Event::Screenshot {
+            viewport_id: egui::ViewportId::ROOT,
+            user_data: wanted(&film.out).unwrap(),
+            image: ColorImage::filled(SIZE.map(|side| side as usize), Color32::GRAY).into(),
+        };
+        film.next();
+        film.after(slow, vec![]);
+        // Nothing behind the page is there for a screen reader any more.
+        assert!(film.node("Check for updates daily").is_none());
+        film.after(0.01, vec![picture]);
+        film.rest();
+        assert_eq!(behind(&film), Some(255), "{reduce} {slow}");
+        assert!(!shows(&film.out, "Check for updates daily"));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_picture_in_the_old_colors_does_not_stay_behind_a_page() -> Result<()> {
+    let mut film = Film::new(Dialog::Setup, SIZE)?;
+    film.open("Codex");
+    let picture = egui::Event::Screenshot {
+        viewport_id: egui::ViewportId::ROOT,
+        user_data: wanted(&film.out).unwrap(),
+        image: ColorImage::filled(SIZE.map(|side| side as usize), Color32::GRAY).into(),
+    };
+    film.next();
+    film.app.desk.appearance.scheme = crate::store::Scheme::Light;
+    film.app.changed(&film.ctx);
+    film.next();
+    film.after(0.01, vec![picture]);
+    film.rest();
+    assert_eq!(behind(&film), None);
+    Ok(())
+}
+
+/// The page comes in with links to the web where the second click lands.
+#[test]
+fn a_double_click_on_the_way_to_a_page_opens_no_web_site() -> Result<()> {
+    let mut opened = 0;
+    for size in [SIZE, [1440, 900]] {
+        let mut film = Film::new(Dialog::Learning, size)?;
+        let at = film.node("How it works").unwrap().center();
+        let mut said = vec![];
+        for twice in 0..2 {
+            film.after(0.05, [hover(at), vec![primary(at, true)]].concat());
+            film.after(0.05, vec![primary(at, false)]);
+            said.append(&mut film.out.platform_output.commands);
+            assert!(film.app.page == Some(Page::Learning), "{twice}");
+        }
+        let web = |c: &egui::OutputCommand| matches!(c, egui::OutputCommand::OpenUrl(_));
+        assert!(!said.iter().any(web), "{size:?}");
+        film.rest();
+        // One click later on is meant for it.
+        film.after(0.05, [hover(at), vec![primary(at, true)]].concat());
+        film.after(0.05, vec![primary(at, false)]);
+        opened += usize::from(film.out.platform_output.commands.iter().any(web));
+    }
+    assert!(opened > 0, "no link was in that place");
+    Ok(())
 }
 
 fn wanted(out: &egui::FullOutput) -> Option<egui::UserData> {

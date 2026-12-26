@@ -91,7 +91,7 @@ impl App {
         let done = sheet.show(ui, bounds, &page.name(), |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(8., 0.);
             ScrollArea::vertical()
-                .id_salt(("settings page", std::mem::discriminant(&page)))
+                .id_salt(("settings page", page.name()))
                 .auto_shrink([false, false])
                 .show(ui, |ui| match page {
                     Page::Provider(p, models) => self.provider_page(ui, ctx, p, models),
