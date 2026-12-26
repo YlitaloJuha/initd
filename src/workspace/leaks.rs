@@ -1426,6 +1426,13 @@ mod tests {
             assert_eq!(shop.found("HEAD~1..HEAD")?, found[1..]);
             shop.git(&["reset", "-q", "--hard", "HEAD~1"])?;
         }
+        // The name is in another file.
+        shop.write("a.ts", "first\nconst token =\n")?;
+        shop.commit("Name")?;
+        shop.write("a.ts", "other\nconst token =\n")?;
+        shop.write("b.ts", format!("\"{new}\"\n"))?;
+        shop.commit("Another file")?;
+        assert_eq!(shop.found("HEAD~1..HEAD")?, [""; 0]);
         Ok(())
     }
 

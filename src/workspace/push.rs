@@ -1404,7 +1404,10 @@ mod tests {
         fixture_git(&mate, &["push", "-q", "origin", "main"])?;
         for (key, value) in [
             ("initd.server", server.to_str().unwrap()),
-            ("remote.origin.url", "https://git.example.com/mira/shop.git"),
+            (
+                "remote.origin.url",
+                "https://mira@git.example.com/mira/shop.git",
+            ),
             ("remote.origin.pushurl", "git@git.example.com:mira/shop"),
         ] {
             shop.git(&["config", key, value])?;
@@ -1436,11 +1439,21 @@ mod tests {
         shop.commit("fix")?;
         shop.git(&["switch", "-qc", "fix"])?;
         // As a clone of one branch has it. The other one came from a fetch by hand.
-        for (only, old) in [("main", 1), ("dev", 0), ("*", 1)] {
-            let rule = format!("+refs/heads/{only}:refs/remotes/origin/{only}");
+        for (from, to, old) in [
+            ("heads/main", "origin/main", 1),
+            ("heads/dev", "origin/dev", 0),
+            ("pull/*/head", "origin/*", 0),
+            ("heads/*", "up/*", 0),
+            ("heads/*", "origin/*", 1),
+        ] {
+            let rule = format!("+refs/{from}:refs/remotes/{to}");
             shop.git(&["config", "remote.origin.fetch", &rule])?;
             let plan = shop.plan();
-            assert_eq!((subjects(&plan), plan.old), (vec!["fix", "one"], old));
+            assert_eq!(
+                (subjects(&plan), plan.old),
+                (vec!["fix", "one"], old),
+                "{rule}"
+            );
         }
         shop.git(&["fetch", "-q", "origin"])?;
         let plan = shop.plan();
