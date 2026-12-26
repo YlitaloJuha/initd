@@ -104,7 +104,7 @@ const SWAPS: [(&str, &str); 23] = [
         "<div style='text-align:center' id=c><div id=b><input id=a type=password></div></div><button id=t onclick=\"b.innerHTML='<input id=z>';setTimeout(()=>c.style.paddingLeft='400px',50)\">t</button>",
     ),
 ];
-const OTHERS: [(&str, &str); 20] = [
+const OTHERS: [(&str, &str); 21] = [
     // The text is the user's, whatever the page says about it.
     (
         "r1",
@@ -161,6 +161,11 @@ const OTHERS: [(&str, &str); 20] = [
     (
         "list",
         "<label>Company <input id=z name='fields[]'></label><label>Password <input type=password name='fields[]'></label>",
+    ),
+    // The password field is out of sight, but the user can scroll back to it.
+    (
+        "scroller",
+        "<div style='height:200px;overflow:auto'><label>Key <input type=password name=value></label><div style='height:600px'></div><label>Title <input id=z name=value></label></div>",
     ),
     (
         "trap",
@@ -325,6 +330,7 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
         "trap",
         "token",
         "list",
+        "scroller",
         "titled",
         "closed",
         "loading",

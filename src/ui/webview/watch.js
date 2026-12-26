@@ -43,7 +43,14 @@ say => {
     // Whether the user can see it too. Older systems lack checkVisibility.
     const visible = el => {
         const box = el.getBoundingClientRect();
-        return box.width >= 10 && box.height >= 10 && box.right + scrollX > 0 && box.bottom + scrollY > 0 &&
+        let right = box.right + scrollX, bottom = box.bottom + scrollY;
+        // The user may have scrolled the box around it, and can scroll back.
+        for (let up = el.parentElement; up && (right <= 0 || bottom <= 0); up = up.parentElement) {
+            if (up === document.scrollingElement) continue;
+            right += up.scrollLeft;
+            bottom += up.scrollTop;
+        }
+        return box.width >= 10 && box.height >= 10 && right > 0 && bottom > 0 &&
             (el.checkVisibility?.({opacityProperty: true, visibilityProperty: true}) ?? true);
     };
     const masked = el => !["", "none", undefined].includes(getComputedStyle(el).webkitTextSecurity);
@@ -60,14 +67,16 @@ say => {
     ].map(hint => (hint ?? "").replace(/forgot[^?]*\?/i, "").trim()).filter(hint => hint && hint.length <= 80);
     const onShow = el => el.type === "password" && shown(el);
     const inView = el => el.type === "password" && visible(el);
-    // Also not cut off by a box around it, or beside the page.
+    // Also not cut off by a box around it, or beside the page. The user can
+    // scroll to the rest of a box, but not to what it hides for good.
+    const cuts = overflow => ["hidden", "clip"].includes(overflow);
     const beside = el => {
         const at = el.getBoundingClientRect();
         if (el.disabled || !inView(el) || at.right <= 0 || at.left >= innerWidth) return false;
         for (let up = el.parentElement; up && up !== document.body; up = up.parentElement) {
-            const box = up.getBoundingClientRect();
-            if (getComputedStyle(up).overflow !== "visible" &&
-                (at.right <= box.left || at.left >= box.right || at.bottom <= box.top || at.top >= box.bottom)) return false;
+            const box = up.getBoundingClientRect(), style = getComputedStyle(up);
+            if (cuts(style.overflowX) && (at.right <= box.left || at.left >= box.right) ||
+                cuts(style.overflowY) && (at.bottom <= box.top || at.top >= box.bottom)) return false;
         }
         return true;
     };
