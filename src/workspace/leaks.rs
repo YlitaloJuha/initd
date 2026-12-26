@@ -184,6 +184,8 @@ fn log(root: &Path, env: &Env, ids: &[String]) -> Result<(Command, Stdio)> {
         .args(["-c", "core.quotePath=false"])
         .args(["-c", "log.showRoot=true"])
         .args(["-c", "diff.suppressBlankEmpty=false"])
+        // With one file alone it would go on below the earlier name, and call nothing new.
+        .args(["-c", "log.follow=false"])
         .args(["log", "--no-walk=unsorted", "--stdin"])
         .args(["--encoding=UTF-8", "--no-color", "--no-notes"])
         .args(["--no-show-signature", "--no-ext-diff", "--no-textconv"])
@@ -673,6 +675,7 @@ mod tests {
                 ("diff.mnemonicPrefix", "true"),
                 ("diff.interHunkContext", "9"),
                 ("diff.suppressBlankEmpty", "true"),
+                ("log.follow", "true"),
                 ("log.showRoot", "false"),
                 ("log.diffMerges", "off"),
                 ("color.ui", "always"),
@@ -977,12 +980,20 @@ mod tests {
             format!("id_rsa:1 {FILE}"),
         ];
         assert_eq!(shop.found("HEAD~1..HEAD")?, moved);
+        // One file alone too, whatever Git is set to follow.
+        shop.git(&["mv", "id_rsa", "id_ed25519"])?;
+        shop.git(&["mv", "a.p12", "b"])?;
+        shop.commit("Another name")?;
+        assert_eq!(shop.found("HEAD~1..HEAD")?, [""; 0]);
+        shop.git(&["mv", "b", "a.p12"])?;
+        shop.commit("Back")?;
+        assert_eq!(shop.found("HEAD~1..HEAD")?, [format!("a.p12:1 {FILE}")]);
         // From one folder to another it is the same file.
         shop.write("web/x", "1\n")?;
         shop.git(&["mv", ".env", "web/.env"])?;
         shop.commit("Folder")?;
         assert_eq!(shop.found("HEAD~1..HEAD")?, [""; 0]);
-        let first = shop.check("HEAD~2")?.leaks.remove(0).id;
+        let first = shop.check("HEAD~4")?.leaks.remove(0).id;
         shop.write("a.p12", [1, 0, 9, 9])?;
         shop.commit("New key")?;
         let report = shop.check("HEAD~1..HEAD")?;
