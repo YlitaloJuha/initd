@@ -1050,6 +1050,53 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn a_move_in_a_merge_of_many_is_found_whatever_the_name_or_the_text_says() -> Result<()> {
+        let shop = Shop::new()?;
+        for name in ["conf", "other"] {
+            shop.write(name, format!("PORT=1\nDB_PASSWORD=made-up-{name}\n"))?;
+        }
+        shop.write("a", "1\n")?;
+        shop.commit("Start")?;
+        for side in ["one", "two"] {
+            shop.git(&["switch", "-qc", side, "main"])?;
+            shop.write(side, "1\n")?;
+            shop.commit(side)?;
+        }
+        shop.git(&["switch", "-q", "main"])?;
+        shop.git(&["merge", "-q", "--no-commit", "--no-ff", "one", "two"])?;
+        shop.git(&["mv", "conf", ".env"])?;
+        let odd = if cfg!(unix) {
+            "x\ty\n::1 \"ä/.env"
+        } else {
+            "x ä/.env"
+        };
+        fs::create_dir(shop.root.join(odd).parent().unwrap())?;
+        shop.git(&["mv", "other", odd])?;
+        // Such a row in a text is only text.
+        let row = "::100644 100644 100644 1111111 2222222 3333333 RR\ta\ta\tb/.env";
+        shop.write("a", format!("{row}\n1\n{row}\n{}\n", key("61")))?;
+        shop.commit(&format!("Merge\n\n{row}\n{}\n{row}", key("62")))?;
+        assert_eq!(
+            shop.git(&["log", "-1", "--format=%p"])?.split(' ').count(),
+            3
+        );
+        let odd = visible(odd, &[]);
+        let mut found = [
+            "message, line 4 GitHub token".to_owned(),
+            "a:4 GitHub token".into(),
+            ".env:2 password or token".into(),
+            ".env:1 a file that usually holds a key or password".into(),
+            format!("{odd}:2 password or token"),
+            format!("{odd}:1 a file that usually holds a key or password"),
+        ];
+        let mut rows = shop.found("HEAD~1..HEAD")?;
+        found.sort();
+        rows.sort();
+        assert_eq!(rows, found);
+        Ok(())
+    }
+
     /// The server can have that change already, and nobody added it in the merge.
     #[test]
     fn a_change_in_a_file_that_the_other_side_moved_is_not_new_in_the_merge() -> Result<()> {
