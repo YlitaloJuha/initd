@@ -183,12 +183,15 @@ fn a_tab_that_is_not_shared_any_more_forgets_its_agent() {
     let click = Task::Click {
         selector: "#go".into(),
     };
-    tab.browser.takes(Provider::Claude, &click, "Go");
-    let asked = tab.ask(Task::Inspect);
-    assert_eq!(tab.questions.len(), 1);
-    tab.scene(|browser, ctx, _| browser.finish(ctx, true, true, false));
-    assert!(tab.questions.is_empty() && !asked.waiting());
-    assert_eq!(tab.browser.held_by(), None);
+    let url = "https://no-longer-shared.test/next".into();
+    for action in [Task::Inspect, Task::Navigate { url }] {
+        tab.browser.takes(Provider::Claude, &click, "Go");
+        let asked = tab.ask(action);
+        assert_eq!(tab.questions.len(), 1);
+        tab.scene(|browser, ctx, _| browser.finish(ctx, true, true, false));
+        assert!(tab.questions.is_empty() && !asked.waiting());
+        assert_eq!(tab.browser.held_by(), None);
+    }
 }
 
 #[test]

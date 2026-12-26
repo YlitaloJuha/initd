@@ -252,10 +252,11 @@ fn no_tab_comes_before_one_that_the_other_agent_asks_about() {
     assert!(asked.answer().unwrap().contains("true"));
     // A question about reading does not need the tab in front.
     panel.tab(0).let_go();
-    assert!(panel.ask(Claude, Task::Inspect).waiting());
+    let reads = panel.ask(Claude, Task::Inspect);
     let tab = panel.id(1);
     assert!(panel.ask(Codex, Task::SelectTab { tab }).answer().is_ok());
     assert_eq!(panel.active(), 1);
+    assert!(reads.waiting());
 }
 
 #[test]
@@ -540,6 +541,8 @@ fn what_an_agent_wants_to_use_in_a_closed_tab_is_never_done_in_another() {
             } else {
                 panel.dock.close(0, 1);
             }
+            // It hears nothing of the other tab here.
+            assert!(panel.ask(Claude, Task::CloseTab { tab }).answer().is_err());
             // Also the second one, which it may have sent with the first.
             for action in all.iter().chain(&all) {
                 let error = panel.ask(Claude, action.clone()).answer().unwrap_err();
