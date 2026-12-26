@@ -1,5 +1,7 @@
 //! One WebView2 child window per tab. Initialization and callbacks run on
 //! winit's STA thread. Only data crosses the boundary into the egui frame.
+#[path = "win_dialogs.rs"]
+mod dialogs;
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
@@ -107,6 +109,14 @@ struct State {
     agent: Cell<bool>,
     /// What an agent does in the page can move the keyboard there.
     borrowed: Cell<bool>,
+    dialogs: dialogs::Dialogs,
+}
+
+impl Drop for WebView {
+    fn drop(&mut self) {
+        // The page waits for its answers, and the view closes after this.
+        self.state.settle();
+    }
 }
 
 /// A script that initd runs may count as a user's gesture for a few seconds.
@@ -146,6 +156,7 @@ impl WebView {
             asked: Cell::new(None),
             agent: Cell::new(false),
             borrowed: Cell::new(false),
+            dialogs: Default::default(),
         });
         // Closing a tab may race either stage. No COM callback owns the tab.
         let weak = Rc::downgrade(&state);
@@ -238,10 +249,12 @@ impl WebView {
     }
 
     pub(in crate::ui) fn navigate(&self, url: &str) {
+        self.state.settle();
         self.state.navigate(url);
     }
 
     pub(in crate::ui) fn back(&self) {
+        self.state.settle();
         self.state.command(|view| unsafe {
             let mut can = BOOL::default();
             view.CanGoBack(&mut can)?;
@@ -253,6 +266,7 @@ impl WebView {
     }
 
     pub(in crate::ui) fn forward(&self) {
+        self.state.settle();
         self.state.command(|view| unsafe {
             let mut can = BOOL::default();
             view.CanGoForward(&mut can)?;
@@ -264,10 +278,12 @@ impl WebView {
     }
 
     pub(in crate::ui) fn reload(&self) {
+        self.state.settle();
         self.state.command(|view| unsafe { view.Reload() });
     }
 
     pub(in crate::ui) fn stop(&self) {
+        self.state.settle();
         self.state.command(|view| unsafe { view.Stop() });
     }
 
@@ -531,6 +547,7 @@ impl State {
     }
 
     fn opened(&self, page: String) {
+        self.new_page();
         // What the user is typing was meant for the page before.
         if self.agent.take() {
             self.take_keyboard();
@@ -613,6 +630,7 @@ impl State {
             // Only for the watch script. See PASSWORD.
             settings.SetIsWebMessageEnabled(true)?;
             settings.SetAreHostObjectsAllowed(false)?;
+            self.listen_for_dialogs(&view)?;
             let mut token = 0;
             let weak = Rc::downgrade(self);
             view.add_WebMessageReceived(

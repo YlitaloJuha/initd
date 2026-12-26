@@ -2,6 +2,7 @@
 //! A browser grant belongs to one tab and one main conversation. It outlives a
 //! hidden tab, but an agent gets nothing from a page the user does not see.
 mod annotation;
+mod ask;
 mod browser;
 #[cfg(target_os = "macos")]
 mod clear;
@@ -85,6 +86,10 @@ impl Tool {
             Kind::Terminal(t) => (Some(Icon::Terminal), t.title()),
             Kind::Notes(_) => (Some(Icon::Notes), "Notes"),
         }
+    }
+    /// The page in it has asked the user something.
+    fn waits(&self) -> bool {
+        matches!(&self.kind, Kind::Browser(b) if b.waits())
     }
     fn browser(&mut self) -> Option<&mut Browser> {
         match &mut self.kind {
@@ -230,6 +235,15 @@ impl Dock {
         self.selected = pane;
     }
     fn request_close(&mut self, pane: usize, tab: usize, dialog: &mut Dialog) {
+        let page = self.panes.get_mut(pane).and_then(|p| {
+            let page = p.tabs.get_mut(tab)?.browser()?;
+            // The question is in the tab, so the user has to see it.
+            (!page.may_close()).then(|| p.active = tab)
+        });
+        if page.is_some() {
+            self.selected = pane;
+            return;
+        }
         if let Some(tool) = self.panes.get(pane).and_then(|p| p.tabs.get(tab))
             && let Kind::Notes(text) = &tool.kind
             && !text.is_empty()
@@ -466,6 +480,15 @@ impl Dock {
         if !valid {
             self.end_grant();
         }
+        // The page had nothing unsaved, or the user leaves it.
+        while let Some((pane, tab)) = self.panes.iter_mut().enumerate().find_map(|(n, p)| {
+            let mut tabs = p.tabs.iter_mut().filter_map(|t| Some((t.id, t.browser()?)));
+            let (id, _) = tabs.find(|(_, page)| page.closes)?;
+            Some((n, p.tabs.iter().position(|t| t.id == id)?))
+        }) {
+            self.close(pane, tab);
+            ctx.request_repaint();
+        }
     }
     /// The shared tab is gone, and the user's answers with it.
     fn end_grant(&mut self) {
@@ -548,7 +571,22 @@ impl Pane {
                                 width,
                                 Some(hint.as_str()),
                             );
-                            let resp = resp.tip(name);
+                            let waits = !selected && t.waits();
+                            if waits {
+                                let at = resp.rect.left_center() + vec2(22., -6.);
+                                let p = ui.painter();
+                                p.circle(
+                                    at,
+                                    3.5,
+                                    colors().warn,
+                                    Stroke::new(1.5_f32, colors().surface),
+                                );
+                            }
+                            let resp = if waits {
+                                resp.tip(format!("{name} · Waiting for your answer"))
+                            } else {
+                                resp.tip(name)
+                            };
                             if resp.clicked() {
                                 action = Some(Action::Activate(i));
                             }

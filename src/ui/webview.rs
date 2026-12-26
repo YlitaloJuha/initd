@@ -10,6 +10,7 @@ use crate::{
 use eframe::egui::{Context, Rect};
 use std::{
     cell::RefCell,
+    path::PathBuf,
     sync::Weak,
     time::{Duration, Instant},
 };
@@ -40,6 +41,65 @@ pub(super) enum Shield {
     Late,
     /// This system could not use the list, or not for all of the page.
     Failed,
+}
+
+/// What a page or the browser wants to know from the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Ask {
+    Alert,
+    Confirm,
+    Prompt {
+        default: String,
+    },
+    /// The page has something unsaved.
+    Leave,
+    SignIn {
+        /// Nobody on the way can read the password.
+        secure: bool,
+        /// The one before was wrong.
+        again: bool,
+    },
+    #[cfg_attr(windows, expect(dead_code))]
+    Files {
+        many: bool,
+        folders: bool,
+        /// The user's own click asked for it, not an agent's.
+        by_user: bool,
+    },
+    Permission(&'static str),
+}
+impl Ask {
+    /// One that the page's own code waits for. Nothing else runs there until
+    /// it has an answer.
+    pub(super) fn is_message(&self) -> bool {
+        matches!(self, Self::Alert | Self::Confirm | Self::Prompt { .. })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Dialog {
+    pub id: u64,
+    pub ask: Ask,
+    /// The page's own words.
+    pub text: String,
+    /// Where the page or frame that asks comes from.
+    pub from: String,
+    /// The page has shown one before.
+    pub again: bool,
+}
+
+/// What the user says to a [`Dialog`]. It has no `Debug`, because it can hold
+/// a password.
+pub(super) enum Said {
+    No,
+    Yes,
+    Text(String),
+    SignIn {
+        name: String,
+        password: String,
+    },
+    #[cfg_attr(windows, expect(dead_code))]
+    Files(Vec<PathBuf>),
 }
 
 /// How long the first page waits for the list.
@@ -74,6 +134,12 @@ pub(super) enum Event {
     Stopped(String),
     /// A frame in the page is at this address, or on its way there.
     Framed(String),
+    Dialog(Dialog),
+    /// This one is over, whoever answered it.
+    Answered(u64),
+    /// The page agrees that its tab closes.
+    #[cfg_attr(windows, expect(dead_code))]
+    Close,
 }
 
 /// How long an agent leads a page after its last action. Until then the page

@@ -3,6 +3,8 @@
 //! the main thread, so `tests/webview.rs` calls this without a test harness.
 #[path = "check_ads.rs"]
 mod ads;
+#[path = "check_dialogs.rs"]
+mod dialogs;
 #[path = "check_fill.rs"]
 mod fill;
 #[path = "check_show.rs"]
@@ -75,7 +77,12 @@ fn serve() -> Result<u16> {
             thread::spawn(move || -> std::io::Result<()> {
                 let mut request = BufReader::new(socket.try_clone()?).lines();
                 let line = request.next().transpose()?.unwrap_or_default();
-                while request.next().transpose()?.is_some_and(|l| !l.is_empty()) {}
+                let mut key = String::new();
+                while let Some(line) = request.next().transpose()?.filter(|l| !l.is_empty()) {
+                    if line.to_ascii_lowercase().starts_with("authorization:") {
+                        key = line;
+                    }
+                }
                 if line.starts_with("POST") {
                     // Closing with the form unread would reset the connection.
                     socket.set_read_timeout(Some(Duration::from_millis(100)))?;
@@ -83,6 +90,10 @@ fn serve() -> Result<u16> {
                 }
                 let path = line.split(' ').nth(1).unwrap_or_default();
                 let body = match path.split('?').next().unwrap_or_default() {
+                    "/private" if !key.ends_with(dialogs::KEY) => {
+                        return dialogs::refuse(&mut socket);
+                    }
+                    path if path.starts_with("/ask/") => dialogs::page(path, port),
                     path if path.starts_with("/show/") => show::page(path).unwrap_or_default(),
                     "/login" => LOGIN.to_owned(),
                     "/filled" => FILLED.to_owned(),
@@ -791,6 +802,7 @@ pub(crate) fn run() -> Result<()> {
     };
     let long = Duration::from_secs(20);
 
+    dialogs::run(&mut lab, dir.path(), &ctx).context("Dialogs")?;
     moves(&mut lab)?;
     keyboard(&mut lab)?;
     opened_page(&mut lab)?;

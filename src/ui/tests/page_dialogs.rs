@@ -1,0 +1,181 @@
+//! What a page asks the user, in the bar above it.
+use super::*;
+use crate::shared::{self, Page, Refusal, Site};
+use webview::{Ask, Dialog, Event};
+
+fn dialog(id: u64, ask: Ask, text: &str, from: &str) -> Event {
+    Event::Dialog(Dialog {
+        id,
+        ask,
+        text: text.into(),
+        from: from.into(),
+        again: id > 1,
+    })
+}
+
+fn later(app: &mut App, ctx: &Context, size: [u32; 2]) -> egui::FullOutput {
+    let t = ctx.input(|i| i.time);
+    settled(app, ctx, size, t + 0.1)
+}
+
+#[test]
+fn every_dialog_names_its_site_and_gives_the_answer_of_its_button() -> Result<()> {
+    let site = "https://asks-you.test";
+    let prompt = || Ask::Prompt {
+        default: "Anna".into(),
+    };
+    let sign = |secure, again| Ask::SignIn { secure, again };
+    for (ask, title, button, said) in [
+        (Ask::Alert, "asks-you.test says", "OK", "yes"),
+        (Ask::Confirm, "asks-you.test asks", "OK", "yes"),
+        (Ask::Confirm, "asks-you.test asks", "Cancel", "no"),
+        (prompt(), "asks-you.test asks", "OK", "Anna"),
+        (prompt(), "asks-you.test asks", "Cancel", "no"),
+        (Ask::Leave, "Leave asks-you.test?", "Leave", "yes"),
+        (Ask::Leave, "Leave asks-you.test?", "Stay", "no"),
+        (
+            sign(true, false),
+            "asks-you.test wants you to sign in",
+            "Cancel",
+            "no",
+        ),
+        (
+            Ask::Permission("use your camera"),
+            "asks-you.test wants to use your camera",
+            "Allow once",
+            "yes",
+        ),
+        (
+            Ask::Permission("use your camera"),
+            "asks-you.test wants to use your camera",
+            "Block",
+            "no",
+        ),
+        (
+            Ask::Confirm,
+            "asks-you.test asks",
+            "No more dialogs from this page",
+            "no",
+        ),
+    ] {
+        let (_dir, mut app, ctx) = app()?;
+        ctx.enable_accesskit();
+        let size = [790, 570];
+        app.dock.loaded_browser(&format!("{site}/page"));
+        settled(&mut app, &ctx, size, 0.);
+        app.dock
+            .browser_event(&ctx, dialog(2, ask.clone(), "", site));
+        let out = later(&mut app, &ctx, size);
+        label_pos(&out, title);
+        // The page stays where the user can see it.
+        assert!(app.dock.page_on_screen(), "{title}");
+        assert!(ctx.memory(|m| m.focused()).is_none(), "{title}");
+        click(&mut app, &ctx, size, label_pos(&out, button));
+        assert_eq!(app.dock.dialogs_said(), [(2, said.to_owned())], "{title}");
+        let out = later(&mut app, &ctx, size);
+        assert!(!shows(&out, title));
+    }
+    Ok(())
+}
+
+#[test]
+fn the_text_of_a_page_cannot_hide_anything_and_leaves_room_for_the_page() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let size = [790, 570];
+    app.dock.loaded_browser("https://long-text.test/");
+    settled(&mut app, &ctx, size, 0.);
+    let text = format!("Pay\u{202e}now\n{}", "many words ".repeat(180));
+    let event = dialog(1, Ask::Confirm, &text, "https://frame.long-text.test:8443");
+    app.dock.browser_event(&ctx, event);
+    let out = later(&mut app, &ctx, size);
+    label_pos(&out, "frame.long-text.test:8443 asks");
+    assert!(mentions(&out, r"Pay\u{202e}now"));
+    // The first one has no way to turn off the rest.
+    assert!(!shows(&out, "No more dialogs from this page"));
+    label_pos(&out, "Cancel");
+    assert!(app.dock.page_on_screen());
+    // A second one waits for its turn, and one that is over leaves.
+    let event = dialog(2, Ask::Alert, "second", "https://long-text.test");
+    app.dock.browser_event(&ctx, event);
+    assert!(!shows(&later(&mut app, &ctx, size), "second"));
+    app.dock.browser_event(&ctx, Event::Answered(1));
+    label_pos(&later(&mut app, &ctx, size), "second");
+    Ok(())
+}
+
+#[test]
+fn a_dialog_waits_in_its_tab_and_the_tab_says_so() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let size = [790, 570];
+    app.dock.loaded_browser("https://waits-behind.test/");
+    settled(&mut app, &ctx, size, 0.);
+    app.dock
+        .browser_event(&ctx, Event::Title("Waits behind".into()));
+    let event = dialog(1, Ask::Alert, "hello there", "https://waits-behind.test");
+    app.dock.browser_event(&ctx, event);
+    app.dock.launch(dock::Launch::Notes);
+    let out = later(&mut app, &ctx, size);
+    label_pos(&out, "Write a note…");
+    assert!(!shows(&out, "hello there"));
+    let tab = label_pos(&out, "Waits behind");
+    frame(&mut app, &ctx, size, 2., hover(tab));
+    let out = render(&mut app, &ctx, size, 4.);
+    assert!(mentions(&out, "Waiting for your answer"));
+    let out = click(&mut app, &ctx, size, tab);
+    label_pos(&out, "hello there");
+    Ok(())
+}
+
+#[test]
+fn a_password_in_a_dialog_closes_the_site_before_the_site_gets_it() -> Result<()> {
+    let locked = |site: &str| {
+        let site = Site::of(site);
+        shared::may_touch(site.as_ref(), Page::Clean) == Err(Refusal::Locked)
+    };
+    let prompt = || Ask::Prompt {
+        default: String::new(),
+    };
+    let sign = Ask::SignIn {
+        secure: false,
+        again: false,
+    };
+    for (n, (ask, text, field, secret)) in [
+        (prompt(), "Your name?", "Answer", false),
+        (prompt(), "Your password?", "Answer", true),
+        (sign, "", "Password", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (_dir, mut app, ctx) = app()?;
+        ctx.enable_accesskit();
+        let size = [790, 570];
+        let site = format!("https://dialog-password-{n}.test");
+        app.dock.loaded_browser(&site);
+        settled(&mut app, &ctx, size, 0.);
+        app.dock.browser_event(&ctx, dialog(1, ask, text, &site));
+        let out = later(&mut app, &ctx, size);
+        if field == "Password" {
+            assert!(mentions(&out, "Not encrypted"));
+        }
+        assert_eq!(
+            mentions(&out, "Agents lose access"),
+            secret && field == "Answer"
+        );
+        click(&mut app, &ctx, size, field_pos(&out, field));
+        let t = ctx.input(|i| i.time);
+        let out = frame(&mut app, &ctx, size, t + 0.1, typed("made-up-word"));
+        assert_eq!(shows(&out, "made-up-word"), !secret, "{text}");
+        assert!(!locked(&site));
+        frame(&mut app, &ctx, size, t + 0.2, vec![key(Key::Enter)]);
+        let said = app.dock.dialogs_said();
+        assert!(said.len() == 1 && said[0].1.ends_with("made-up-word"));
+        assert_eq!(locked(&site), secret, "{text}");
+        if let Some(site) = Site::of(&site) {
+            shared::let_in_again(&site);
+        }
+    }
+    Ok(())
+}

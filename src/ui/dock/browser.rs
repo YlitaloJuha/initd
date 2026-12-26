@@ -2,6 +2,7 @@ mod search;
 #[cfg(test)]
 mod tests;
 use super::annotation::{Annotation, Edit};
+use super::ask::{self, Choice};
 use super::*;
 use crate::blocklist::Cover;
 use crate::browser_tools::{Action as Task, Request};
@@ -12,7 +13,7 @@ use crate::shared::{
     outgoing::outgoing,
 };
 use crate::store::SearchEngine;
-use crate::ui::webview::{Event, Seen, Shield, WebView};
+use crate::ui::webview::{self as native, Ask, Event, Seen, Shield, WebView};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -57,7 +58,7 @@ pub(super) fn page_name(source: &str) -> String {
 }
 /// What the address bar shows at rest. The parser leaves internationalized
 /// hosts in their ASCII form, so a lookalike letter cannot pose as another.
-fn site(source: &str) -> String {
+pub(super) fn site(source: &str) -> String {
     let Ok(url) = Url::parse(source) else {
         return source.to_owned();
     };
@@ -436,6 +437,15 @@ pub(super) struct Browser {
     framed: BTreeSet<String>,
     running: Option<Running>,
     serial: u64,
+    /// What the page asks the user, the oldest first.
+    dialogs: Vec<ask::Open>,
+    /// The page agrees that its tab closes.
+    pub(super) closes: bool,
+    /// The page was on show in the last frame.
+    seen: bool,
+    /// What the page was told.
+    #[cfg(test)]
+    said: Vec<(u64, String)>,
 }
 impl Browser {
     pub(super) fn new(address: String) -> Self {
@@ -472,6 +482,11 @@ impl Browser {
             framed: BTreeSet::new(),
             running: None,
             serial: 0,
+            dialogs: vec![],
+            closes: false,
+            seen: false,
+            #[cfg(test)]
+            said: vec![],
         }
     }
     pub(super) fn preview(text: &str) -> std::io::Result<Self> {
@@ -592,6 +607,7 @@ impl Browser {
         } else if !shown {
             self.interrupt("The page was hidden during the action. Inspect before retrying.");
         }
+        self.seen = visible;
         let area = self.area.take();
         if let Some(area) = area.filter(|_| visible) {
             tooltip::keep_clear(ctx, area);
@@ -679,6 +695,9 @@ impl Browser {
                     self.framed.insert(url.origin().ascii_serialization());
                 }
             }
+            Event::Dialog(dialog) => self.asks(dialog),
+            Event::Answered(id) => self.dialogs.retain(|open| open.dialog.id != id),
+            Event::Close => self.closes = true,
             Event::Shortcut('l') => self.focus_address(),
             Event::Shortcut('w') => return Some(Action::Close),
             Event::Shortcut('t') => return Some(Action::Add),
@@ -731,6 +750,91 @@ impl Browser {
         }
         None
     }
+    fn asks(&mut self, dialog: native::Dialog) {
+        // The user has just clicked for this, so the window needs no click more.
+        if let Ask::Files {
+            many,
+            folders,
+            by_user: true,
+        } = dialog.ask
+            && self.seen
+            && let Some(view) = &self.view
+        {
+            view.choose_files(dialog.id, many, folders);
+        }
+        self.dialogs.push(ask::Open::new(dialog));
+    }
+    pub(super) fn waits(&self) -> bool {
+        !self.dialogs.is_empty()
+    }
+    pub(super) fn may_close(&self) -> bool {
+        self.view.as_ref().is_none_or(WebView::may_close)
+    }
+    /// The question of the page, for the user.
+    fn dialog(&mut self, ui: &mut Ui) {
+        let Some(open) = self.dialogs.first_mut() else {
+            return;
+        };
+        let Some(choice) = open.show(ui) else {
+            return;
+        };
+        self.answer(choice);
+        ui.ctx().request_repaint();
+    }
+    fn answer(&mut self, choice: Choice) {
+        let Some(open) = self.dialogs.first() else {
+            return;
+        };
+        let id = open.dialog.id;
+        let said = match choice {
+            Choice::Say(said) => said,
+            Choice::Never => {
+                if let Some(view) = &self.view {
+                    view.no_more_dialogs();
+                }
+                native::Said::No
+            }
+            Choice::Files => {
+                if let (Some(view), &Ask::Files { many, folders, .. }) =
+                    (&self.view, &open.dialog.ask)
+                {
+                    view.choose_files(id, many, folders);
+                }
+                return;
+            }
+        };
+        let secret = match &said {
+            native::Said::SignIn { .. } => true,
+            native::Said::Text(text) => open.secret() && !text.is_empty(),
+            _ => false,
+        };
+        if secret {
+            // Before the site can do anything with it.
+            let from = Site::of(&open.dialog.from);
+            let page = matches!(open.dialog.ask, Ask::Prompt { .. });
+            for site in from.into_iter().chain(page.then(|| self.site()).flatten()) {
+                shared::lock(site, !self.session_cookies);
+            }
+        }
+        if open.dialog.ask == Ask::Leave && matches!(said, native::Said::No) {
+            self.address = self.source.clone();
+        }
+        #[cfg(test)]
+        self.said.push((
+            id,
+            match &said {
+                native::Said::No => "no".into(),
+                native::Said::Yes => "yes".into(),
+                native::Said::Text(text) => text.clone(),
+                native::Said::SignIn { name, password } => format!("{name} {password}"),
+                native::Said::Files(_) => "files".into(),
+            },
+        ));
+        self.dialogs.remove(0);
+        if let Some(view) = &self.view {
+            view.answer(id, said);
+        }
+    }
     /// The user may be typing in the page, also a password. An action that can
     /// move the keyboard or change the page must not catch that.
     fn before_agent(&mut self) {
@@ -769,6 +873,9 @@ impl Browser {
             )
         {
             self.before_agent();
+            if let Some(view) = &self.view {
+                view.used();
+            }
         }
         self.serial += 1;
         let seq = self.serial;
@@ -1806,6 +1913,7 @@ impl Browser {
             self.settings_open = false;
         }
         if self.settings_open {
+            self.dialog(ui);
             if !self.settings(ui, app, granted) {
                 return None;
             }
@@ -1830,13 +1938,14 @@ impl Browser {
             ctx.request_repaint();
             return None;
         }
-        if !self.error.is_empty() || granted {
+        if !self.error.is_empty() || granted || self.waits() {
             ScrollArea::vertical()
                 .id_salt("browser notices")
                 .min_scrolled_height(0.)
                 // The page has to stay on show. The user may be typing in it.
                 .max_height(ui.available_height() / 2.)
                 .show(ui, |ui| {
+                    self.dialog(ui);
                     if !self.error.is_empty() {
                         ui.horizontal(|ui| {
                             if ui
@@ -1951,6 +2060,12 @@ impl Dock {
         let pane = &mut self.panes[self.selected];
         let browser = pane.tabs[pane.active].browser().expect("no browser");
         browser.fill.offered = true;
+    }
+    /// What the page on show was told since the last call.
+    pub(in crate::ui) fn dialogs_said(&mut self) -> Vec<(u64, String)> {
+        let pane = &mut self.panes[self.selected];
+        let browser = pane.tabs[pane.active].browser().expect("no browser");
+        std::mem::take(&mut browser.said)
     }
     /// Whether the native view of the tab on show has any room.
     pub(in crate::ui) fn page_on_screen(&mut self) -> bool {
