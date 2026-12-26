@@ -6,7 +6,7 @@ use crate::browser_tools::Action;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 /// `t` shows the password and `z` is where it is typed then.
-const SWAPS: [(&str, &str); 29] = [
+const SWAPS: [(&str, &str); 30] = [
     (
         "s1",
         "<div id=b><input id=a type=password name=login_pass></div><button id=t onclick=\"b.innerHTML='<input id=z name=login_pass>'\">t</button>",
@@ -109,6 +109,11 @@ const SWAPS: [(&str, &str); 29] = [
         "fixed",
         "<div style='height:0;overflow:hidden'><div style='position:fixed;left:20px;top:90px'><div id=b><input id=a type=password><i></i></div><button id=t onclick=\"b.innerHTML='<p><input id=z></p>'\">t</button></div></div>",
     ),
+    // Nor does one around the field itself.
+    (
+        "absolute",
+        "<div style='position:relative;height:120px'><div id=b style='height:0;overflow:hidden'><input id=a type=password style='position:absolute;left:0;top:30px'></div><button id=t onclick=\"b.outerHTML='<p style=margin-top:30px><input id=z></p>'\">t</button></div>",
+    ),
     // The page scrolls the first one away, and the user does not know.
     (
         "pushed",
@@ -133,7 +138,7 @@ const SWAPS: [(&str, &str); 29] = [
         "<div style='text-align:center' id=c><div id=b><input id=a type=password></div></div><button id=t onclick=\"b.innerHTML='<input id=z>';setTimeout(()=>c.style.paddingLeft='400px',50)\">t</button>",
     ),
 ];
-const OTHERS: [(&str, &str); 29] = [
+const OTHERS: [(&str, &str); 34] = [
     // The text is the user's, whatever the page says about it.
     (
         "r1",
@@ -157,6 +162,28 @@ const OTHERS: [(&str, &str); 29] = [
     (
         "mirror",
         "<input id=z><input id=a type=password><script>z.addEventListener('beforeinput',e=>{e.preventDefault();a.value+=e.data})</script>",
+    ),
+    // The first field is still there, but the user cannot get to it.
+    (
+        "shifted",
+        "<div style='overflow:clip;width:200px'><div id=r><input id=a type=password name=pw></div></div><label id=l hidden>Visible <input id=z name=pw></label><button id=t onclick=\"r.style.transform='translateX(200px)';l.hidden=false\">t</button>",
+    ),
+    (
+        "sunk",
+        "<div style='overflow:hidden;height:40px'><div id=r><input id=a type=password name=pw></div></div><label id=l hidden>Visible <input id=z name=pw></label><button id=t onclick=\"r.style.transform='translateY(60px)';l.hidden=false\">t</button>",
+    ),
+    (
+        "greyed",
+        "<div id=m style='display:none'><input id=a type=password><p id=c></p></div><button id=t onclick=\"m.style.display='';a.disabled=true;c.innerHTML='<input id=z>'\">t</button>",
+    ),
+    // The box around the first field folds.
+    (
+        "unfolds",
+        "<div id=f style='height:0;overflow:hidden'><div id=b><input id=a type=password></div></div><button id=t onclick=\"b.innerHTML='<input id=z>'\">t</button>",
+    ),
+    (
+        "folds",
+        "<div id=f style='height:40px;overflow:hidden'><input id=a type=password name=pw></div><input id=z name=pw>",
     ),
     ("kennwort", "<label>Kennwort <input id=z></label>"),
     ("passord", "<label>Passord <input id=z></label>"),
@@ -383,13 +410,28 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
         }
         lab.closed(name)?;
     }
-    for name in ["words", "carousel"] {
+    for name in ["words", "carousel", "shifted", "sunk", "greyed"] {
         lab.open(&format!("show/{name}"))?;
         lab.check(long)?;
         lab.page("t.click()")?;
         lab.enter(FIELD, "made-up-word")?;
         lab.closed(name)?;
     }
+    // What a box hides is measured again after it has changed.
+    lab.open("show/unfolds")?;
+    lab.check(long)?;
+    lab.page("f.style.height = 'auto'")?;
+    lab.check(long)?;
+    lab.page("t.click()")?;
+    lab.enter("z", "made-up-word")?;
+    lab.closed("a box that unfolds")?;
+    lab.open("show/folds")?;
+    lab.check(long)?;
+    lab.enter("z", "m")?;
+    lab.quiet("a field beside the password field")?;
+    lab.page("f.style.height = '0'")?;
+    lab.enter("", "ade-up-word")?;
+    lab.closed("a box that folds while the user types")?;
     // Keys that only the page has pressed.
     lab.open("show/type")?;
     lab.page("z.dispatchEvent(new KeyboardEvent('keydown', {key: 'm', bubbles: true, composed: true})); z.value = 'm'")?;
