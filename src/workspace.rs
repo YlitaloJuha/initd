@@ -580,7 +580,14 @@ fn clone_with(gh: &Path, remote: Remote, into: PathBuf, seconds: u64) -> Result<
         "--",
         "--filter=blob:none",
     ]);
-    gh_says(cmd, &remote.name, seconds, 64 * 1024)?;
+    gh_says(cmd, &remote.name, seconds, 64 * 1024).map_err(|e| {
+        // Git removes them only when it can end by itself. They are in the way of the next try.
+        if dest.exists() {
+            anyhow::anyhow!("{e}\nInspect {} for partial files.", dest.display())
+        } else {
+            e
+        }
+    })?;
     normalise(&dest)
 }
 
@@ -811,6 +818,30 @@ else:
             std::thread::sleep(Duration::from_millis(20));
         }
         process::quiet(&gh);
+        Ok(())
+    }
+    /// What it leaves there stops the next try.
+    #[cfg(unix)]
+    #[test]
+    fn a_clone_that_failed_halfway_names_what_it_left() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        let gh = dir.path().join("offline-gh");
+        let left = normalise(dir.path())?.join("lib");
+        let left = format!("\nInspect {} for partial files.", left.display());
+        for (first, left) in [("", ""), ("mkdir \"$4\"", &*left)] {
+            fs::write(&gh, format!("#!/bin/sh\n{first}\necho lost >&2\nexit 1\n"))?;
+            fs::set_permissions(&gh, fs::Permissions::from_mode(0o700))?;
+            let remote = Remote {
+                name: "example/lib".into(),
+                private: false,
+            };
+            let error = clone_with(&gh, remote, dir.path().into(), 30).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("gh exited with exit status: 1 · lost{left}")
+            );
+        }
         Ok(())
     }
     #[test]
