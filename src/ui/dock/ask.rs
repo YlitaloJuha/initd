@@ -186,57 +186,72 @@ impl Open {
             .any(|name| ctx.memory(|m| m.has_focus(self.id().with(name))))
     }
 
-    pub(super) fn show(&mut self, ui: &mut Ui) -> Option<Choice> {
+    /// `room` is for all of it. What does not fit scrolls above the answers.
+    pub(super) fn show(&mut self, ui: &mut Ui, room: f32) -> Option<Choice> {
+        // A low pane has more use for the words than for an edge.
+        let edge = if room < 190. { 4_i8 } else { 10 };
+        // Less the row of answers and the frame around it.
+        let room = room - 40. - 2. * f32::from(edge);
+        let rows = match self.dialog.ask {
+            Ask::Prompt { .. } => 1.,
+            Ask::SignIn { .. } => 2.,
+            _ => 0.,
+        };
+        // A long text leaves the title and the fields in sight.
+        let text = (room - 28. * (1. + rows)).clamp(40., 110.);
         let c = colors();
         let id = self.id();
         // A click for the one before must not answer this one.
         let rested = motion::rested(ui.ctx(), id, 0.4);
         let mut choice = None;
         let frame = Frame::new()
-            .inner_margin(egui::Margin::symmetric(12, 10))
+            .inner_margin(egui::Margin::symmetric(12, edge))
             .corner_radius(10.)
             .fill(c.select);
         frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing = vec2(6., 6.);
-            ui.add(egui::Label::new(RichText::new(self.title()).family(bold())).wrap());
-            // A page cannot hide anything in its text from the user.
-            let said = visible(self.dialog.text.trim(), &['\n', '\t']);
-            if !said.is_empty() {
-                ScrollArea::vertical()
-                    .id_salt(id.with("text"))
-                    .max_height(110.)
-                    .show(ui, |ui| {
-                        ui.add(egui::Label::new(said).wrap().selectable(true))
-                    });
-            }
-            if let Some((note, warn)) = self.note() {
-                let ink = if warn { c.warn } else { c.muted };
-                ui.add(egui::Label::new(label(note).color(ink)).wrap());
-            }
             let mut enter = false;
-            let [answer, user, password] = FIELDS;
-            let mut field = |ui: &mut Ui, text: &mut String, name: &str, secret: bool| {
-                let edit = TextEdit::singleline(text)
-                    .id(id.with(name))
-                    .password(secret)
-                    .hint_text(if name == answer { "" } else { name })
-                    .desired_width(f32::INFINITY);
-                let edit = ui.add(edit);
-                art::field_name(&edit, name);
-                enter |= edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            };
-            match self.dialog.ask {
-                Ask::Prompt { .. } => {
-                    let secret = self.secret();
-                    field(ui, &mut self.text, answer, secret);
+            let above = ScrollArea::vertical().id_salt(id).min_scrolled_height(0.);
+            above.max_height(room.max(0.)).show(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(self.title()).family(bold())).wrap());
+                // A page cannot hide anything in its text from the user.
+                let said = visible(self.dialog.text.trim(), &['\n', '\t']);
+                if !said.is_empty() {
+                    ScrollArea::vertical()
+                        .id_salt(id.with("text"))
+                        .max_height(text)
+                        .show(ui, |ui| {
+                            ui.add(egui::Label::new(said).wrap().selectable(true))
+                        });
                 }
-                Ask::SignIn { .. } => {
-                    field(ui, &mut self.name, user, false);
-                    field(ui, &mut self.text, password, true);
+                if let Some((note, warn)) = self.note() {
+                    let ink = if warn { c.warn } else { c.muted };
+                    ui.add(egui::Label::new(label(note).color(ink)).wrap());
                 }
-                _ => {}
-            }
+                let [answer, user, password] = FIELDS;
+                let mut field = |ui: &mut Ui, text: &mut String, name: &str, secret: bool| {
+                    let edit = TextEdit::singleline(text)
+                        .id(id.with(name))
+                        .password(secret)
+                        .hint_text(if name == answer { "" } else { name })
+                        .desired_width(f32::INFINITY);
+                    let edit = ui.add(edit);
+                    art::field_name(&edit, name);
+                    enter |= edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                };
+                match self.dialog.ask {
+                    Ask::Prompt { .. } => {
+                        let secret = self.secret();
+                        field(ui, &mut self.text, answer, secret);
+                    }
+                    Ask::SignIn { .. } => {
+                        field(ui, &mut self.name, user, false);
+                        field(ui, &mut self.text, password, true);
+                    }
+                    _ => {}
+                }
+            });
             let (no, yes) = self.buttons();
             let more = self.dialog.again && self.dialog.ask.is_message();
             ui.horizontal_wrapped(|ui| {

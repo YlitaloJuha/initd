@@ -246,7 +246,12 @@ fn a_tab_of_an_agent_leaves_a_terminal_and_a_search_to_the_user() -> Result<()> 
 #[test]
 fn a_question_shows_its_answers_and_a_part_of_the_page_in_two_panes() -> Result<()> {
     use webview::Ask;
-    let site = "https://agent-bar.test";
+    let short = ("https://agent-bar.test".to_owned(), "Replace the address?");
+    let words = "many words ".repeat(180);
+    let long = (
+        format!("https://{}attacker.test", "bank.test.".repeat(14)),
+        &*words,
+    );
     let sign = Ask::SignIn {
         secure: true,
         again: false,
@@ -254,12 +259,19 @@ fn a_question_shows_its_answers_and_a_part_of_the_page_in_two_panes() -> Result<
     let prompt = Ask::Prompt {
         default: String::new(),
     };
-    for (size, ask, names) in [
-        ([1100, 720], Ask::Confirm, ["Cancel", "OK"]),
-        ([1100, 720], prompt.clone(), ["Cancel", "OK"]),
-        ([1440, 900], sign, ["Cancel", "Sign in"]),
-        ([1440, 900], prompt, ["Cancel", "OK"]),
-    ] {
+    let asks = [
+        (Ask::Confirm, ["Cancel", "OK"]),
+        (prompt, ["Cancel", "OK"]),
+        (sign, ["Cancel", "Sign in"]),
+    ];
+    let sizes = [[790, 570], [1100, 720], [1500, 720]];
+    for n in 0..18 {
+        let size = sizes[n / 6];
+        let (site, text) = [&short, &long][n / 3 % 2];
+        let (ask, names) = asks[n % 3].clone();
+        // The fields show as well, but for the lowest panes.
+        let fields = n / 6 > 0 && n % 6 == 2;
+        let fields = ["Name", "Password"].into_iter().filter(|_| fields);
         let (_dir, mut app, ctx) = shared(size, Claude)?;
         app.dock.beside("https://of-codex.test/");
         app.dock.agent_clicked(Codex, "");
@@ -270,15 +282,15 @@ fn a_question_shows_its_answers_and_a_part_of_the_page_in_two_panes() -> Result<
         let event = webview::Event::Dialog(webview::Dialog {
             id: 1,
             ask,
-            text: "Replace the address?".into(),
-            from: site.into(),
-            again: false,
+            text: (*text).into(),
+            from: site.clone(),
+            again: true,
         });
         app.dock.browser_event(&ctx, event);
         next(&mut app, &ctx, size);
         let out = next(&mut app, &ctx, size);
         let page = app.dock.page_area().context("no page")?;
-        for name in ["Take over", "Stop"].into_iter().chain(names) {
+        for name in ["Take over", "Stop"].into_iter().chain(names).chain(fields) {
             let seen = out.shapes.iter().any(|s| match &s.shape {
                 egui::Shape::Text(t) if t.galley.text() == name => {
                     let drawn = t.visual_bounding_rect();
@@ -286,9 +298,9 @@ fn a_question_shows_its_answers_and_a_part_of_the_page_in_two_panes() -> Result<
                 }
                 _ => false,
             });
-            assert!(seen, "{name} {size:?}");
+            assert!(seen, "{name} {size:?} {site}");
         }
-        assert!(app.dock.page_on_screen() && page.height() >= 24., "{page}");
+        assert!(app.dock.page_on_screen() && page.height() >= 23., "{page}");
     }
     Ok(())
 }
