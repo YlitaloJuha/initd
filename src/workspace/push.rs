@@ -900,7 +900,6 @@ mod tests {
             shop.git(&["remote", "set-url", "--add", "--push", "work", address])?;
         }
         assert!(shop.why().contains("several push addresses"));
-        shop.git(&["remote", "remove", "work"])?;
         // Git still pushes to all addresses in such a file, and does not list the remote.
         let old = shop.root.join(".git/remotes");
         fs::create_dir(&old)?;
@@ -912,6 +911,7 @@ mod tests {
         assert_eq!((&*plan.place(), &*plan.address), ("old/main", "../fork"));
         fs::remove_file(old.join("old"))?;
         shop.git(&["config", "--unset", "branch.main.remote"])?;
+        shop.git(&["remote", "remove", "work"])?;
         assert!(shop.why().contains("This repository has no remote."));
         // The settings for all repositories can name a remote that this one does not have.
         let global = shop.dir.join("global");
