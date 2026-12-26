@@ -557,11 +557,18 @@ fn a_written_comment_on_a_quote_outlives_another_selection_and_scrolls_with_its_
     };
     // Next to the message box there is only room above the text.
     let out = rest(&mut app);
-    let (low, _) = text_rect(&out, "Line 60 ");
+    let (low, _) = text_rect(&out, "Line 59 ");
     let out = mark(&mut app, low);
     click(&mut app, &ctx, size, label_pos(&out, "Quote"));
     let out = rest(&mut app);
-    assert!(label_pos(&out, "Cancel").y < low.top());
+    let marked = out.shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Vec(v) if matches!(v.last(), Some(egui::Shape::Text(_))) => {
+            Some(v[0].visual_bounding_rect())
+        }
+        _ => None,
+    });
+    let bottom = label_pos(&out, "Cancel").y + 24.;
+    assert!(bottom < marked.unwrap().top(), "{bottom} {marked:?}");
     let t = ctx.input(|i| i.time);
     frame(&mut app, &ctx, size, t + 0.1, vec![key(Key::Escape)]);
 
