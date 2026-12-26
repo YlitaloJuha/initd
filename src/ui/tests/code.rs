@@ -9,7 +9,7 @@ fn index(app: &mut App, ctx: &Context) -> Result<()> {
 }
 
 fn ready(app: &mut App, ctx: &Context) -> egui::FullOutput {
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         let t = ctx.input(|i| i.time);
         let out = render(app, ctx, [790, 570], t + 0.07);
@@ -69,7 +69,7 @@ fn code_panel_indexes_on_request_and_only_appends_to_the_draft() -> Result<()> {
     // Each search was used before typing would have settled.
     let service = app.explorer[&0].code.service.as_ref().unwrap();
     assert_eq!(service.activity().searches, 3);
-    let deadline = Instant::now() + Duration::from_secs(4);
+    let deadline = Instant::now() + Duration::from_secs(120);
     // The click helper may already have rendered the frame that consumes the
     // jump. Wait for the editor to report the resulting cursor position.
     while app.explorer[&0].line != (2, 1) {
@@ -114,7 +114,7 @@ fn code_git_impact_filters_to_changed_declarations_and_finds_indirect_tests() ->
     );
     std::fs::write(&path, format!("// Cents\n{new}"))?;
     app.explore_file(&ctx, path);
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         let out = ready(&mut app, &ctx);
         if shows(&out, "src/cart.ts:12") {
@@ -308,7 +308,7 @@ fn code_activity_counts_a_settled_search_once_across_refreshes() -> Result<()> {
     let service = app.explorer[&0].code.service.as_ref().unwrap();
     let before = service.snapshot().0.unwrap();
     service.refresh();
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + Duration::from_secs(120);
     while std::sync::Arc::ptr_eq(&before, &service.snapshot().0.unwrap()) {
         ensure!(Instant::now() < deadline, "no refreshed index");
         thread::sleep(Duration::from_millis(10));

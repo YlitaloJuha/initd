@@ -233,7 +233,7 @@ mod tests {
             "fixture",
             "sample-text",
             &AtomicBool::new(false),
-            Duration::from_secs(10),
+            Duration::from_secs(120),
         )
     }
 

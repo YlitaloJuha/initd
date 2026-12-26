@@ -242,6 +242,10 @@ impl WebView {
         self.state.focus_parent();
     }
 
+    /// Something else in initd has the focus. Nothing here keeps a page from
+    /// taking the keyboard back.
+    pub(in crate::ui) fn stay_away(&self) {}
+
     /// Before an agent acts here: neither its action nor a page that comes of
     /// it gets what the user is typing.
     pub(in crate::ui) fn before_agent(&self) {

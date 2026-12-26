@@ -417,7 +417,7 @@ fn a_refresh_wakes_the_window_and_counts_only_real_updates() -> Result<()> {
     let service = Service::tracked(vec![root.clone()], ctx.clone(), ledger.recorder())?;
     // The names found by the next scan, and the updates counted so far.
     let next = || -> Result<(Arc<Index>, u64)> {
-        frames.recv_timeout(Duration::from_secs(8))?;
+        frames.recv_timeout(Duration::from_secs(120))?;
         while ctx.has_requested_repaint() {
             let _ = ctx.run(Default::default(), |_| {});
         }

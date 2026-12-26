@@ -45,7 +45,7 @@ impl Move {
             from: 0.,
             to: 1.,
             since: Some(ctx.input(|i| i.time)),
-            lasts,
+            lasts: if on(ctx) { lasts } else { 0. },
         }
     }
 
@@ -54,8 +54,11 @@ impl Move {
         self.since.map_or(0., |since| (now - since) as f32)
     }
 
+    /// Also under Reduce motion it has not moved in its first frame. The picture of what was there
+    /// before is taken then.
     fn done(&self, ctx: &Context) -> bool {
-        self.from == self.to || self.passed(ctx) >= self.lasts || !on(ctx)
+        let passed = self.passed(ctx);
+        self.from == self.to || passed >= self.lasts || !on(ctx) && passed > 0.
     }
 
     pub fn at(&self, ctx: &Context) -> f32 {

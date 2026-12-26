@@ -499,7 +499,9 @@ pub(in crate::ui) fn watch(ctx: &Context, input: &mut RawInput) {
         let guard = &mut stage.guard;
         if std::mem::take(&mut guard.new) {
             guard.clicks = guard.clicks.max(now.next_up());
-            guard.keys = guard.keys.max(now.next_up());
+            if !guard.near {
+                guard.keys = guard.keys.max(now.next_up());
+            }
         }
         let mut events = std::mem::take(&mut guard.later);
         events.append(&mut input.events);
@@ -552,9 +554,10 @@ impl Guard {
             return;
         }
         let replaced = self.question.is_some() || unasked;
-        // It came with the answer, and was for the same question.
+        // It came with the answer, and was for the same question. egui still has to hear of a
+        // button that goes up.
         self.later
-            .retain(|event| !answers(event) && !presses(event));
+            .retain(|event| !chooses(event) && !presses(event));
         self.begun = self.question.is_some() && ctx.input(|i| i.pointer.any_down());
         self.question = question;
         let time = ctx.input(|i| i.time);
@@ -571,20 +574,23 @@ impl Guard {
         down.retain(|old| self.down.iter().all(|new| new.key != old.key));
         self.down.extend(down);
         self.near = !replaced;
-        self.new = replaced && question.is_some();
+        self.new = question.is_some();
         if question.is_none() {
             // Whatever is behind it hears everything at once.
             (self.clicks, self.keys) = (time, time);
             return;
         }
+        // Of what is behind it now.
+        Popup::close_all(ctx);
         if replaced {
             (self.clicks, self.keys) = (time + PAUSE, time + PAUSE);
-            ctx.request_repaint();
         } else {
             // The second click of a double-click on what has opened it.
             self.clicks = self.pressed.map_or(time, |(pressed, _)| pressed + PAUSE);
             self.keys = time;
         }
+        // Without a frame soon, what the next one hears did not come during this one.
+        ctx.request_repaint();
         // These came before it was there.
         ctx.input_mut(|i| i.events.retain(|event| !chooses(event)));
     }

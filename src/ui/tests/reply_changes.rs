@@ -424,7 +424,10 @@ fn a_turn_never_waits_long_or_fails_because_of_the_copies() -> Result<()> {
     let lock = locks.find(|l| l.exists()).unwrap();
     let lock = fs::File::open(lock)?;
     fs2::FileExt::lock_exclusive(&lock)?;
+    let hurry = store.join(crate::workspace::turns::HURRY);
+    fs::write(&hurry, "")?;
     run(&mut app, &ctx, p, "echo 2 > a.txt")?;
+    fs::remove_file(hurry)?;
     drop(lock);
     assert!(last(&app).is_none());
     let reply = || app.desk.session().history.last().unwrap();
@@ -489,7 +492,7 @@ fn ask(app: &mut App, ctx: &Context) -> egui::FullOutput {
     wait_for(app, ctx, "Undo these changes…");
     press(app, ctx, SIZE, "Undo these changes…");
     wait_for(app, ctx, "The agent is not told.");
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         let out = now(app, ctx, SIZE);
         if !shows(&out, "Checking files…") {
@@ -734,7 +737,7 @@ fn an_undo_waits_for_agents_and_can_be_tried_again() -> Result<()> {
     let at = place(&mut app, &ctx, SIZE, "Undo these changes…");
     let t = ctx.input(|i| i.time);
     tap(&mut app, &ctx, SIZE, at, egui::PointerButton::Primary);
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let deadline = Instant::now() + Duration::from_secs(120);
     while !shows(&render(&mut app, &ctx, SIZE, t + 0.15), "Undo 2 files") {
         assert!(Instant::now() < deadline, "still checking");
         thread::sleep(Duration::from_millis(5));

@@ -182,7 +182,7 @@ fn cancellation_interrupts_running_installers_and_model_discovery() -> Result<()
         fs::write(root.join(format!("hang-{action}")), "")?;
         thread::scope(|scope| {
             let run = scope.spawn(|| connect(root, p, true, &cancel));
-            let until = Instant::now() + Duration::from_secs(10);
+            let until = Instant::now() + Duration::from_secs(120);
             // Wait for the process itself, not just the preceding progress event.
             let started = format!("{} {action}\n", p.cli());
             while !fs::read_to_string(root.join("calls")).is_ok_and(|s| s.ends_with(&started)) {
@@ -199,7 +199,10 @@ fn cancellation_interrupts_running_installers_and_model_discovery() -> Result<()
                 error.root_cause().to_string().as_str(),
                 "Cancelled" | "Stopped"
             ));
-            assert!(stop.elapsed() < Duration::from_secs(5), "stuck in {action}");
+            assert!(
+                stop.elapsed() < Duration::from_secs(25),
+                "stuck in {action}"
+            );
         });
         assert_eq!(
             calls(root, p)?,

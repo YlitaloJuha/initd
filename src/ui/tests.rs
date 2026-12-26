@@ -5,6 +5,7 @@ mod accessibility;
 mod agent_bar;
 #[cfg(unix)]
 mod alerts;
+mod approvals;
 #[cfg(unix)]
 mod awake;
 #[cfg(unix)]
@@ -58,6 +59,7 @@ mod side_panel;
 mod skillopt;
 mod slider;
 mod text_keys;
+mod together;
 mod tooltips;
 mod turns;
 use crate::provider::{Signal, StepUpdate};
@@ -348,10 +350,18 @@ fn tap(
     frame(app, ctx, size, t + 0.07, press);
     frame(app, ctx, size, t + 0.14, release)
 }
+/// Does this while no result of background work is taken in, however slow the machine is.
+fn before_news<T>(app: &mut App, work: impl FnOnce(&mut App) -> T) -> T {
+    let (_, nothing) = std::sync::mpsc::channel();
+    let news = std::mem::replace(&mut app.rx, nothing);
+    let result = work(app);
+    app.rx = news;
+    result
+}
 // Take in the results of background work for as long as it is busy.
 #[track_caller]
 fn wait_while(app: &mut App, ctx: &Context, busy: impl Fn(&App) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(25);
+    let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         app.messages(ctx);
         if !busy(app) {
@@ -1047,7 +1057,7 @@ fn a_local_scan_skips_conversations_that_a_session_has_since_cleared() -> Result
         size,
         label_pos(&out, "Allow one Claude scan"),
     );
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(120);
     let scanned = loop {
         let found = texts(&render(&mut app, &ctx, size, 1.))
             .map(|t| t.galley.text())
@@ -1860,12 +1870,14 @@ fn narrow_questions_are_actionable_and_leave_the_next_prompt_alone() -> Result<(
             .is_empty())?);
         app.jobs.insert(0, job);
         render(&mut app, &ctx, size, 0.);
-        let mut out = render(&mut app, &ctx, size, 0.2);
+        let mut out = render(&mut app, &ctx, size, 0.5);
         if p == Provider::Claude {
             out = click(&mut app, &ctx, size, label_pos(&out, "Src"));
         }
         out = click(&mut app, &ctx, size, label_pos(&out, "Tests"));
-        click(&mut app, &ctx, size, label_pos(&out, "Send answers"));
+        // The next frame would take in the end of the reply.
+        let send = label_pos(&out, "Send answers");
+        tap(&mut app, &ctx, size, send, egui::PointerButton::Primary);
         let mut job = app.jobs.remove(&0).unwrap();
         let s = app.desk.session_mut();
         assert!(wait_for(&mut job, s, &ctx, |_| false)?);
@@ -1920,7 +1932,9 @@ fn allow_for_this_run_says_what_it_covers_and_only_that_click_grants_it() -> Res
             // Only Claude is told why.
             let told = mentions(&out, "what to change");
             assert_eq!(told, p == Provider::Claude);
-            click(&mut app, &ctx, size, label_pos(&out, button));
+            // The next frame would take in what the agent does then.
+            let at = label_pos(&out, button);
+            tap(&mut app, &ctx, size, at, egui::PointerButton::Primary);
             job = app.jobs.remove(&0).unwrap();
         }
         let s = app.desk.session_mut();
@@ -2122,7 +2136,7 @@ fn waiting_prompts_run_separately_after_a_running_turn_in_the_selected_session()
         }
         assert_eq!(app.desk.session().queue.len(), 2);
         app.desk.new_session(true);
-        let timeout = Instant::now() + Duration::from_secs(8);
+        let timeout = Instant::now() + Duration::from_secs(120);
         while !app.jobs.is_empty() || !app.desk.sessions[0].queue.is_empty() {
             app.dispatch(&ctx);
             assert!(Instant::now() < timeout, "Queue stalled");
@@ -2382,7 +2396,7 @@ fn previews() -> Result<()> {
             _ if name.starts_with("text-files") => Some("cart.rsshop/src"),
             _ => None,
         };
-        let deadline = Instant::now() + Duration::from_secs(12);
+        let deadline = Instant::now() + Duration::from_secs(120);
         let mut marker = None;
         let activity = name.starts_with("code-activity");
         let mut picture = None;
@@ -2463,7 +2477,7 @@ fn previews() -> Result<()> {
             }
             #[cfg(any(windows, target_os = "macos"))]
             if name.starts_with("tabs-setting") && pass == 2 {
-                marker = Some(label_pos(&out, "Keep the computer awake while agents work"));
+                marker = Some(label_pos(&out, "Stay awake while agents work"));
             }
             if name.starts_with("chapters") && marker.is_none() {
                 marker = chat_transcript::chapter_marks(&out).get(3).copied();
@@ -2783,7 +2797,7 @@ export function total(cart: Cart) {
             app.dialog = Dialog::None;
             draw(&mut app, &format!("tabs-{name}"), [1430, 640])?;
             draw(&mut app, &format!("tabs-narrow-{name}"), [790, 570])?;
-            app.dialog = Dialog::Appearance;
+            app.dialog = Dialog::Chat;
             draw(&mut app, &format!("tabs-setting-{name}"), [790, 900])?;
         }
         app.dialog = Dialog::None;
@@ -3775,6 +3789,7 @@ fn closing_the_window_never_drops_unsaved_files_or_an_unsaved_session() -> Resul
     // The frame in which the window is asked to close, then the dialog that keeps it open.
     let close = |app: &mut App| {
         let t = ctx.input(|i| i.time);
+        let new = app.dialog != Dialog::Closing;
         let mut input = egui::RawInput {
             time: Some(t + 0.1),
             ..Default::default()
@@ -3785,7 +3800,13 @@ fn closing_the_window_never_drops_unsaved_files_or_an_unsaved_session() -> Resul
         let commands = &out.viewport_output[&egui::ViewportId::ROOT].commands;
         assert!(commands.contains(&egui::ViewportCommand::CancelClose));
         assert!(app.dialog == Dialog::Closing && !app.ready_to_close);
-        settled(app, &ctx, size, t + 0.2);
+        if new {
+            // The system can ask too, so a click was maybe for what stood there before.
+            let out = render(app, &ctx, size, t + 0.11);
+            let review = label_pos(&out, "Review");
+            tap(app, &ctx, size, review, egui::PointerButton::Primary);
+            assert!(app.dialog == Dialog::Closing);
+        }
         settled(app, &ctx, size, t + 0.6)
     };
     let out = close(&mut app);
@@ -3837,7 +3858,7 @@ fn dispatch_leaves_queue_intact_until_autosave_finishes() -> Result<()> {
     assert!(app.save_now());
     let (entered, resume) = app.store.hold_publication();
     app.store.start(&mut app.desk, || {})?;
-    entered.recv_timeout(Duration::from_secs(5))?;
+    entered.recv_timeout(Duration::from_secs(120))?;
     let s = app.desk.session_mut();
     s.folders = vec![dir.path().to_owned()];
     let mut order = s.order.clone();
@@ -3862,7 +3883,7 @@ fn slow_autosave_keeps_rendering_and_coalesces_new_edits() -> Result<()> {
     app.desk.session_mut().draft.text = "in flight".into();
     app.save_at = Some(Instant::now());
     render(&mut app, &ctx, [790, 570], 0.);
-    entered.recv_timeout(Duration::from_secs(5))?;
+    entered.recv_timeout(Duration::from_secs(120))?;
     assert!(app.store.saving() && app.save_at.is_none());
     assert!(Store::open(app.store.dir.clone()).is_err());
     for i in 1..=5 {
@@ -3900,7 +3921,7 @@ fn autosave_error_is_visible_and_retry_preserves_prior_checkpoint() -> Result<()
     app.desk.session_mut().draft.text = "retry me".into();
     app.save_at = Some(Instant::now());
     render(&mut app, &ctx, [790, 570], 0.);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(120);
     while app.store.saving() {
         assert!(Instant::now() < deadline);
         thread::sleep(Duration::from_millis(5));

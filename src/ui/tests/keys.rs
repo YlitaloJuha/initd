@@ -224,7 +224,7 @@ pub(super) fn focus(app: &mut App, ctx: &Context, k: Key, mods: Modifiers) -> St
         .to_owned()
 }
 
-fn approval(id: u64) -> Signal {
+pub(super) fn approval(id: u64) -> Signal {
     let mut ask = provider::interaction::Request::questionnaire(vec![]);
     ask.id = id;
     ask.detail = format!("Command {id}");

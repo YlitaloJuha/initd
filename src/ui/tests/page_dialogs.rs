@@ -248,7 +248,7 @@ fn a_password_in_a_dialog_closes_the_site_before_the_site_gets_it() -> Result<()
         assert!(said.len() == 1 && said[0].1.ends_with("made-up-word"));
         assert_eq!(locked(&site), secret, "{text}");
         if let Some(site) = Site::of(&site) {
-            shared::let_in_again(&site);
+            shared::let_in_again(&site, true);
         }
     }
     Ok(())

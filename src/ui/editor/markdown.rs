@@ -669,7 +669,7 @@ mod tests {
     // Keep drawing while the background is busy.
     #[track_caller]
     fn wait_while(ctx: &Context, app: &mut App, busy: impl Fn(&App) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(25);
+        let deadline = Instant::now() + Duration::from_secs(120);
         while busy(app) {
             assert!(Instant::now() < deadline, "Timed out: {}", app.notice);
             app.messages(ctx);

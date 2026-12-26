@@ -10,7 +10,7 @@ use objc2::{
 };
 use objc2_app_kit::{NSApplication, NSEvent, NSMenu, NSMenuItem};
 use objc2_app_kit::{NSMenuDidBeginTrackingNotification, NSMenuDidEndTrackingNotification};
-use objc2_foundation::{NSNotificationCenter, NSURL};
+use objc2_foundation::{NSNotificationCenter, NSURL, NSURLRequest};
 use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
 use std::{
     cell::{Cell, RefCell},
@@ -19,7 +19,7 @@ use std::{
 
 const PAGE: &str = r#"<!doctype html><title>made up</title>
 <input id=user autocomplete=username><input id=pass type=password><input id=mail name=email>
-<input id=note><textarea id=text></textarea>
+<input id=note><textarea id=text></textarea><input id=fixed autocomplete=username readonly>
 <iframe id=same></iframe><script>same.contentDocument.write("<input type=password>")</script>
 <iframe id=other src="data:text/html,<input id=pass type=password><script>addEventListener('focus',()=>pass.focus())</script>"></iframe>"#;
 
@@ -179,6 +179,8 @@ impl Lab {
         self.view.focus_parent();
         self.rest(Duration::from_millis(150));
         self.view.choose_login([10, 10, 40, 40]);
+        // The chat may still have the focus of initd in the next frame.
+        self.view.stay_away();
         // Not while the click is still being handled.
         assert!(SHOWN.with_borrow(Vec::is_empty));
         let _ = self.until("a menu", |lab| {
@@ -247,6 +249,8 @@ pub(super) fn run(lab: &mut Lab, dir: &Path, view: WebView) -> Result<()> {
         ("pass", true),
         ("text", false),
         ("mail", true),
+        ("fixed", false),
+        ("user", true),
         (
             "document.body.appendChild(document.createElement('input'))",
             false,
@@ -273,7 +277,7 @@ pub(super) fn run(lab: &mut Lab, dir: &Path, view: WebView) -> Result<()> {
     // The login arrives the way the system enters text.
     ensure!(lab.choose(true).len() == 1 && lab.choosing(), "chosen");
     let shop = Site::of(page).unwrap();
-    shared::let_in_again(&shop);
+    shared::let_in_again(&shop, true);
     lab.enter("", "made-up-word")?;
     lab.until("a filled password", |lab| !lab.choosing())?;
     ensure!(lab.said.last() == Some(&true), "a fill was not noticed");
@@ -348,6 +352,13 @@ pub(super) fn run(lab: &mut Lab, dir: &Path, view: WebView) -> Result<()> {
     lab.loaded()?;
     ensure!(!lab.choosing() && !lab.offered(), "another page");
     ensure!(!focused_in(lab), "the new page has the keyboard");
+
+    // One that crashed never said that its field is gone.
+    let login = &lab.view.delegate.ivars().login;
+    login.replace(Some("a page that crashed".into()));
+    load(&lab.view.view, page, PAGE);
+    lab.loaded()?;
+    ensure!(!lab.offered(), "the field of a page that crashed");
 
     // An agent acts while the user types, and the page wants the keyboard.
     let chat = eframe::egui::Id::new("chat field");
@@ -551,7 +562,37 @@ pub(super) fn run(lab: &mut Lab, dir: &Path, view: WebView) -> Result<()> {
             "{one:?} {two:?}"
         );
     }
+    // Tab leads out of the page as well, and the page does not take it back.
+    lab.view.enter();
+    lab.page("pass.focus()")?;
+    ensure!(focused_in(lab), "the page has no keyboard");
+    unsafe { ours.setNextKeyView(Some(&plain)) };
+    window.selectKeyViewFollowingView(&ours);
+    ensure!(holds_keyboard(&plain), "Tab stays in the page");
+    lab.page("note.focus()")?;
+    lab.rest(Duration::from_millis(250));
+    ensure!(!focused_in(lab), "the page took the keyboard back");
     plain.removeFromSuperview();
+
+    // After Back the field still has the keyboard, and the key button returns.
+    // WebKit keeps the page, so it asks nobody for it. If it ever did, this
+    // server has no answer, and nothing leaves this Mac.
+    ads::through(&lab.view, lab.port)?;
+    let visit = |lab: &mut Lab, address: &str| {
+        let url = NSURL::URLWithString(&NSString::from_str(address)).context("address")?;
+        let html = NSString::from_str(PAGE);
+        let request = NSURLRequest::requestWithURL(&url);
+        unsafe { ours.loadSimulatedRequest_responseHTMLString(&request, &html) };
+        lab.loaded()
+    };
+    visit(lab, page)?;
+    lab.select("pass", true)?;
+    visit(lab, "https://login.shop.example/next")?;
+    ensure!(!lab.offered(), "the field of the page before");
+    lab.view.back();
+    lab.loaded()?;
+    ensure!(lab.opened == page, "Back opened {}", lab.opened);
+    lab.until("the field after Back", Lab::offered)?;
     Ok(())
 }
 

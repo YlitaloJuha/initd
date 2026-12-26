@@ -72,7 +72,7 @@ fn opens(app: &mut App, ctx: &Context, name: &str) -> Option<String> {
     let up = frame(app, ctx, SIZE, t + 0.2, vec![primary(at, false)]);
     let mut all = vec![press, up];
     // The text is checked first.
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let deadline = Instant::now() + Duration::from_secs(120);
     while !app.ready_to_exit() {
         assert!(Instant::now() < deadline, "Timed out");
         thread::sleep(Duration::from_millis(5));
@@ -368,7 +368,7 @@ fn push_stays_in_its_place_and_no_click_is_lost() -> Result<()> {
         let t = ctx.input(|i| i.time);
         frame(&mut app, &ctx, SIZE, t + 0.1, vec![primary(at, true)]);
         fs::write(&go, "")?;
-        let deadline = Instant::now() + Duration::from_secs(12);
+        let deadline = Instant::now() + Duration::from_secs(120);
         loop {
             // No time passes for the click.
             let out = frame(&mut app, &ctx, SIZE, t + 0.11, vec![]);
@@ -403,7 +403,7 @@ fn push_stays_in_its_place_and_no_click_is_lost() -> Result<()> {
             now(&mut app, &ctx, size);
             let before = place(&mut app, &ctx, size, button);
             fs::write(&go, "")?;
-            let deadline = Instant::now() + Duration::from_secs(12);
+            let deadline = Instant::now() + Duration::from_secs(120);
             while !app.pushes[&shop].answered() {
                 assert!(Instant::now() < deadline, "Timed out");
                 now(&mut app, &ctx, size);

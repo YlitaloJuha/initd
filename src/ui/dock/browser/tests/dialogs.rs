@@ -206,7 +206,7 @@ fn a_dialog_of_a_closed_site_or_frame_reaches_no_agent() {
             assert_eq!(asked.answer(), Err(Refusal::Filled.to_string()));
         }
     }
-    shared::let_in_again(&site(closed));
+    shared::let_in_again(&site(closed), true);
 }
 
 #[test]
@@ -325,5 +325,5 @@ fn an_agent_hears_that_a_site_on_its_way_wants_a_sign_in() {
     tab.send(CLEAN);
     let error = tab.ask(Task::Inspect).answer().unwrap_err();
     assert_eq!(error, before);
-    shared::let_in_again(&site(from));
+    shared::let_in_again(&site(from), true);
 }

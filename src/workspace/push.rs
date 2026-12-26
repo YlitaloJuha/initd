@@ -444,25 +444,30 @@ fn look_with(root: &Path, want: &Want, env: Env, stop: &AtomicBool) -> Result<Lo
     };
     let own = |key: &str| get(&["--get", &format!("branch.{branch}.{key}")]);
     let remotes = git.read(&["remote"], 10)?;
-    let remotes: Vec<_> = remotes.lines().map(str::to_owned).collect();
     let follows = own("remote");
     // The same order as Git's. A remote named "." is this repository itself.
     let push = own("pushRemote").or_else(|| get(&["--get", "remote.pushDefault"]));
     let named = [push, follows.clone()];
     let remote = match named.into_iter().flatten().find(|r| r != ".") {
         Some(remote) => remote,
-        None => match &remotes[..] {
-            [] => bail!(
-                "This repository has no remote. Add one in a terminal, then look again.\n\
-                 git remote add origin <address>"
-            ),
-            [one] => one.clone(),
-            many if many.iter().any(|r| r == "origin") => "origin".into(),
-            many => match want.remote.clone().filter(|r| many.contains(r)) {
-                Some(chosen) => chosen,
-                None => return Ok(Look::Remotes(branch, remotes)),
-            },
-        },
+        None => {
+            // A setting for every repository, such as remote.origin.prune, brings a name that has
+            // no address here.
+            let here = |name: &&str| git.read(&["remote", "get-url", "--", name], 10).is_ok();
+            let remotes: Vec<_> = remotes.lines().filter(here).map(str::to_owned).collect();
+            match &remotes[..] {
+                [] => bail!(
+                    "This repository has no remote. Add one in a terminal, then look again.\n\
+                     git remote add origin <address>"
+                ),
+                [one] => one.clone(),
+                many if many.iter().any(|r| r == "origin") => "origin".into(),
+                many => match want.remote.clone().filter(|r| many.contains(r)) {
+                    Some(chosen) => chosen,
+                    None => return Ok(Look::Remotes(branch, remotes)),
+                },
+            }
+        }
     };
     let upstream = own("merge")
         .filter(|_| follows.as_ref() == Some(&remote))
@@ -895,7 +900,6 @@ mod tests {
             shop.git(&["remote", "set-url", "--add", "--push", "work", address])?;
         }
         assert!(shop.why().contains("several push addresses"));
-        shop.git(&["remote", "remove", "work"])?;
         // Git still pushes to all addresses in such a file, and does not list the remote.
         let old = shop.root.join(".git/remotes");
         fs::create_dir(&old)?;
@@ -907,7 +911,22 @@ mod tests {
         assert_eq!((&*plan.place(), &*plan.address), ("old/main", "../fork"));
         fs::remove_file(old.join("old"))?;
         shop.git(&["config", "--unset", "branch.main.remote"])?;
+        shop.git(&["remote", "remove", "work"])?;
         assert!(shop.why().contains("This repository has no remote."));
+        // The settings for all repositories can name a remote that this one does not have.
+        let global = shop.dir.join("global");
+        fs::write(&global, "[remote \"origin\"]\n\tprune = true\n")?;
+        let mut env = own_git::shell();
+        env.push(("GIT_CONFIG_GLOBAL", global.into()));
+        let look = || look_with(&shop.root, &Want::default(), env.clone(), &false.into());
+        let why = look().unwrap_err().to_string();
+        assert!(why.contains("This repository has no remote."), "{why}");
+        shop.git(&["remote", "add", "company", "../fork"])?;
+        let found = look()?;
+        assert!(
+            matches!(&found, Look::Ready(plan) if plan.place() == "company/main"),
+            "{found:?}"
+        );
         Ok(())
     }
 

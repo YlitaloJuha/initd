@@ -193,7 +193,7 @@ fn a_new_tab_goes_again_if_the_user_says_no() {
     panel.desk.sessions[0].order.profiles[0].mode = FREE[0].into();
     assert!(panel.ask(Claude, open(url)).answer().is_err());
     assert_eq!(panel.dock.panes[0].tabs.len(), 1);
-    shared::let_in_again(&Site::of(url).unwrap());
+    shared::let_in_again(&Site::of(url).unwrap(), true);
     // Nobody would see it.
     for hidden in [true, false] {
         panel.front = !hidden;
@@ -285,7 +285,7 @@ fn the_list_says_nothing_of_pages_that_an_agent_may_not_read() {
     assert_eq!(list[1]["title"], "Title 1");
     assert!(list[2]["closed"] == true && list[2]["title"].is_null());
     assert!(panel.questions.is_empty());
-    shared::let_in_again(&Site::of(&names[2]).unwrap());
+    shared::let_in_again(&Site::of(&names[2]).unwrap(), true);
 }
 
 #[test]
@@ -435,5 +435,5 @@ fn a_page_behind_another_can_be_read_and_never_used() {
     shared::lock(site.clone(), false);
     assert!(panel.ask(Claude, Task::Inspect).answer().is_err());
     assert!(shared::may_touch(Some(&site), Page::Clean).is_err());
-    shared::let_in_again(&site);
+    shared::let_in_again(&site, true);
 }

@@ -242,7 +242,8 @@ fn row(ui: &mut Ui, c: &Comment, here: bool, locked: bool) -> Option<Go> {
             c.lines.name()
         );
         let delete = ui.add_enabled_ui(!locked, |ui| Icon::Close.button(ui, 24., false, &hint));
-        if delete.inner.clicked() {
+        // The next one is in this place for the second click of a double-click.
+        if delete.inner.clicked() && !repeated(ui) {
             go = Some(Go::Delete(c.id));
         }
     });

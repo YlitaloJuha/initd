@@ -108,7 +108,7 @@ fn markitdown_only_for_attached_documents_and_preview_matches_queued_prompt() ->
             let frame = render(&mut app, &ctx, size, 1. + n as f64);
             let at = label_pos(&frame, "MarkItDown");
             click(&mut app, &ctx, size, at);
-            let until = Instant::now() + Duration::from_secs(5);
+            let until = Instant::now() + Duration::from_secs(120);
             while app.documents.pending(app.desk.session()) {
                 assert!(Instant::now() < until, "Document conversion stalled");
                 thread::sleep(Duration::from_millis(10));

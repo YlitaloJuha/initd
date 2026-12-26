@@ -1,4 +1,6 @@
 mod bar;
+#[cfg(all(target_os = "macos", debug_assertions))]
+pub(super) mod check;
 mod search;
 #[cfg(test)]
 mod tests;
@@ -444,8 +446,12 @@ pub(super) struct Browser {
     loading: bool,
     error: String,
     area: Option<Rect>,
-    /// The user has opened an address in this frame.
-    user_opens: bool,
+    /// What the user pressed in this frame is for the page: it opens an address
+    /// or the list of logins.
+    opens: bool,
+    /// What the user opened the address with, while it still has the focus of
+    /// egui. Never a field, where the user may go on typing.
+    from: Option<egui::Id>,
     #[cfg(target_os = "macos")]
     fill: Fill,
     /// How often an agent's action took the keyboard from the page.
@@ -482,7 +488,7 @@ pub(super) struct Browser {
     /// The user has used this tab.
     pub(super) touched: bool,
     /// An agent asked for this tab, and no page is on its way yet.
-    opens: bool,
+    fresh: bool,
     /// The first page of an agent, until there is a view for it.
     first: Option<(Agent, std::sync::Weak<()>, String)>,
     /// This agent would like the user to see the tab.
@@ -524,7 +530,8 @@ impl Browser {
             loading: false,
             error: String::new(),
             area: None,
-            user_opens: false,
+            opens: false,
+            from: None,
             #[cfg(target_os = "macos")]
             fill: Fill::default(),
             #[cfg(test)]
@@ -549,7 +556,7 @@ impl Browser {
             hold: None,
             paused: false,
             touched: false,
-            opens: false,
+            fresh: false,
             first: None,
             comes: None,
             was_open: None,
@@ -639,6 +646,9 @@ impl Browser {
             .err()
             .filter(|r| !matches!(r, Refusal::Unknown | Refusal::Filled))
     }
+    fn let_agents_in(&self, site: &Site) {
+        shared::let_in_again(site, !self.session_cookies);
+    }
     fn refuse(&mut self, reason: Refusal) {
         self.refuse_all(&reason.to_string());
     }
@@ -715,30 +725,34 @@ impl Browser {
         // Also one that is not on show yet, and would take the keyboard as it
         // opens. On Windows that would take it from a page in the other pane.
         let hidden = cfg!(target_os = "macos") && !visible;
-        // A press that opens an address leaves it to the page that comes.
-        let opens = std::mem::take(&mut self.user_opens);
-        let elsewhere = hidden || !opens && ctx.input(|i| i.pointer.any_pressed());
+        // A press that opens an address leaves it to the page that comes, and so
+        // does one where that page will be.
+        let opens = std::mem::take(&mut self.opens);
+        let pressed = ctx.input(|i| {
+            let at = i.pointer.interact_pos();
+            i.pointer.any_pressed() && !at.is_some_and(|at| area.is_some_and(|a| a.contains(at)))
+        });
+        let elsewhere = hidden || !opens && pressed;
+        // A shortcut or Tab takes the user elsewhere without a press, to the
+        // chat or to what a page asks.
+        let focus = ctx.memory(|m| m.focused());
+        if opens {
+            self.opened_from(ctx);
+        }
+        let page = edit_id(self.id).with("page");
+        let writes = focus.is_some_and(|id| Some(id) != self.from && id != page);
+        if focus != self.from {
+            self.from = None;
+        }
         #[cfg(test)]
         {
-            self.elsewhere = elsewhere;
-        }
-        // The keyboard gets the user to the chat, and to what a page asks, too.
-        #[cfg(target_os = "macos")]
-        if !opens {
-            let page = edit_id(self.id).with("page");
-            if ctx.memory(|m| m.focused().is_some_and(|id| id != page)) {
-                #[cfg(test)]
-                {
-                    self.elsewhere = true;
-                }
-                if let Some(view) = &self.view {
-                    view.user_elsewhere();
-                }
-            }
+            self.elsewhere = elsewhere || writes;
         }
         if let Some(view) = &self.view {
             if elsewhere {
                 view.focus_parent();
+            } else if writes {
+                view.stay_away();
             }
             view.bounds(webview::pixels(ctx, area.filter(|_| visible)));
         }
@@ -1312,6 +1326,12 @@ impl Browser {
             self.finished(run.request, &run.agent, result);
         }
     }
+    /// A link that is chosen with the keyboard keeps the focus of egui. That
+    /// does not lead away from the page it opens.
+    fn opened_from(&mut self, ctx: &Context) {
+        let focus = ctx.memory(|m| m.focused());
+        self.from = focus.filter(|id| egui::TextEdit::load_state(ctx, *id).is_none());
+    }
     /// The user opens an address.
     fn navigate(&mut self, destination: Reply<String>) {
         match destination {
@@ -1735,7 +1755,7 @@ impl Browser {
             None => self.first = Some((agent, request.process(), dest.clone())),
         }
         self.coming(dest);
-        if std::mem::take(&mut self.opens) {
+        if std::mem::take(&mut self.fresh) {
             self.comes = Some(p);
             let id = self.id;
             request.reply(Ok(format!(
@@ -1932,7 +1952,7 @@ impl Browser {
         }
         if submit {
             self.settings_open = false;
-            self.user_opens = true;
+            self.opens = true;
             if let Some(view) = &self.view {
                 view.focus_parent();
                 view.user_opens();
@@ -1997,11 +2017,13 @@ impl Browser {
         let button = tool(ui, Icon::Key, None, colors().accent, "Choose a login").tip(format!(
             "Opens the Edit menu. Choose AutoFill, then Passwords, and a login for {site}."
         ));
-        if button.clicked()
-            && let Some(view) = &self.view
-            && let Some(at) = webview::pixels(ui.ctx(), Some(button.rect))
-        {
-            view.choose_login(at);
+        if button.clicked() {
+            self.opens = true;
+            if let Some(view) = &self.view
+                && let Some(at) = webview::pixels(ui.ctx(), Some(button.rect))
+            {
+                view.choose_login(at);
+            }
         }
     }
 
@@ -2142,7 +2164,7 @@ impl Browser {
                         .add_enabled(gone, egui::Button::new("Let agents in again"))
                         .clicked()
                     {
-                        shared::let_in_again(&site);
+                        self.let_agents_in(&site);
                     }
                 }
                 ui.add_space(6.);
@@ -2220,6 +2242,7 @@ impl Browser {
                     self.view = Some(view);
                 } else {
                     self.view = Some(view);
+                    self.opened_from(ctx);
                     if !self.address.is_empty() {
                         self.navigate(url(&self.address));
                     }

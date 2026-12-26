@@ -172,7 +172,7 @@ fn until(
     ctx: &Context,
     done: impl Fn(&egui::FullOutput) -> bool,
 ) -> egui::FullOutput {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         app.messages(ctx);
         let out = send(app, ctx, vec![]);

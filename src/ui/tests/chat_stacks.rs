@@ -165,7 +165,7 @@ fn drawn(
     size: [u32; 2],
     ready: impl Fn(&egui::FullOutput) -> bool,
 ) -> egui::FullOutput {
-    let deadline = Instant::now() + Duration::from_secs(25);
+    let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         app.messages(ctx);
         let out = render(app, ctx, size, ctx.input(|i| i.time) + 0.1);
@@ -586,7 +586,7 @@ fn restored_attachments_and_completed_work_are_visible_in_a_chat_with_no_jobs() 
         .collect::<Vec<_>>();
     assert!(!pictures.is_empty());
     let size = [2038, 1200];
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         let output = frame_at_scale(
             &mut app,

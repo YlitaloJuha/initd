@@ -1,0 +1,154 @@
+//! What a tab does with its web view, which the other tests do not have. The
+//! check of the hidden web view runs this.
+use super::*;
+use crate::browser_tools::Asked;
+use anyhow::ensure;
+
+const HERE: &str = "https://check-tab.test/";
+
+/// Whether the page gets no keyboard.
+type Held = fn(&WebView) -> &std::cell::Cell<bool>;
+
+/// `address` is one that the view may really open.
+pub(in crate::ui) fn run(
+    view: WebView,
+    address: &str,
+    held: Held,
+    parent: isize,
+    dir: &std::path::Path,
+) -> anyhow::Result<()> {
+    opens_from(address, parent, dir)?;
+    let mut tab = Browser::new(String::new());
+    tab.view = Some(view);
+    tab.ready = true;
+    keyboard(&mut tab, held)?;
+    leads(&mut tab, address)
+}
+
+/// A tab may be made for the address that the user opens.
+fn opens_from(address: &str, parent: isize, dir: &std::path::Path) -> anyhow::Result<()> {
+    let ctx = Context::default();
+    let mut desk = crate::store::Desk {
+        // Others would leave cookies on this Mac.
+        session_cookies: true,
+        ..Default::default()
+    };
+    desk.blocking.on = false;
+    let link = egui::Id::new("link");
+    ctx.memory_mut(|m| m.request_focus(link));
+    let mut tab = Browser::new(address.into());
+    tab.make_view(parent, &ctx, &desk, dir);
+    ensure!(tab.view.is_some(), "no view: {}", tab.error);
+    ensure!(tab.from == Some(link), "the link leads away from its page");
+    ensure!(tab.session_cookies, "the tab would save the names of sites");
+    Ok(())
+}
+
+/// The page that the user opened waits for the keyboard, until something else in
+/// initd has the focus.
+fn keyboard(tab: &mut Browser, held: Held) -> anyhow::Result<()> {
+    let ctx = Context::default();
+    let after = |tab: &mut Browser, focus: Option<&str>| {
+        ctx.memory_mut(|m| match focus {
+            Some(name) => m.request_focus(egui::Id::new(name)),
+            None => m.stop_text_input(),
+        });
+        tab.finish(&ctx, true, true, false);
+        tab.view.as_ref().is_some_and(|view| held(view).get())
+    };
+    ensure!(!after(tab, None), "nothing has the focus");
+    // A link in a message, chosen with the keyboard, keeps the focus.
+    tab.opens = true;
+    ensure!(!after(tab, Some("link")), "a link opens an address");
+    ensure!(!after(tab, Some("link")), "the page is still on its way");
+    ensure!(after(tab, Some("chat")), "the user writes in the chat");
+    ensure!(tab.from.is_none(), "the link counts only until then");
+    // The user may go on typing in a field, also in one that a page asks in.
+    let field = egui::Id::new("field");
+    egui::text_edit::TextEditState::default().store(&ctx, field);
+    tab.opens = true;
+    ensure!(
+        after(tab, Some("field")),
+        "a page opens while the user types"
+    );
+    ensure!(tab.from.is_none(), "a field counts like a link");
+
+    // The user has the page, and it goes out of sight or they press beside it.
+    let area = Rect::from_min_size(egui::pos2(100., 100.), vec2(300., 300.));
+    let mut turn = |visible: bool, press: Option<egui::Pos2>| {
+        ctx.memory_mut(|m| m.stop_text_input());
+        if let Some(view) = &tab.view {
+            held(view).set(false);
+        }
+        let mut input = egui::RawInput::default();
+        input
+            .events
+            .extend(press.map(|pos| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            }));
+        ctx.begin_pass(input);
+        tab.area = Some(area);
+        tab.finish(&ctx, true, visible, false);
+        let _ = ctx.end_pass();
+        tab.view.as_ref().is_some_and(|view| held(view).get())
+    };
+    ensure!(!turn(true, None), "nothing has happened");
+    ensure!(turn(false, None), "a page out of sight");
+    ensure!(turn(true, Some(egui::pos2(20., 20.))), "a press beside it");
+    Ok(())
+}
+
+fn scene<'a>(
+    mode: &str,
+    ask: &'a mut dyn FnMut(Provider, interaction::Request) -> bool,
+) -> Scene<'a> {
+    Scene {
+        session: "leads",
+        visible: true,
+        panel: true,
+        busy: [true; 2],
+        modes: BOTH.map(|p| Rights::of(p, mode)),
+        local: false,
+        ask,
+    }
+}
+
+/// An agent leads a page from its first action there until the user takes over.
+fn leads(tab: &mut Browser, address: &str) -> anyhow::Result<()> {
+    let ctx = Context::default();
+    let stops = |tab: &Browser| {
+        let lead = tab.view.as_ref().map(WebView::lead);
+        lead.is_some_and(|lead| lead.stops(HERE, "https://elsewhere.test/"))
+    };
+    // The answer keeps the turn alive, and only a running one leads.
+    let click = |tab: &mut Browser, mode| -> anyhow::Result<Asked> {
+        tab.reset_page();
+        (tab.source, tab.opened) = (HERE.into(), HERE.into());
+        (tab.page, tab.loading) = (Page::Clean, false);
+        let selector = "#pay".to_owned();
+        let (request, asked) = Asked::new(Task::Click { selector }, Provider::Claude, mode);
+        tab.consider(
+            request,
+            &mut scene(mode, &mut |_, _| true),
+            Some(Yes::default()),
+        );
+        let clean = Seen::read("0").ok_or_else(|| anyhow::anyhow!("no answer"))?;
+        tab.event(&ctx, Event::Checked(tab.serial, Ok(clean)), false);
+        ensure!(tab.running.is_some(), "the click did not run");
+        Ok(asked)
+    };
+    ensure!(!stops(tab), "nobody leads yet");
+    let _turn = click(tab, "manual")?;
+    ensure!(stops(tab), "a click does not make the agent lead");
+    tab.navigate(Ok(address.into()));
+    ensure!(!stops(tab), "the user's own address does not end it");
+
+    let _turn = click(tab, "bypassPermissions")?;
+    ensure!(!stops(tab), "a mode that opens everything");
+    tab.tend(&ctx, &mut scene("manual", &mut |_, _| true));
+    ensure!(stops(tab), "a stricter mode does not reach the page");
+    Ok(())
+}

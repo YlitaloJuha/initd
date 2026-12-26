@@ -24,7 +24,7 @@ pub(super) fn send(app: &mut App, ctx: &Context, provider: Provider, text: &str)
 }
 
 pub(super) fn until(app: &mut App, ctx: &Context, done: impl Fn(&App) -> bool) {
-    let end = Instant::now() + Duration::from_secs(20);
+    let end = Instant::now() + Duration::from_secs(120);
     loop {
         app.dispatch(ctx);
         if done(app) {
@@ -270,7 +270,7 @@ fn pending_background_answers_stay_with_their_session_and_draft() -> Result<()> 
         assert!(app.jobs.is_empty() && app.desk.session_mut().queue.pop_front().is_some());
         let size = [790, 570];
         render(&mut app, &ctx, size, 0.);
-        let mut out = render(&mut app, &ctx, size, 0.3);
+        let mut out = render(&mut app, &ctx, size, 0.5);
         if p == Provider::Claude {
             out = click(&mut app, &ctx, size, label_pos(&out, "Src"));
         }

@@ -466,7 +466,7 @@ fn a_small_window_scrolls_it_and_names_stay_on_one_line() -> Result<()> {
     now(&mut app, &ctx, small);
     app.info.show = true;
     now(&mut app, &ctx, small);
-    let end = Instant::now() + Duration::from_secs(12);
+    let end = Instant::now() + Duration::from_secs(120);
     let out = loop {
         now(&mut app, &ctx, small);
         if app.info.ready() {

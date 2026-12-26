@@ -148,7 +148,7 @@ fn what_happens_on_the_way_stops_the_click() {
             }
             assert_eq!(asked.answer(), Err(Refusal::Password.to_string()));
             assert!(aiming.frame(0.3).is_none());
-            shared::let_in_again(&site(address));
+            shared::let_in_again(&site(address), true);
         }
         // The page opens a dialog, or another page.
         let mut aiming = new();

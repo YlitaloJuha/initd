@@ -481,7 +481,7 @@ mod tests {
         let site = |address| Site::of(address).unwrap();
         super::super::lock(site("https://ends-here.test/"), false);
         // One that the user lets in again starts with a question.
-        super::super::let_in_again(&site("https://ends-here.test/"));
+        super::super::let_in_again(&site("https://ends-here.test/"), true);
         let left = || given("password").into_iter().map(|a| a.place);
         assert_eq!(left().count(), 4);
         assert!(!left().any(|p| p.in_site(&site("https://ends-here.test/"))));

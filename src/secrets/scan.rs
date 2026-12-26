@@ -357,9 +357,16 @@ fn find(text: &[u8], lines: Option<&Regex>, locks: bool) -> Vec<Find> {
                     // Names of styles and branches can begin like one. Others who use the form
                     // have one long hexadecimal number.
                     "OpenAI key" => {
-                        let last = bytes.rsplit(|b| *b == b'-').next().unwrap_or_default();
-                        let number = last.len() >= 32 && last.iter().all(u8::is_ascii_hexdigit);
-                        random(bytes) && (number || bytes.iter().any(u8::is_ascii_uppercase))
+                        let mut parts = bytes.split(|b| !b.is_ascii_alphanumeric());
+                        let number = |part: &[u8]| {
+                            part.len() >= 32 && part.iter().all(u8::is_ascii_hexdigit)
+                        };
+                        // `sk` is also Slovak, and a file for it can have a checksum in its name.
+                        let after = &text[value.end()..];
+                        let file = matches!(after, [b'.', b'a'..=b'z', ..]);
+                        random(bytes)
+                            && (parts.any(number) && !file
+                                || bytes.iter().any(u8::is_ascii_uppercase))
                     }
                     _ => !filler(bytes),
                 };
@@ -451,13 +458,20 @@ pub(crate) mod tests {
         // Others give out keys in the form of OpenAI, in small letters only.
         for start in ["sk", "sk-or-v1"] {
             let key = format!("{start}-{}", "3f9a1c7e5b2d4046".repeat(2));
-            assert_eq!(shown(super::text(key.as_bytes())), ["1 OpenAI key"]);
+            // The end of a comment reads like more of it.
+            for text in [&key, &format!("<!--{key}-->"), &format!("Use {key}.")] {
+                assert_eq!(shown(super::text(text.as_bytes())), ["1 OpenAI key"]);
+            }
+            let file = format!("assets/datepicker.{key}.js");
+            assert_eq!(shown(super::text(file.as_bytes())), [""; 0]);
         }
         for line in [
             // In parts, because the stricter script for this repository stops on them.
             concat!("ghp", "_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"),
             concat!("sk", "-toast-container-with-many-words-1"),
             concat!("sk", "-eslint-plugin-of-the-day"),
+            concat!("sk", "-button-primary-3f9a1c7e5b2d4046"),
+            concat!("sk", "-cardwithaverylongnameandnodash2024"),
             concat!("postgres://app", ":your_password@db.company.com/live"),
             "https://github.com/a/b#L1-L2 git@github.com:a/b.git ssh://git@host:22/a@b",
         ] {

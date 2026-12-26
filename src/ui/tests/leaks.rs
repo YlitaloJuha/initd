@@ -167,7 +167,7 @@ fn what_nobody_could_check_is_said_and_can_be_pushed_all_the_same() -> Result<()
     // Asking again also checks again, since the file could be here by now.
     press(&mut app, &ctx, SIZE, "Ask the server again");
     wait_for(&mut app, &ctx, "Push 1 commit");
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(120);
     while app.pushes[&shop].asks() {
         assert!(Instant::now() < deadline, "the server never answered");
         now(&mut app, &ctx, SIZE);

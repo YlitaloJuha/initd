@@ -56,7 +56,7 @@ impl Browser {
     pub(in crate::ui::dock) fn for_agent() -> Self {
         Self {
             focus: false,
-            opens: true,
+            fresh: true,
             ..Self::new(String::new())
         }
     }
@@ -111,7 +111,7 @@ impl Browser {
     }
     /// Opened for an agent that has got no page for it.
     pub(in crate::ui::dock) fn unborn(&self) -> bool {
-        self.opens && self.asking.is_none() && self.running.is_none()
+        self.fresh && self.asking.is_none() && self.running.is_none()
     }
     /// A page waits for the view of this tab.
     pub(in crate::ui::dock) fn begins(&self) -> bool {

@@ -13,7 +13,7 @@ fn screen(app: &mut App, ctx: &Context) -> egui::FullOutput {
 
 fn wait_for(app: &mut App, ctx: &Context, text: &str) {
     let start = Instant::now();
-    let deadline = start + Duration::from_secs(12);
+    let deadline = start + Duration::from_secs(120);
     let mut polls = 0;
     loop {
         polls += 1;

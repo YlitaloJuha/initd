@@ -151,6 +151,8 @@ struct Locks {
     list: List,
     /// From tabs with session-only cookies. These names are never saved.
     passing: BTreeSet<Site>,
+    /// What the user let agents into from such a tab. Not saved either.
+    let_in: BTreeSet<Site>,
     path: Option<PathBuf>,
     /// When to try again after a change that is not on disk.
     unsaved: Option<Instant>,
@@ -166,6 +168,7 @@ impl Locks {
         Self {
             list,
             passing: BTreeSet::new(),
+            let_in: BTreeSet::new(),
             path: Some(path),
             unsaved: None,
         }
@@ -177,11 +180,16 @@ impl Locks {
             let _ = self.save();
         }
     }
-    fn let_in_again(&mut self, site: &Site) {
+    fn let_in_again(&mut self, site: &Site, keep: bool) {
         self.passing.remove(site);
+        self.let_in.remove(site);
         let mut changed = self.list.closed.remove(site);
         if self.refusal(site).is_some() {
-            changed |= self.list.opened.insert(site.clone());
+            if keep {
+                changed |= self.list.opened.insert(site.clone());
+            } else {
+                self.let_in.insert(site.clone());
+            }
         }
         if changed {
             let _ = self.save();
@@ -199,7 +207,7 @@ impl Locks {
         if closed(site) {
             return Some(Refusal::Locked);
         }
-        if self.list.opened.contains(site) {
+        if self.list.opened.contains(site) || self.let_in.contains(site) {
             return None;
         }
         // A name saved before initd knew that it is an ending with many owners.
@@ -259,6 +267,7 @@ static LOCKS: Mutex<Locks> = Mutex::new(Locks {
         unreadable: !cfg!(test),
     },
     passing: BTreeSet::new(),
+    let_in: BTreeSet::new(),
     path: None,
     unsaved: None,
 });
@@ -297,12 +306,13 @@ pub(crate) fn lock(site: Site, keep: bool) {
 /// Whether the name would be saved.
 #[cfg(test)]
 pub(crate) fn kept(site: &Site) -> bool {
-    locks().list.closed.contains(site)
+    let list = &locks().list;
+    list.closed.contains(site) || list.opened.contains(site)
 }
 
-/// Only for the user's own click.
-pub(crate) fn let_in_again(site: &Site) {
-    locks().let_in_again(site);
+/// Only for the user's own click. Without `keep` the name is not saved.
+pub(crate) fn let_in_again(site: &Site, keep: bool) {
+    locks().let_in_again(site, keep);
 }
 
 /// Whether [`forget`] would open a site.
@@ -363,6 +373,7 @@ mod tests {
         Locks {
             list: List::default(),
             passing: BTreeSet::new(),
+            let_in: BTreeSet::new(),
             path: None,
             unsaved: None,
         }
@@ -381,7 +392,7 @@ mod tests {
             Err(Refusal::Locked)
         );
         assert_eq!(locks.may_touch(Some(&other), Page::Clean), Ok(()));
-        locks.let_in_again(&login);
+        locks.let_in_again(&login, true);
         assert_eq!(locks.may_touch(Some(&app), Page::Clean), Ok(()));
     }
 
@@ -424,7 +435,7 @@ mod tests {
             );
         }
         assert_eq!(locks.may_touch(Some(&other), Page::Clean), Ok(()));
-        locks.let_in_again(&bank);
+        locks.let_in_again(&bank, true);
 
         let locks = Locks::open(dir.path());
         assert_eq!(locks.may_touch(Some(&bank), Page::Clean), Ok(()));
@@ -463,7 +474,7 @@ mod tests {
                 );
             }
             // One press opens one site, also after the next restart.
-            locks.let_in_again(&a);
+            locks.let_in_again(&a, true);
             assert_eq!(locks.may_touch(Some(&a), Page::Clean), Ok(()));
             assert_eq!(locks.unsaved.is_some(), damaged.is_none());
             let mut locks = Locks::open(dir.path());
@@ -519,7 +530,7 @@ mod tests {
         let mut locks = empty();
         locks.lock(news.clone(), true);
         locks.lock(bank.clone(), true);
-        locks.let_in_again(&news);
+        locks.let_in_again(&news, true);
         assert_eq!(locks.refusal(&news), None);
         assert_eq!(locks.refusal(&bank), Some(Refusal::Locked));
 
@@ -534,7 +545,7 @@ mod tests {
             for site in [&bank, &other, &site("https://shop.test/")] {
                 assert_eq!(locks.refusal(site), Some(Refusal::Locked), "{site}");
             }
-            locks.let_in_again(&news);
+            locks.let_in_again(&news, true);
             assert_eq!(locks.refusal(&news), None);
         }
         let mut locks = Locks::open(dir.path());
@@ -563,9 +574,49 @@ mod tests {
         assert_eq!(locks.refusal(&saved), None);
         assert_eq!(locks.refusal(&private), Some(Refusal::Locked));
         assert_eq!(Locks::open(dir.path()).refusal(&saved), None);
-        locks.let_in_again(&private);
+        locks.let_in_again(&private, false);
         assert_eq!(locks.refusal(&private), None);
         assert!(!fs::read_to_string(dir.path().join(FILE))?.contains("private"));
+        Ok(())
+    }
+
+    #[test]
+    fn letting_agents_in_from_a_session_only_tab_does_not_save_the_name() -> Result<()> {
+        let [private, saved] = ["https://private.co.uk/", "https://saved.co.uk/"].map(site);
+        for (list, reason) in [
+            ("{", Refusal::Unreadable),
+            (
+                r#"{"closed":["co.uk"],"opened":[],"unreadable":false}"#,
+                Refusal::Locked,
+            ),
+        ] {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join(FILE);
+            fs::write(&path, list)?;
+            let mut locks = Locks::open(dir.path());
+            assert_eq!(locks.refusal(&private), Some(reason));
+            locks.let_in_again(&private, false);
+            assert_eq!(locks.refusal(&private), None);
+            locks.let_in_again(&saved, true);
+            assert_eq!(locks.refusal(&saved), None);
+            let text = fs::read_to_string(&path)?;
+            assert!(
+                text.contains("saved") && !text.contains("private"),
+                "{text}"
+            );
+            assert_eq!(Locks::open(dir.path()).refusal(&private), Some(reason));
+
+            // The next password closes it again, whichever tab it is in.
+            for keep in [false, true] {
+                locks.lock(private.clone(), keep);
+                assert_eq!(locks.refusal(&private), Some(Refusal::Locked));
+                locks.let_in_again(&private, false);
+                assert_eq!(locks.refusal(&private), None);
+            }
+            // From an ordinary tab it counts after a restart as well.
+            locks.let_in_again(&private, true);
+            assert_eq!(Locks::open(dir.path()).refusal(&private), None);
+        }
         Ok(())
     }
 }

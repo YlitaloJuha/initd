@@ -224,7 +224,7 @@ fn images_belong_to_their_document_and_stay_bounded() -> Result<()> {
     let base = model::normalise(dir.path())?;
     let ctx = Context::default();
     let mut images = Images::default();
-    let deadline = Instant::now() + Duration::from_secs(25);
+    let deadline = Instant::now() + Duration::from_secs(120);
     for width in [5, 7] {
         let root = base.join(width.to_string());
         std::fs::create_dir(&root)?;

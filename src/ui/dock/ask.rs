@@ -244,7 +244,7 @@ impl Open {
 }
 
 /// The words that also mark a field as one for a password in watch.js.
-const PASSWORD: [&str; 18] = [
+const PASSWORD: [&str; 19] = [
     "passw",
     "passcode",
     "pwd",
@@ -263,6 +263,7 @@ const PASSWORD: [&str; 18] = [
     "パスワード",
     "비밀번호",
     "passphrase",
+    "passord",
 ];
 
 pub(super) fn names_password(text: &str) -> bool {
@@ -281,7 +282,13 @@ fn a_message_that_asks_for_a_password_uses_the_words_of_the_watch_script() {
     for word in named.split('|') {
         assert!(PASSWORD.contains(&word), "{word}");
     }
-    for text in ["Your PASSWORD?", "Anna salasana", "pass", "Passphrase:"] {
+    for text in [
+        "Your PASSWORD?",
+        "Anna salasana",
+        "Passord",
+        "pass",
+        "Passphrase:",
+    ] {
         assert!(names_password(text), "{text}");
     }
     for text in ["Your name", "Which compass?", ""] {

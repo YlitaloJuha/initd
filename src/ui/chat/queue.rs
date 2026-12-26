@@ -336,7 +336,8 @@ fn rows(ui: &mut Ui, s: &Session, size: f32, job: Option<&Job>) -> Option<Action
                 } else {
                     row.on_hover_text(details);
                 }
-                if art::named(dismiss, "Remove from queue").clicked() {
+                // The second click of a double-click lands on the row above, which came down.
+                if art::named(dismiss, "Remove from queue").clicked() && !theme::repeated(ui) {
                     action = Some(Action::Remove(i));
                 }
             }

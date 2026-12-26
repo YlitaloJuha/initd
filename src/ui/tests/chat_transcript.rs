@@ -534,6 +534,122 @@ fn a_comment_on_a_quote_is_kept_until_it_is_added_or_cancelled() -> Result<()> {
 }
 
 #[test]
+fn a_written_comment_on_a_quote_outlives_another_selection_and_scrolls_with_its_text() -> Result<()>
+{
+    let (dir, mut app, ctx) = app()?;
+    let size = [1130, 890];
+    app.desk.appearance.reduce_motion = true;
+    let p = Provider::Claude;
+    let s = app.desk.session_mut();
+    s.folders = vec![dir.path().to_owned()];
+    s.history.push(prompt("Check the cart", p));
+    let lines = (1..=60).map(|n| format!("Line {n} of the answer.\n\n"));
+    let text = lines.collect::<String>();
+    s.history.push(Entry::output(p.name(), text));
+    let rest = |app: &mut App| {
+        let t = ctx.input(|i| i.time);
+        settled(app, &ctx, size, t + 0.1)
+    };
+    let mark = |app: &mut App, line: egui::Rect| {
+        let inside = egui::vec2(0.5, 4.);
+        let ends = (line.left_top() + inside, line.right_bottom() - inside);
+        select(app, &ctx, size, ends.0, ends.1)
+    };
+    // Next to the message box there is only room above the text.
+    let out = rest(&mut app);
+    let (low, _) = text_rect(&out, "Line 59 ");
+    let out = mark(&mut app, low);
+    click(&mut app, &ctx, size, label_pos(&out, "Quote"));
+    let out = rest(&mut app);
+    let marked = out.shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Vec(v) if matches!(v.last(), Some(egui::Shape::Text(_))) => {
+            Some(v[0].visual_bounding_rect())
+        }
+        _ => None,
+    });
+    let bottom = label_pos(&out, "Cancel").y + 24.;
+    assert!(bottom < marked.unwrap().top(), "{bottom} {marked:?}");
+    let t = ctx.input(|i| i.time);
+    frame(&mut app, &ctx, size, t + 0.1, vec![key(Key::Escape)]);
+
+    let wheel = |app: &mut App, by: f32| {
+        let t = ctx.input(|i| i.time);
+        let events = scroll(low.center() - egui::vec2(0., 300.), egui::vec2(0., by));
+        frame(app, &ctx, size, t + 0.1, events);
+        let t = ctx.input(|i| i.time);
+        settled(app, &ctx, size, t + 0.1);
+        settled(app, &ctx, size, t + 2.)
+    };
+    // Shift+Enter starts another line.
+    let (line, name) = text_rect(&wheel(&mut app, 700.), "Line 30 ");
+    let out = mark(&mut app, line);
+    click(&mut app, &ctx, size, label_pos(&out, "Quote"));
+    rest(&mut app);
+    let t = ctx.input(|i| i.time);
+    frame(&mut app, &ctx, size, t + 0.1, typed("Why?"));
+    let shift = egui::Modifiers::SHIFT;
+    let enter = vec![key_with(Key::Enter, true, shift)];
+    frame_at_scale(&mut app, &ctx, size, t + 0.2, enter, 1., shift);
+    frame(&mut app, &ctx, size, t + 0.3, typed("Really?"));
+    let note = "Why?\nReally?";
+    let out = rest(&mut app);
+    let before = label_pos(&out, note).y;
+    assert!(before > line.bottom() && app.desk.session().draft.text.is_empty());
+
+    // Another selection does not throw it away.
+    let (other, _) = text_rect(&out, "Line 26 ");
+    mark(&mut app, other);
+    let out = rest(&mut app);
+    assert!(shows(&out, note) && !shows(&out, "Quote"));
+
+    // Out of view, its text leaves the box at that edge.
+    let hint = "Ask anything. @ files, / skills and commands";
+    let edge = label_pos(&out, hint).y;
+    for (by, from, to) in [(-900., 0., 200.), (1400., edge - 200., edge)] {
+        let out = wheel(&mut app, by);
+        let at = label_pos(&out, note).y;
+        assert!(!shows(&out, &name) && at > from && at < to, "{at}");
+    }
+    let out = rest(&mut app);
+    click(&mut app, &ctx, size, label_pos(&out, "Add"));
+    let draft = &app.desk.session().draft.text;
+    assert_eq!(*draft, format!("> {name}\n\n{note}\n\n"));
+    assert!(!shows(&rest(&mut app), "Cancel"));
+    Ok(())
+}
+
+#[test]
+fn every_stop_of_the_keyboard_in_the_box_for_a_quote_has_a_name() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    example(&mut app, dir.path());
+    let size = [1130, 890];
+    let out = settled(&mut app, &ctx, size, 0.);
+    let (rect, _) = text_rect(&out, "Every order pays");
+    let ends = (rect.left_top(), rect.right_bottom());
+    let inside = egui::vec2(0.5, 4.);
+    let out = select(&mut app, &ctx, size, ends.0 + inside, ends.1 - inside);
+    click(&mut app, &ctx, size, label_pos(&out, "Quote"));
+    // From the field forward to Cancel and Add, and back to what is before it.
+    let mut names = vec![];
+    for back in [false, false, true, true, true] {
+        let shift = egui::Modifiers {
+            shift: back,
+            ..Default::default()
+        };
+        let t = ctx.input(|i| i.time);
+        let tab = vec![key_with(Key::Tab, true, shift)];
+        frame_at_scale(&mut app, &ctx, size, t + 0.1, tab, 1., shift);
+        let out = render(&mut app, &ctx, size, t + 0.2);
+        let tree = out.platform_output.accesskit_update.unwrap();
+        let focus = tree.nodes.iter().find(|(id, _)| *id == tree.focus);
+        names.push(focus.unwrap().1.label().unwrap_or_default().to_owned());
+    }
+    assert!(names.iter().all(|name| !name.is_empty()), "{names:?}");
+    Ok(())
+}
+
+#[test]
 fn expanded_activity_stays_in_view_below_a_long_streaming_reply() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
     let size = [790, 570];
@@ -1019,6 +1135,12 @@ fn html_messages_offer_both_preview_targets() -> Result<()> {
         let out = click(&mut app, &ctx, size, label_pos(&out, "Preview here"));
         assert!(app.html.is_some() && !app.dock.open);
         assert!(!shows(&out, "Preview here"));
+        // The page gets the keyboard from the user only.
+        assert!(!app.html.as_ref().unwrap().away);
+        let prompt = egui::Id::new(("prompt", app.desk.active));
+        ctx.memory_mut(|m| m.request_focus(prompt));
+        assert!(shows(&settled(&mut app, &ctx, size, 1.), "Close preview"));
+        assert!(app.html.as_ref().unwrap().away);
         let out = click(&mut app, &ctx, size, label_pos(&out, "Close preview"));
         assert!(app.html.is_none());
         click(&mut app, &ctx, size, label_pos(&out, "Show as web page"));
@@ -1285,7 +1407,8 @@ fn change(app: &mut App, ctx: &Context, at: egui::Pos2) -> egui::FullOutput {
     assert!(app.save_at.take().is_none());
     tap(app, ctx, size, at, egui::PointerButton::Primary);
     assert!(app.save_at.take().is_some());
-    render(app, ctx, size, ctx.input(|i| i.time) + 0.13)
+    // The next click is one of its own, and not the second of a double-click.
+    render(app, ctx, size, ctx.input(|i| i.time) + 0.4)
 }
 
 #[test]
@@ -1667,6 +1790,40 @@ fn skipping_messages_out_of_view_changes_nothing_to_see_or_reach() -> Result<()>
             .1
             .is_some()
     );
+    Ok(())
+}
+
+#[test]
+fn the_button_to_the_end_names_a_new_reply_only_when_there_is_one() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let size = [1130, 890];
+    app.desk.appearance.reduce_motion = true;
+    let p = Provider::Codex;
+    app.desk.session_mut().order.route = Route::Single(p);
+    let said = |lines: usize| vec![Signal::Delta("A line.\n\n".repeat(lines))];
+    running(&mut app, &ctx, p, said(60), 9);
+    let step = |app: &mut App, events| {
+        let t = ctx.input(|i| i.time);
+        frame(app, &ctx, size, t + 0.1, events);
+        settled(app, &ctx, size, t + 0.3);
+        settled(app, &ctx, size, t + 2.)
+    };
+    let up = || scroll(egui::pos2(600., 400.), egui::vec2(0., 400.));
+    step(&mut app, vec![]);
+    let out = step(&mut app, up());
+    label_pos(&out, "Jump to latest");
+    // It goes on being written, and then it is complete.
+    running(&mut app, &ctx, p, said(70), 9);
+    let out = step(&mut app, vec![]);
+    let at = label_pos(&out, "New reply");
+    tap(&mut app, &ctx, size, at, egui::PointerButton::Primary);
+    let out = step(&mut app, up());
+    label_pos(&out, "Jump to latest");
+    app.jobs.clear();
+    let body = "A line.\n\n".repeat(70);
+    let history = &mut app.desk.session_mut().history;
+    history.push(Entry::output(p.name(), body));
+    label_pos(&step(&mut app, vec![]), "New reply");
     Ok(())
 }
 

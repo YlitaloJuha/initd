@@ -524,6 +524,33 @@ mod tests {
     }
 
     #[test]
+    fn one_process_has_only_so_many_calls_open() -> Result<()> {
+        let id = Uuid::new_v4().to_string();
+        let bridge = Bridge::new(&id, egui::Context::default())?;
+        let grant = Grant::for_turn(&id).unwrap();
+        let host = Host::start(&grant, Provider::Claude, "manual")?;
+        let address = host.config["env"][CONNECTION].as_str().unwrap();
+        let mut open = vec![];
+        for _ in 0..CALLS {
+            let socket = call(address, &Action::Inspect)?;
+            let request = bridge.rx.recv_timeout(Duration::from_secs(10))?;
+            open.push((socket, request));
+        }
+        assert!(call(address, &Action::Inspect).is_err());
+        assert!(open.iter().all(|(_, request)| !request.expired()));
+        // One that ends makes room, once its thread is gone.
+        let (socket, request) = open.remove(0);
+        request.reply(Ok("visible text".into()));
+        assert_eq!(answer(socket), Ok("visible text".into()));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while call(address, &Action::Inspect).is_err() {
+            ensure!(Instant::now() < deadline, "There is no room again");
+            thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn requests_expire_with_time_or_the_turn_and_idle_ports_close() -> Result<()> {
         let id = Uuid::new_v4().to_string();
         let bridge = Bridge::new(&id, egui::Context::default())?;
