@@ -188,18 +188,23 @@ say => {
             for (const name of called(el)) names.add(name);
         }
         if (!now.length) return;
+        const others = [...new Set([document, ...now.map(el => el.getRootNode())])].flatMap(root => [...root.querySelectorAll("input")])
+            .filter(el => !usual.has(el) && visible(el) && !cut(el));
+        // Only what came with the password field is ordinary. What turns up later
+        // may be the one that Show password puts there, before the first has left
+        // or after that one made room for it.
+        const first = now.some(el => !places.has(el));
         for (const el of now) {
             for (const name of called(el)) names.add(name);
-            const box = el.getBoundingClientRect();
+            const box = el.getBoundingClientRect(), x = box.left + scrollX, y = box.top + scrollY;
+            const old = !first && others.length ? places.get(el) : {left: x, right: x, top: y, bottom: y};
             places.delete(el);
-            places.set(el, {left: box.left + scrollX, right: box.right + scrollX,
-                top: box.top + scrollY, bottom: box.bottom + scrollY, words: spoken(el),
-                holder: alone(el) ? new WeakRef(el.parentElement) : null});
+            places.set(el, {left: Math.min(x, old.left), right: Math.max(x + box.width, old.right),
+                top: Math.min(y, old.top), bottom: Math.max(y + box.height, old.bottom), words: spoken(el),
+                holder: alone(el) ? new WeakRef(el.parentElement) : old.holder});
             if (places.size > 20) places.delete(places.keys().next().value);
         }
-        for (const root of new Set([document, ...now.map(el => el.getRootNode())]))
-            for (const el of root.querySelectorAll("input"))
-                if (!usual.has(el) && visible(el) && !cut(el) && !instead(el)) usual.add(el);
+        if (first) for (const el of others) if (!instead(el)) usual.add(el);
     };
     // A page can be hidden while it loads. What has opened before anybody did
     // anything is no login box, whatever it holds.

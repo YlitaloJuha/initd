@@ -6,7 +6,7 @@ use crate::browser_tools::Action;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 /// `t` shows the password and `z` is where it is typed then.
-const SWAPS: [(&str, &str); 36] = [
+const SWAPS: [(&str, &str); 39] = [
     (
         "s1",
         "<div id=b><input id=a type=password name=login_pass></div><button id=t onclick=\"b.innerHTML='<input id=z name=login_pass>'\">t</button>",
@@ -152,6 +152,19 @@ const SWAPS: [(&str, &str); 36] = [
     (
         "leftward",
         "<script>document.dir='rtl'</script><div style='width:4000px;height:1px'></div><div style='position:fixed;left:0;top:60px'><div id=b><input id=a type=password></div><button id=t onclick=\"b.innerHTML='<input id=z>'\">t</button></div><script>scrollTo(-9999,0)</script>",
+    ),
+    // For a moment both are on show, and the new one already has the keyboard.
+    (
+        "focused",
+        "<div id=b><input id=a type=password></div><button id=t onclick=\"const n=document.createElement('input');n.id='z';a.after(n);n.focus();a.remove()\">t</button>",
+    ),
+    (
+        "crossed",
+        "<div id=b><p><input id=a type=password></p></div><button id=t onclick=\"b.insertAdjacentHTML('afterbegin','<p><input id=z></p>');z.focus();setTimeout(()=>a.parentElement.remove(),100)\">t</button>",
+    ),
+    (
+        "faded",
+        "<div><input id=a type=password><input id=z style='opacity:0'></div><button id=t onclick=\"a.style.opacity=z.style.opacity=.5;z.focus();setTimeout(()=>{a.style.opacity=0;z.style.opacity=1},100)\">t</button>",
     ),
     // The new field is elsewhere by the time the user types.
     (
