@@ -66,18 +66,19 @@ say => {
     // The box that it moves with. One that is fixed or absolute leaves the plain
     // boxes around it.
     const carrier = el => {
-        if (onTop(el)) return null;
         const {position} = getComputedStyle(el);
-        let up = above(el);
+        let up = onTop(el) ? null : above(el);
         if (position === "fixed" || position === "absolute") for (; up; up = above(up)) {
             const style = getComputedStyle(up);
             if (carries(style) || position === "absolute" && style.position !== "static") break;
         }
-        return up;
+        // What is fixed stays where it is while the page scrolls.
+        return up ?? (position === "absolute" ? document.documentElement : null);
     };
     // What the boxes around an element leave of it to see, now or once the user
     // has scrolled there. Nobody scrolls to what a box hides for good. Most
-    // fields of a page share their boxes, so each is measured once in a turn.
+    // fields of a page share their boxes, so each is measured once in a turn. The
+    // last number says how far down they are scrolled.
     const free = [-Infinity, Infinity], none = [Infinity, -Infinity];
     let rooms = new Map();
     const limit = (old, from, to, kind, later) => {
@@ -90,12 +91,14 @@ say => {
         const ways = [];
         let up = carrier(el);
         for (; up && up !== document.body && up !== document.documentElement && !rooms.has(up); up = carrier(up)) ways.push(up);
-        let now = rooms.get(up) ?? [free, free, free, free];
+        const page = document.scrollingElement === document.body ? 0 : document.body?.scrollTop ?? 0;
+        let now = rooms.get(up) ?? [free, free, free, free, up ? scrollY + page : 0];
         for (const way of ways.reverse()) {
             const box = way.getBoundingClientRect(), {display, overflowX, overflowY} = getComputedStyle(way);
             // These two have no box of their own to hide anything.
             if (!["contents", "inline"].includes(display)) now = [limit(now[0], box.left, box.right, overflowX), limit(now[1], box.top, box.bottom, overflowY),
-                limit(now[2], box.left, box.right, overflowX, true), limit(now[3], box.top, box.bottom, overflowY, true)];
+                limit(now[2], box.left, box.right, overflowX, true), limit(now[3], box.top, box.bottom, overflowY, true),
+                now[4] + way.scrollTop];
             rooms.set(way, now);
         }
         return now;
@@ -149,6 +152,12 @@ say => {
         const now = spoken(el);
         return now.size > 0 && ![...old].some(word => now.has(word));
     };
+    // Where a field is. The user scrolls down a long form, and then another field
+    // is where the password field was on the screen.
+    const spot = el => {
+        const box = el.getBoundingClientRect(), y = room(el)[4];
+        return {left: box.left + scrollX, right: box.right + scrollX, top: box.top + y, bottom: box.bottom + y};
+    };
     // Show password can also put a plain field where the first one was. However
     // the page does that, the new one shows up in the same place.
     const instead = el => {
@@ -157,15 +166,15 @@ say => {
         // that one had no words, nobody can tell whether this is for something else.
         if ([...boxes].some(([box, words]) => within(box, el) && !(words.size && differs(el, words)) &&
             !passwords().some(old => near(old) && within(box, old)))) return true;
-        const box = el.getBoundingClientRect();
-        const x = (box.left + box.right) / 2 + scrollX, y = (box.top + box.bottom) / 2 + scrollY;
-        return [...places].some(([old, at]) => {
-            if (old === el || differs(el, at.words)) return false;
+        const box = spot(el), x = (box.left + box.right) / 2, y = (box.top + box.bottom) / 2;
+        return [...places].some(([old, was]) => {
+            if (old === el || differs(el, was.words)) return false;
             // The page may also lay one over the other. Only the upper one counts.
-            const more = inView(old) ? 0 : box.height;
+            // A row that opens above the first one takes the place it had before.
+            const there = inView(old), at = there ? spot(old) : was, more = there ? 0 : box.bottom - box.top;
             return x > at.left && x < at.right && y > at.top - more && y < at.bottom + more ||
                 // The page may have moved since, but not what held the field.
-                more > 0 && at.holder?.deref()?.contains(el);
+                !there && was.holder?.deref()?.contains(el);
         });
     };
     // Whether a part of the page is there for this field only.
@@ -196,11 +205,10 @@ say => {
         const first = now.some(el => !places.has(el));
         for (const el of now) {
             for (const name of called(el)) names.add(name);
-            const box = el.getBoundingClientRect(), x = box.left + scrollX, y = box.top + scrollY;
-            const old = !first && others.length ? places.get(el) : {left: x, right: x, top: y, bottom: y};
+            const at = spot(el), old = !first && others.length ? places.get(el) : at;
             places.delete(el);
-            places.set(el, {left: Math.min(x, old.left), right: Math.max(x + box.width, old.right),
-                top: Math.min(y, old.top), bottom: Math.max(y + box.height, old.bottom), words: spoken(el),
+            places.set(el, {left: Math.min(at.left, old.left), right: Math.max(at.right, old.right),
+                top: Math.min(at.top, old.top), bottom: Math.max(at.bottom, old.bottom), words: spoken(el),
                 holder: alone(el) ? new WeakRef(el.parentElement) : old.holder});
             if (places.size > 20) places.delete(places.keys().next().value);
         }
@@ -308,9 +316,15 @@ say => {
         };
         for (const time of [0, 150, 600]) setTimeout(compare, time);
     };
+    let looked = false;
     const reach = event => {
         if (event.isTrusted) heard = true;
-        if (!password) parts(document);
+        // Once is enough while a page clicks through a long list of its own.
+        if (!password && !looked) {
+            looked = true;
+            queueMicrotask(() => looked = false);
+            parts(document);
+        }
         glance();
         if (event.type === "pointerdown") begins(event);
         const at = event.composedPath()[0];
