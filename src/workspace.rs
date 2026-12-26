@@ -796,7 +796,8 @@ else:
         let (go, ended) = (at("go"), at("ended"));
         // It ends only once the test has stopped waiting for it.
         let script = format!(
-            "#!/bin/sh\nwhile [ ! -e '{}' ]; do sleep 0.05; done\necho \"$1\" >> '{}'\n",
+            "#!/bin/sh\n[ \"$1\" = api ] || mkdir \"$4\"\n\
+             while [ ! -e '{}' ]; do sleep 0.05; done\necho \"$1\" >> '{}'\n",
             go.display(),
             ended.display()
         );
@@ -808,9 +809,11 @@ else:
             private: false,
         };
         let clone = clone_with(&gh, remote, dir.path().into(), 1).err().unwrap();
-        for error in [list, clone] {
-            assert_eq!(error.to_string(), "offline-gh did not answer in time.");
-        }
+        let late = "offline-gh did not answer in time.";
+        assert_eq!(list.to_string(), late);
+        let left = normalise(dir.path())?.join("lib");
+        let left = format!("{late}\nInspect {} for partial files.", left.display());
+        assert_eq!(clone.to_string(), left);
         fs::write(go, "")?;
         let end = Instant::now() + Duration::from_secs(20);
         while fs::read_to_string(&ended).map_or(0, |text| text.lines().count()) < 2 {

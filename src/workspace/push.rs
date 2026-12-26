@@ -948,10 +948,18 @@ mod tests {
         let look = || look_with(&shop.root, &Want::default(), env.clone(), &false.into());
         let why = look().unwrap_err().to_string();
         assert!(why.contains("This repository has no remote."), "{why}");
-        shop.git(&["remote", "add", "company", "../fork"])?;
+        shop.git(&["remote", "add", "work", "../fork"])?;
+        let found = look()?;
+        let Look::Ready(plan) = &found else {
+            panic!("{found:?}")
+        };
+        assert_eq!(plan.place(), "work/main");
+        assert_eq!(plan.others(env.clone(), &false.into())?, []);
+        // Nor is it offered when there are several.
+        shop.git(&["remote", "add", "home", "../server"])?;
         let found = look()?;
         assert!(
-            matches!(&found, Look::Ready(plan) if plan.place() == "company/main"),
+            matches!(&found, Look::Remotes(_, names) if *names == ["home", "work"]),
             "{found:?}"
         );
         Ok(())
