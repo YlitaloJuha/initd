@@ -91,8 +91,8 @@ impl Report {
     }
 }
 
-/// Reads these commits, given with the newest first. It fails only when it is stopped. What it
-/// could not read is in the report, so that nothing passes for checked.
+/// Reads these commits, given with the newest first and none after its parents. It fails only when
+/// it is stopped. What it could not read is in the report, so that nothing passes for checked.
 pub(crate) fn commits(
     root: &Path,
     ids: &[String],
@@ -256,7 +256,11 @@ fn read(
     let mut some = |ids: &[String], files: &[String], report: &mut Report| {
         let mut moved = vec![];
         // These are read as new ones, also when another of them is the earlier name.
-        let alike = if files.is_empty() { alike } else { "--no-renames" };
+        let alike = if files.is_empty() {
+            alike
+        } else {
+            "--no-renames"
+        };
         let (mut git, input) = log(root, env, ids, alike)?;
         // Without a line around each change, Git 2.54 can count wrong at the end of a merged
         // file. Three show where a private key begins whose other lines changed.

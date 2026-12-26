@@ -595,6 +595,8 @@ fn log<'a>(
         "--no-notes",
         "--no-show-signature",
         "--no-patch",
+        // By date, but never a commit after an earlier one that it builds on. The check needs that.
+        "--date-order",
         "--ignore-missing",
         "--stdin",
     ]);
@@ -1353,6 +1355,42 @@ mod tests {
         shop.git(&["switch", "-qc", "else"])?;
         let error = shop.push(plan).unwrap_err().to_string();
         assert!(error.contains("not on fix any more"), "{error}");
+        Ok(())
+    }
+
+    /// Another computer can have another time, and a rebase makes many commits in one second.
+    #[test]
+    fn a_new_key_is_found_whatever_the_time_of_a_commit_says() -> Result<()> {
+        let shop = Shop::new()?;
+        shop.pushed();
+        shop.git(&["switch", "-qc", "fix"])?;
+        let lines: String = (1..30).map(|n| format!("line {n}\n")).collect();
+        let key = ["ghp_", "Zq7Rk2Wm9Xc4Vb8Nj3Lp6Tf1Hd5Gs0YaAb01"].concat();
+        let commit = |hour: u32, file: &str, text: &str| -> Result<()> {
+            fs::write(shop.root.join(file), text)?;
+            shop.git(&["add", "-A"])?;
+            let mut git = process::command(&process::locate("git").unwrap());
+            git.current_dir(&shop.root)
+                .env("GIT_COMMITTER_DATE", format!("2026-06-01T{hour}:00:00Z"))
+                .args(["commit", "-q", "-m", file]);
+            process::output(&mut git, 60, 1024).map(|_| ())
+        };
+        commit(20, "one", &format!("{lines}{key}\n"))?;
+        shop.git(&["branch", "side"])?;
+        for (hour, from, to) in [(10, "one", "two"), (11, "two", "one")] {
+            shop.git(&["mv", from, to])?;
+            commit(hour, to, &format!("{lines}{hour}\n{key}\n"))?;
+        }
+        shop.git(&["switch", "-q", "side"])?;
+        commit(21, "other", "other")?;
+        shop.git(&["switch", "-q", "fix"])?;
+        shop.git(&["merge", "-q", "--no-edit", "side"])?;
+        let Done::Held(found) = shop.push(shop.plan())? else {
+            panic!("a key went out");
+        };
+        let leaks = found.report.leaks.iter();
+        let first = shop.git(&["rev-parse", "side~1"])?;
+        assert_eq!(leaks.map(|l| &l.commit).collect::<Vec<_>>(), [&first]);
         Ok(())
     }
 
