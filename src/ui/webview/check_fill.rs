@@ -10,7 +10,7 @@ use objc2::{
 };
 use objc2_app_kit::{NSApplication, NSEvent, NSMenu, NSMenuItem};
 use objc2_app_kit::{NSMenuDidBeginTrackingNotification, NSMenuDidEndTrackingNotification};
-use objc2_foundation::{NSNotificationCenter, NSURL};
+use objc2_foundation::{NSNotificationCenter, NSURL, NSURLRequest};
 use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
 use std::{
     cell::{Cell, RefCell},
@@ -563,6 +563,26 @@ pub(super) fn run(lab: &mut Lab, dir: &Path, view: WebView) -> Result<()> {
         );
     }
     plain.removeFromSuperview();
+
+    // After Back the field still has the keyboard, and the key button returns.
+    // WebKit keeps the page, so it asks nobody for it. If it ever did, this
+    // server has no answer, and nothing leaves this Mac.
+    ads::through(&lab.view, lab.port)?;
+    let visit = |lab: &mut Lab, address: &str| {
+        let url = NSURL::URLWithString(&NSString::from_str(address)).context("address")?;
+        let html = NSString::from_str(PAGE);
+        let request = NSURLRequest::requestWithURL(&url);
+        unsafe { ours.loadSimulatedRequest_responseHTMLString(&request, &html) };
+        lab.loaded()
+    };
+    visit(lab, page)?;
+    lab.select("pass", true)?;
+    visit(lab, "https://login.shop.example/next")?;
+    ensure!(!lab.offered(), "the field of the page before");
+    lab.view.back();
+    lab.loaded()?;
+    ensure!(lab.opened == page, "Back opened {}", lab.opened);
+    lab.until("the field after Back", Lab::offered)?;
     Ok(())
 }
 

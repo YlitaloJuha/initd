@@ -121,7 +121,7 @@ fn proxy(asked: Asked) -> Result<u16> {
 }
 
 /// Sends all of this view's traffic to the proxy, which macOS 14 and later can.
-fn through(view: &WebView, port: u16) -> Result<()> {
+pub(super) fn through(view: &WebView, port: u16) -> Result<()> {
     let port = CString::new(port.to_string())?;
     let host: &CStr = c"127.0.0.1";
     // SAFETY: plain calls on the main thread. Both functions hand over an object.
