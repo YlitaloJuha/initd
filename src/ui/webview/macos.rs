@@ -792,6 +792,16 @@ struct Check {
     waiting: Cell<usize>,
     result: RefCell<Result<Seen, String>>,
 }
+const NO_SUCH_FRAME: isize = 12;
+/// What the answer of one frame, or its error, says about it. Only one that the
+/// page has taken away has nothing to hide.
+fn answered(seen: Option<Seen>, error: Option<isize>, main: bool) -> Result<Seen, String> {
+    match (seen, error) {
+        (Some(seen), _) => Ok(seen),
+        (None, Some(NO_SUCH_FRAME)) if !main => Ok(Seen::default()),
+        _ => Err("The page could not be checked for a password.".into()),
+    }
+}
 impl Check {
     fn answer(&self, state: &State, answer: Result<Seen, String>) {
         let mut result = self.result.borrow_mut();
@@ -1192,23 +1202,16 @@ impl WebView {
             let check = check.clone();
             let name = frame.as_ref().map(|(name, _)| name.clone());
             let completed = RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
-                const NO_SUCH_FRAME: isize = 12;
                 let Some(state) = weak.upgrade() else { return };
                 let answer = unsafe { value.as_ref() }
                     .and_then(|v| v.downcast_ref::<NSString>())
                     .and_then(|v| Seen::read(&v.to_string()));
-                let answer = match (answer, &name) {
-                    (Some(seen), _) => Ok(seen),
-                    // The page has taken this frame away.
-                    (None, Some(name))
-                        if unsafe { error.as_ref() }.is_some_and(|e| e.code() == NO_SUCH_FRAME) =>
-                    {
-                        state.frames.borrow_mut().retain(|(known, _)| known != name);
-                        Ok(Seen::default())
-                    }
-                    _ => Err("The page could not be checked for a password.".to_owned()),
-                };
-                check.answer(&state, answer);
+                let error = unsafe { error.as_ref() }.map(NSError::code);
+                if answer.is_none() && error == Some(NO_SUCH_FRAME) {
+                    let mut frames = state.frames.borrow_mut();
+                    frames.retain(|(known, _)| Some(known) != name.as_ref());
+                }
+                check.answer(&state, answered(answer, error, name.is_none()));
             });
             unsafe {
                 self.view
@@ -1299,6 +1302,23 @@ mod tests {
         let ago = |secs| Agent::Acted(Instant::now() - Duration::from_secs(secs));
         assert!(Agent::Acts.recent() && ago(1).recent());
         assert!(!Agent::Idle.recent() && !ago(11).recent());
+    }
+
+    #[test]
+    fn a_frame_that_gives_no_answer_does_not_count_as_clean() {
+        const OTHER_ERROR: isize = 4;
+        for (error, main) in [
+            (None, false),
+            (Some(OTHER_ERROR), false),
+            (None, true),
+            (Some(NO_SUCH_FRAME), true),
+        ] {
+            assert!(answered(None, error, main).is_err(), "{error:?} {main}");
+        }
+        let gone = answered(None, Some(NO_SUCH_FRAME), false);
+        assert!(gone.is_ok_and(|seen| !seen.password));
+        let seen = Seen::read("1");
+        assert!(answered(seen, None, false).is_ok_and(|seen| seen.password));
     }
 
     #[test]
