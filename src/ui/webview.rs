@@ -10,6 +10,7 @@ use crate::{
 use eframe::egui::{Context, Rect};
 use std::{
     cell::RefCell,
+    path::PathBuf,
     sync::Weak,
     time::{Duration, Instant},
 };
@@ -30,6 +31,21 @@ pub(super) use win32::WebView;
 /// Website data folder, shared by the Browser and previews in chat.
 pub(super) const PROFILE: &str = if cfg!(windows) { "WebView2" } else { "WebKit" };
 
+/// Whether initd can show an agent's pointer above a page here.
+#[cfg(not(test))]
+pub(super) const CURSOR: bool = cfg!(target_os = "macos");
+/// The pointer of an agent. See `cursor.rs`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(windows, allow(dead_code))]
+pub(super) struct Pointer {
+    /// A part of the page's width and height.
+    pub at: [f32; 2],
+    pub ink: [u8; 3],
+    pub name: &'static str,
+    /// How far the ring of a click has come.
+    pub ring: Option<f32>,
+}
+
 /// What became of ads and trackers on the page on show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Shield {
@@ -40,6 +56,72 @@ pub(super) enum Shield {
     Late,
     /// This system could not use the list, or not for all of the page.
     Failed,
+}
+
+/// What a page or the browser wants to know from the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Ask {
+    Alert,
+    Confirm,
+    Prompt {
+        default: String,
+    },
+    /// The page has something unsaved.
+    Leave {
+        /// The user closes its tab.
+        closes: bool,
+    },
+    SignIn {
+        /// Nobody on the way can read the password.
+        secure: bool,
+        /// The one before was wrong.
+        again: bool,
+    },
+    #[cfg_attr(all(windows, not(test)), expect(dead_code))]
+    Files {
+        many: bool,
+        folders: bool,
+        /// The user's own click asked for it, not an agent's.
+        by_user: bool,
+    },
+    Permission(&'static str),
+}
+impl Ask {
+    /// One that the page's own code waits for. Nothing else runs there until
+    /// it has an answer.
+    pub(super) fn is_message(&self) -> bool {
+        matches!(self, Self::Alert | Self::Confirm | Self::Prompt { .. })
+    }
+    /// Agents get this one in place of the page.
+    pub(super) fn blocks(&self) -> bool {
+        self.is_message() || matches!(self, Self::Leave { .. })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Dialog {
+    pub id: u64,
+    pub ask: Ask,
+    /// The page's own words.
+    pub text: String,
+    /// Where the page or frame that asks comes from.
+    pub from: String,
+    /// The page has shown one before.
+    pub again: bool,
+}
+
+/// What the user says to a [`Dialog`]. It has no `Debug`, because it can hold
+/// a password.
+pub(super) enum Said {
+    No,
+    Yes,
+    Text(String),
+    SignIn {
+        name: String,
+        password: String,
+    },
+    #[cfg_attr(windows, expect(dead_code))]
+    Files(Vec<PathBuf>),
 }
 
 /// How long the first page waits for the list.
@@ -75,6 +157,14 @@ pub(super) enum Event {
     /// A frame in the page is at this address, or on its way there. On macOS it
     /// is only the origin.
     Framed(String),
+    Dialog(Dialog),
+    /// This one is over, whoever answered it.
+    Answered(u64),
+    /// The user clicked or typed in the page while an agent used it.
+    Used,
+    /// The page agrees that its tab closes.
+    #[cfg_attr(windows, expect(dead_code))]
+    Close,
 }
 
 /// How long an agent leads a page after its last action. Until then the page

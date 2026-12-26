@@ -3,10 +3,16 @@
 //! the main thread, so `tests/webview.rs` calls this without a test harness.
 #[path = "check_ads.rs"]
 mod ads;
+#[path = "check_cursor.rs"]
+mod cursor;
+#[path = "check_dialogs.rs"]
+mod dialogs;
 #[path = "check_fill.rs"]
 mod fill;
 #[path = "check_show.rs"]
 mod show;
+#[path = "check_tabs.rs"]
+mod tabs;
 use super::{Event, Seen, WebView, heard, plain_world};
 use crate::model::Provider;
 use crate::shared::{
@@ -75,7 +81,12 @@ fn serve() -> Result<u16> {
             thread::spawn(move || -> std::io::Result<()> {
                 let mut request = BufReader::new(socket.try_clone()?).lines();
                 let line = request.next().transpose()?.unwrap_or_default();
-                while request.next().transpose()?.is_some_and(|l| !l.is_empty()) {}
+                let mut key = String::new();
+                while let Some(line) = request.next().transpose()?.filter(|l| !l.is_empty()) {
+                    if line.to_ascii_lowercase().starts_with("authorization:") {
+                        key = line;
+                    }
+                }
                 if line.starts_with("POST") {
                     // Closing with the form unread would reset the connection.
                     socket.set_read_timeout(Some(Duration::from_millis(100)))?;
@@ -83,7 +94,12 @@ fn serve() -> Result<u16> {
                 }
                 let path = line.split(' ').nth(1).unwrap_or_default();
                 let body = match path.split('?').next().unwrap_or_default() {
+                    "/private" if !key.ends_with(dialogs::KEY) => {
+                        return dialogs::refuse(&mut socket);
+                    }
+                    path if path.starts_with("/ask/") => dialogs::page(path, port),
                     path if path.starts_with("/show/") => show::page(path).unwrap_or_default(),
+                    "/aim" => cursor::PAGE.to_owned(),
                     "/login" => LOGIN.to_owned(),
                     "/filled" => FILLED.to_owned(),
                     "/fields" => FIELDS.to_owned(),
@@ -844,6 +860,7 @@ fn keyboard(lab: &mut Lab) -> Result<()> {
             view.focus_parent();
             Ok(())
         },
+        // With a shortcut or Tab, into the chat or a question of a page.
         |view| {
             view.stay_away();
             Ok(())
@@ -916,6 +933,10 @@ pub(crate) fn run() -> Result<()> {
         framed: vec![],
     };
     let long = Duration::from_secs(20);
+
+    dialogs::run(&mut lab, dir.path(), &ctx).context("Dialogs")?;
+    tabs::run(&mut lab, dir.path(), &ctx).context("Tabs")?;
+    cursor::run(&mut lab).context("Pointer")?;
     moves(&mut lab)?;
     keyboard(&mut lab)?;
     opened_page(&mut lab)?;
@@ -1172,8 +1193,11 @@ pub(crate) fn run() -> Result<()> {
 
     let view = WebView::new(parent, dir.path(), Default::default(), true)?;
     let address = format!("http://127.0.0.1:{port}/second");
-    let away = |view: &WebView| view.delegate.ivars().held.get();
-    crate::ui::dock::check_tab(view, &address, away).context("A tab with a web view")?;
+    fn held(view: &WebView) -> &std::cell::Cell<bool> {
+        &view.delegate.ivars().held
+    }
+    crate::ui::dock::check_tab(view, &address, held, parent, dir.path())
+        .context("A tab with a web view")?;
 
     let view = WebView::new(parent, dir.path(), Default::default(), true)?;
     view.view.setFrame(frame);

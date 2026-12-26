@@ -407,7 +407,7 @@ const OTHERS: [(&str, &str); 53] = [
 ];
 
 /// The field `z`, or the one in it.
-const FIELD: &str =
+pub(super) const FIELD: &str =
     "(e => e.matches('input') ? e : e.querySelector('input'))(document.getElementById('z'))";
 
 /// `in/s1` has the login box closed until `open` is clicked. `out` works on the

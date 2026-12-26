@@ -1,13 +1,15 @@
 //! Shared desktop side panel. Tabs keep their native resources when hidden.
-//! A browser grant belongs to one tab and one main conversation. It outlives a
-//! hidden tab, but an agent gets nothing from a page the user does not see.
+//! A browser grant belongs to the tabs of one main conversation. It outlives a
+//! hidden tab. An agent can read a page there, but only acts where the user sees it.
 mod annotation;
+mod ask;
 mod browser;
 #[cfg(target_os = "macos")]
 mod clear;
 mod commands;
 mod launcher;
 pub(super) mod preview;
+mod share;
 use super::*;
 use crate::browser_tools::Bridge;
 use crate::shared::{self, access::Rights};
@@ -16,6 +18,8 @@ pub(super) use browser::check::run as check_tab;
 use browser::{Browser, Scene};
 pub(super) use commands::Saved;
 use egui::{Align, FontId, Layout, Rect, Sense, vec2};
+use share::{Around, Share};
+use std::collections::BTreeSet;
 
 // Validate the full target, including any query or fragment. The transcript
 // opens it only on an explicit click, never to fetch a preview.
@@ -41,8 +45,8 @@ pub(super) struct Dock {
 }
 struct Grant {
     session: String,
-    tab: u64,
     bridge: Bridge,
+    share: Share,
 }
 #[derive(Default)]
 struct Pane {
@@ -86,6 +90,17 @@ impl Tool {
             Kind::Browser(b) => (Some(Icon::Globe), b.title()),
             Kind::Terminal(t) => (Some(Icon::Terminal), t.title()),
             Kind::Notes(_) => (Some(Icon::Notes), "Notes"),
+        }
+    }
+    /// The page in it has asked the user something.
+    fn waits(&self) -> bool {
+        matches!(&self.kind, Kind::Browser(b) if b.waits())
+    }
+    /// The agent that uses it.
+    fn used_by(&self) -> Option<Provider> {
+        match &self.kind {
+            Kind::Browser(b) => b.held_by(),
+            _ => None,
         }
     }
     fn browser(&mut self) -> Option<&mut Browser> {
@@ -214,10 +229,11 @@ impl Dock {
     fn add(&mut self, pane: usize, pos: Option<usize>, kind: Kind) {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        let tool = Tool {
-            id: NEXT.fetch_add(1, Ordering::Relaxed),
-            kind,
-        };
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let mut tool = Tool { id, kind };
+        if let Some(browser) = tool.browser() {
+            browser.id = id;
+        }
         if self.panes.len() == pane {
             self.panes.push(Pane::default());
         }
@@ -232,6 +248,15 @@ impl Dock {
         self.selected = pane;
     }
     fn request_close(&mut self, pane: usize, tab: usize, dialog: &mut Dialog) {
+        let page = self.panes.get_mut(pane).and_then(|p| {
+            let page = p.tabs.get_mut(tab)?.browser()?;
+            // The question is in the tab, so the user has to see it.
+            (!page.may_close()).then(|| p.active = tab)
+        });
+        if page.is_some() {
+            self.selected = pane;
+            return;
+        }
         if let Some(tool) = self.panes.get(pane).and_then(|p| p.tabs.get(tab))
             && let Kind::Notes(text) = &tool.kind
             && !text.is_empty()
@@ -455,60 +480,34 @@ impl Dock {
     pub(super) fn finish(&mut self, ctx: &Context, session: Option<&str>, modal: bool) {
         let mut valid = false;
         let ours = |g: &Grant| session.is_none_or(|session| g.session == session);
-        let granted = self.grant.as_ref().filter(|g| ours(g)).map(|g| g.tab);
+        let granted = self.grant.as_ref().is_some_and(ours);
         for p in &mut self.panes {
             for (i, t) in p.tabs.iter_mut().enumerate() {
                 let shown = session.is_some() && self.open && i == p.active;
-                let granted = granted == Some(t.id);
                 if let Some(b) = t.browser() {
-                    valid |= b.finish(ctx, shown, shown && !modal, granted);
+                    valid |= granted;
+                    b.finish(ctx, shown, shown && !modal, granted);
                 }
             }
         }
         if !valid {
             self.end_grant();
         }
+        // The page had nothing unsaved, or the user leaves it.
+        while let Some((pane, tab)) = self.panes.iter_mut().enumerate().find_map(|(n, p)| {
+            let mut tabs = p.tabs.iter_mut().filter_map(|t| Some((t.id, t.browser()?)));
+            let (id, _) = tabs.find(|(_, page)| page.closes)?;
+            Some((n, p.tabs.iter().position(|t| t.id == id)?))
+        }) {
+            self.close(pane, tab);
+            ctx.request_repaint();
+        }
     }
-    /// The shared tab is gone, and the user's answers with it.
+    /// The shared tabs are gone, and the user's answers with it.
     fn end_grant(&mut self) {
         if let Some(grant) = self.grant.take() {
             shared::access::end_session(&grant.session);
         }
-    }
-    /// Answers the agents that use a tab here.
-    fn serve(
-        &mut self,
-        ctx: &Context,
-        front: bool,
-        wait: bool,
-        desk: &crate::store::Desk,
-        ask: &mut dyn FnMut(usize, Provider, provider::interaction::Request) -> bool,
-    ) {
-        let Some(grant) = &self.grant else {
-            return;
-        };
-        let session = desk.sessions.iter().position(|s| s.id == grant.session);
-        let tab = self.panes.iter_mut().find_map(|p| {
-            let n = p.tabs.iter().position(|t| t.id == grant.tab)?;
-            Some((n == p.active, p.tabs[n].browser()?))
-        });
-        let (Some(index), Some((active, browser))) = (session, tab) else {
-            self.end_grant();
-            return;
-        };
-        let profiles = &desk.sessions[index].order.profiles;
-        browser.tend(
-            ctx,
-            &mut Scene {
-                bridge: &grant.bridge,
-                session: &grant.session,
-                visible: front && self.open && active,
-                wait: front && wait,
-                modes: BOTH.map(|p| Rights::of(p, &profiles[p as usize].mode)),
-                local: desk.local_pages,
-                ask: &mut |p, question| ask(index, p, question),
-            },
-        );
     }
 }
 impl Pane {
@@ -550,7 +549,26 @@ impl Pane {
                                 width,
                                 Some(hint.as_str()),
                             );
-                            let resp = resp.tip(name);
+                            // An answer of the user comes first.
+                            let waits = !selected && t.waits();
+                            let user = t.used_by();
+                            let mark = if waits {
+                                Some(colors().warn)
+                            } else {
+                                user.map(|p| Icon::route(Route::Single(p)).1)
+                            };
+                            if let Some(ink) = mark {
+                                let at = resp.rect.left_center() + vec2(22., -6.);
+                                let edge = Stroke::new(1.5_f32, colors().surface);
+                                ui.painter().circle(at, 3.5, ink, edge);
+                            }
+                            let resp = match user {
+                                _ if waits => resp.tip(format!("{name} · Waiting for your answer")),
+                                Some(p) => {
+                                    resp.tip(format!("{name} · {} is using this tab", p.name()))
+                                }
+                                None => resp.tip(name),
+                            };
                             if resp.clicked() {
                                 action = Some(Action::Activate(i));
                             }
@@ -620,10 +638,18 @@ impl App {
             dock,
             explorer,
             desk,
+            store,
             jobs,
             background_jobs,
             ..
         } = self;
+        let mut busy = [const { BTreeSet::new() }; 2];
+        for (i, job) in jobs.iter().filter(|(_, job)| !job.stopping()) {
+            busy[job.route.provider() as usize].insert(*i);
+        }
+        for ((i, p), _) in background_jobs.iter().filter(|(_, job)| !job.stopping()) {
+            busy[*p as usize].insert(*i);
+        }
         let mut ask = |i, p, question| {
             let job = jobs
                 .get_mut(&i)
@@ -636,10 +662,18 @@ impl App {
             job.sides[p as usize].requests.push_back(question);
             true
         };
-        let here = dock.grant.as_ref().is_some_and(|g| g.session == front);
-        dock.serve(ctx, here, wait, desk, &mut ask);
+        let mut around = Around {
+            ctx,
+            front: dock.grant.as_ref().is_some_and(|g| g.session == front),
+            wait,
+            desk,
+            dir: &store.dir,
+            busy: &|i, p| busy[p as usize].contains(&i),
+        };
+        dock.serve(&around, &mut ask);
+        around.front = false;
         for parked in explorer.values_mut().filter_map(|e| e.parked.as_mut()) {
-            parked.serve(ctx, false, wait, desk, &mut ask);
+            parked.serve(&around, &mut ask);
         }
         for job in jobs.values_mut().chain(background_jobs.values_mut()) {
             for side in &mut job.sides {

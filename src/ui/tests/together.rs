@@ -148,6 +148,7 @@ fn a_double_click_removes_one_attached_image() -> Result<()> {
 }
 
 // The round button beside the message box.
+#[cfg(unix)]
 fn round_button(out: &egui::FullOutput, name: &str) -> egui::Pos2 {
     let tree = out.platform_output.accesskit_update.as_ref().unwrap();
     let mut nodes = tree.nodes.iter().filter_map(|(_, node)| {
@@ -158,6 +159,7 @@ fn round_button(out: &egui::FullOutput, name: &str) -> egui::Pos2 {
     egui::pos2((r.x0 + r.x1) as f32 / 2., (r.y0 + r.y1) as f32 / 2.)
 }
 
+#[cfg(unix)]
 #[test]
 fn a_double_click_on_send_does_not_stop_the_turn() -> Result<()> {
     let (_fixture, _dir, mut app, ctx) = background::stand_in()?;
@@ -192,6 +194,7 @@ fn a_double_click_on_send_does_not_stop_the_turn() -> Result<()> {
 }
 
 // To egui two clicks that are 0.35 seconds apart are no double-click.
+#[cfg(unix)]
 #[test]
 fn a_slow_double_click_on_send_does_not_stop_the_turn_either() -> Result<()> {
     let mut stopped = vec![];
@@ -218,6 +221,7 @@ fn a_slow_double_click_on_send_does_not_stop_the_turn_either() -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn a_double_click_on_stop_does_not_send_the_draft() -> Result<()> {
     let (_fixture, _dir, mut app, ctx) = background::stand_in()?;
@@ -240,6 +244,7 @@ fn a_double_click_on_stop_does_not_send_the_draft() -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn a_double_click_sends_one_waiting_prompt() -> Result<()> {
     let (_fixture, _dir, mut app, ctx) = background::stand_in()?;

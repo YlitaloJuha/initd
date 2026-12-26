@@ -255,6 +255,11 @@ pub(crate) fn end_session(session: &str) {
     answers().retain(|a| a.session != session);
 }
 
+/// The user has stopped this agent.
+pub(crate) fn end_agent(session: &str, provider: Provider) {
+    answers().retain(|a| a.session != session || a.provider != provider);
+}
+
 /// After a password no earlier answer counts, also once the user has let
 /// agents in again.
 pub(super) fn end_site(site: &Site) {

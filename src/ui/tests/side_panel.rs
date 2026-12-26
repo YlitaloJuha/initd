@@ -325,7 +325,7 @@ fn browser_controls_fit_beside_the_address_and_copy_the_loaded_one() -> Result<(
 }
 
 #[test]
-fn browser_agent_switch_shares_one_tab_until_it_or_the_session_closes() -> Result<()> {
+fn browser_agent_switch_shares_the_tabs_until_the_last_one_or_the_session_closes() -> Result<()> {
     use crate::browser_tools::Grant;
     let (_dir, mut app, ctx) = app()?;
     ctx.enable_accesskit();
@@ -462,10 +462,10 @@ fn browser_actions_wait_for_an_answer_about_the_page_they_were_asked_on() -> Res
     for n in 0..40 {
         app.dock.browser_answers(&ctx);
         let out = render(&mut app, &ctx, size, t + 0.21 + 0.0005 * f64::from(n));
-        assert!(!shows(&out, "Waiting for your answer") && !app.dock.page_on_screen());
+        assert!(!shows(&out, "Claude · Waiting for your answer") && !app.dock.page_on_screen());
         thread::sleep(Duration::from_millis(5));
     }
-    let out = shown(&mut app, "Waiting for your answer");
+    let out = shown(&mut app, "Claude · Waiting for your answer");
     label_pos(&out, "Claude requests permission");
     label_pos(
         &out,
@@ -545,7 +545,7 @@ fn browser_actions_wait_for_an_answer_about_the_page_they_were_asked_on() -> Res
     frame(&mut app, &ctx, size, t + 0.3, vec![key(Key::Enter)]);
     let out = render(&mut app, &ctx, size, t + 0.4);
     assert!(!shows(&out, "Allow once"));
-    assert!(answer(socket)?.unwrap_err().contains("context changed"));
+    assert!(answer(socket)?.unwrap_err().contains("taken over"));
     // Another session in front hides it as well.
     app.new_chat(&ctx, false);
     let socket = ask(pay())?;
@@ -623,35 +623,35 @@ fn a_password_ends_agent_access_until_the_user_lets_agents_in_again() -> Result<
         true,
     );
     let t = ctx.input(|i| i.time);
+    let ended = "Agent access to panel-lock.test has ended";
     let out = settled(&mut app, &ctx, size, t + 0.1);
-    assert!(Grant::for_turn(&session).is_none());
-    assert!(mentions(&out, "Agent access to panel-lock.test has ended"));
+    // Only the site is closed. Agents can go on in the other tabs.
+    assert!(Grant::for_turn(&session).is_some() && mentions(&out, ended));
     assert!(off(&out, "Annotate"));
+    let closed = || {
+        let site = crate::shared::Site::of("https://panel-lock.test/");
+        crate::shared::may_touch(site.as_ref(), crate::shared::Page::Clean).is_err()
+    };
     let out = click(&mut app, &ctx, size, settings);
     assert!(mentions(&out, "This page still holds the password"));
     click(&mut app, &ctx, size, label_pos(&out, again));
-    click(&mut app, &ctx, size, agent);
-    assert!(Grant::for_turn(&session).is_none());
+    assert!(closed());
 
     // Neither the next page nor another session opens the site.
     open(&mut app, "home");
-    click(&mut app, &ctx, size, agent);
-    assert!(Grant::for_turn(&session).is_none());
     app.new_chat(&ctx, false);
-    let other = app.desk.session().id.clone();
     app.dock.loaded_browser("https://app.panel-lock.test/");
     let t = ctx.input(|i| i.time);
     let out = settled(&mut app, &ctx, size, t + 0.1);
     let out = click(&mut app, &ctx, size, button_pos(&out, "Browser settings"));
     click(&mut app, &ctx, size, label_pos(&out, "Agent"));
-    assert!(Grant::for_turn(&other).is_none());
-
+    let t = ctx.input(|i| i.time);
+    let out = settled(&mut app, &ctx, size, t + 0.1);
+    // Nobody had access here, so nothing has ended.
+    assert!(closed() && !mentions(&out, ended));
+    let out = click(&mut app, &ctx, size, button_pos(&out, "Browser settings"));
     let out = click(&mut app, &ctx, size, label_pos(&out, again));
-    // Opening the site gives nobody access by itself.
-    assert!(Grant::for_turn(&other).is_none());
-    let out = click(&mut app, &ctx, size, label_pos(&out, "Agent"));
-    assert!(!shows(&out, again));
-    assert!(Grant::for_turn(&other).is_some());
+    assert!(!closed() && !shows(&out, again));
     Ok(())
 }
 

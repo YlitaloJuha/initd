@@ -5,6 +5,7 @@
 
 pub(super) mod dialog;
 pub(super) mod dots;
+pub(super) mod glide;
 #[cfg(test)]
 mod guard;
 pub(super) mod page;
@@ -33,6 +34,14 @@ pub(super) fn shown(ctx: &Context, id: Id, show: bool, seconds: f32) -> f32 {
     } else {
         f32::from(show)
     }
+}
+
+/// Whether something has been on show for so long that a click is meant for it,
+/// and not for what was in its place before.
+pub(super) fn rested(ctx: &Context, id: Id, seconds: f64) -> bool {
+    let now = ctx.input(|i| i.time);
+    let since = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(id.with("since"), || now));
+    now - since >= seconds
 }
 
 /// Starts fast and lands softly. `t` is the part of the time that has passed.
