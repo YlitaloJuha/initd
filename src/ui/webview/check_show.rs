@@ -180,7 +180,7 @@ const SWAPS: [(&str, &str); 39] = [
         "<div style='text-align:center' id=c><div id=b><input id=a type=password></div></div><button id=t onclick=\"b.innerHTML='<input id=z>';setTimeout(()=>c.style.paddingLeft='400px',50)\">t</button>",
     ),
 ];
-const OTHERS: [(&str, &str); 43] = [
+const OTHERS: [(&str, &str); 44] = [
     // The text is the user's, whatever the page says about it.
     (
         "r1",
@@ -235,6 +235,11 @@ const OTHERS: [(&str, &str); 43] = [
     (
         "folds",
         "<div id=f style='height:40px;overflow:hidden'><input id=a type=password name=pw></div><input id=z name=pw>",
+    ),
+    // The button is outside the part of the page that the field is in.
+    (
+        "part",
+        "<div id=h></div><label><input id=t type=checkbox onclick=\"field.type='text'\">Show</label><script>const r=h.attachShadow({mode:'open'});r.innerHTML='<p></p>';window.field=r.firstChild.attachShadow({mode:'open'}).appendChild(document.createElement('input'));field.type='password'</script>",
     ),
     ("kennwort", "<label>Kennwort <input id=z></label>"),
     ("passord", "<label>Passord <input id=z></label>"),
@@ -505,6 +510,11 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
     lab.page("z.focus(); t.click()")?;
     lab.enter("z", "made-up-word")?;
     lab.closed("a field that hid its text")?;
+    // No agent has looked at the page before.
+    lab.open("show/part")?;
+    lab.page("t.click(); field.focus()")?;
+    lab.enter("", "made-up-word")?;
+    lab.closed("a field in a part of its own")?;
     // What a box hides is measured again after it has changed.
     lab.open("show/unfolds")?;
     lab.check(long)?;

@@ -254,6 +254,13 @@ say => {
             attributeFilter: ["type"], attributeOldValue: true});
         fields(root);
     };
+    // A part of the page with a shadow root of its own does not say when it came.
+    const parts = root => {
+        for (const el of root.querySelectorAll("*")) if (el.shadowRoot) {
+            follow(el.shadowRoot);
+            parts(el.shadowRoot);
+        }
+    };
     // Whether a name or a password can be chosen for the field with the keyboard.
     const wants = el => el?.localName === "input" && !el.readOnly && !el.disabled &&
         (el.type === "password" || known.has(el) || ["text", "email", "tel"].includes(el.type) &&
@@ -300,12 +307,12 @@ say => {
     };
     const reach = event => {
         if (event.isTrusted) heard = true;
+        if (!password) parts(document);
         glance();
         if (event.type === "pointerdown") begins();
         const at = event.composedPath()[0];
         // The page may hide the text itself, and show it before anything is typed.
         if (at.localName === "input" && masked(at)) keep(at);
-        for (const node of event.composedPath()) if (node.nodeType === 11) follow(node);
     };
     // A page can send events of its own. They must not hide a frame.
     const show = event => {
