@@ -2344,6 +2344,13 @@ impl Browser {
                 // The page has to stay on show. The user may be typing in it.
                 .max_height(ui.available_height() / 2.)
                 .show(ui, |ui| {
+                    // First, so that no page can push Take over and Stop out of sight.
+                    if let Some(grant) = grant
+                        && !editing
+                        && self.capture.is_none()
+                    {
+                        self.bar(ui, app, grant);
+                    }
                     self.dialog(ui);
                     if !self.error.is_empty() {
                         ui.horizontal(|ui| {
@@ -2363,12 +2370,6 @@ impl Browser {
                             )
                             .tip(&self.error);
                         });
-                    }
-                    if let Some(grant) = grant
-                        && !editing
-                        && self.capture.is_none()
-                    {
-                        self.bar(ui, app, grant);
                     }
                 });
         }

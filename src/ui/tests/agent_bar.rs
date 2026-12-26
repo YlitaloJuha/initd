@@ -132,6 +132,38 @@ fn a_long_site_keeps_the_end_that_says_whose_it_is() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn a_page_with_a_lot_to_say_leaves_take_over_and_stop_in_sight() -> Result<()> {
+    let size = [790, 570];
+    let (_dir, mut app, ctx) = shared(size, Claude)?;
+    app.dock.agent_clicked(Claude, "");
+    next(&mut app, &ctx, size);
+    let event = webview::Event::Dialog(webview::Dialog {
+        id: 1,
+        ask: webview::Ask::Prompt {
+            default: String::new(),
+        },
+        text: "many words \n".repeat(160),
+        from: "https://agent-bar.test".into(),
+        again: true,
+    });
+    app.dock.browser_event(&ctx, event);
+    let out = next(&mut app, &ctx, size);
+    let page = app.dock.page_area().context("no page")?;
+    for name in ["Take over", "Stop", "agent-bar.test asks"] {
+        let seen = out.shapes.iter().any(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == name => {
+                let drawn = t.visual_bounding_rect();
+                s.clip_rect.contains_rect(drawn) && drawn.bottom() <= page.top()
+            }
+            _ => false,
+        });
+        assert!(seen, "{name}");
+    }
+    assert!(app.dock.page_on_screen());
+    Ok(())
+}
+
 type Draw<'a> = dyn FnMut(&mut App, &str, [u32; 2]) -> Result<()> + 'a;
 
 /// Offscreen pictures. The page comes from the check of the hidden web view,
