@@ -175,6 +175,7 @@ Choose **Push…** under **Git changes**, or after a commit in **Review changes*
 - Git's settings say which remote is used. When they do not, or when the branch follows one of another name, you choose. The choice is for that branch only.
 - The server's default branch needs a tick at **Push straight to main** first, again for every push.
 - When the server has commits that you do not have, push is off. Pull or merge in a terminal, or ask an agent.
+- When others pushed since your last fetch, the list can have commits that are on the server already. initd says how many, and checks them for keys too. Run `git fetch` in a terminal, then look again.
 - Your `pre-push` hooks run. They get the commit's ID where a push in a terminal gives the local branch name. A hook that looks only at that name may skip its check.
 - Nothing can ask a question there. SSH keys must be in an agent, and passwords in a credential helper. If the sign-in fails, `git push` in a terminal shows what it asks.
 - Push is off while an agent works in that folder, and messages you send there wait until it ends.
