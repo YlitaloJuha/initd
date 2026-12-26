@@ -108,7 +108,7 @@ const SWAPS: [(&str, &str); 24] = [
         "<div style='text-align:center' id=c><div id=b><input id=a type=password></div></div><button id=t onclick=\"b.innerHTML='<input id=z>';setTimeout(()=>c.style.paddingLeft='400px',50)\">t</button>",
     ),
 ];
-const OTHERS: [(&str, &str); 24] = [
+const OTHERS: [(&str, &str); 25] = [
     // The text is the user's, whatever the page says about it.
     (
         "r1",
@@ -117,6 +117,11 @@ const OTHERS: [(&str, &str); 24] = [
     (
         "r2",
         "<input id=z type=password><script>z.addEventListener('beforeinput',e=>{e.preventDefault();z.value+=e.data;z.dispatchEvent(new Event('input',{bubbles:true}))})</script>",
+    ),
+    // The field that was in the box says nothing, so the new one may be the same.
+    (
+        "words",
+        "<div id=m style='display:none'><div id=b><input type=password></div></div><button id=t onclick=\"m.style.display='';b.innerHTML='<label>Visible <input id=z></label>'\">t</button>",
     ),
     // Each character goes on into the real field.
     (
@@ -337,6 +342,11 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
         }
         lab.closed(name)?;
     }
+    lab.open("show/words")?;
+    lab.check(long)?;
+    lab.page("t.click()")?;
+    lab.enter(FIELD, "made-up-word")?;
+    lab.closed("words")?;
     lab.open("show/mirror")?;
     lab.enter("z", "m")?;
     lab.closed("a field that hands each character on")?;

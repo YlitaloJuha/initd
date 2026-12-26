@@ -92,8 +92,9 @@ say => {
     // the page does that, the new one shows up in the same place.
     const instead = el => {
         if (usual.has(el) || !places.size && !boxes.size || !shown(el)) return false;
-        // A box that opens without the password field it had is no different.
-        if ([...boxes].some(([box, words]) => box.contains(el) && !differs(el, words) &&
+        // A box that opens without the password field it had is no different. If
+        // that one had no words, nobody can tell whether this is for something else.
+        if ([...boxes].some(([box, words]) => box.contains(el) && !(words.size && differs(el, words)) &&
             !passwords().some(old => inView(old) && box.contains(old)))) return true;
         const box = el.getBoundingClientRect();
         const x = (box.left + box.right) / 2 + scrollX, y = (box.top + box.bottom) / 2 + scrollY;
