@@ -1846,7 +1846,9 @@ fn narrow_questions_are_actionable_and_leave_the_next_prompt_alone() -> Result<(
             out = click(&mut app, &ctx, size, label_pos(&out, "Src"));
         }
         out = click(&mut app, &ctx, size, label_pos(&out, "Tests"));
-        click(&mut app, &ctx, size, label_pos(&out, "Send answers"));
+        // The next frame would take in the end of the reply.
+        let send = label_pos(&out, "Send answers");
+        tap(&mut app, &ctx, size, send, egui::PointerButton::Primary);
         let mut job = app.jobs.remove(&0).unwrap();
         let s = app.desk.session_mut();
         assert!(wait_for(&mut job, s, &ctx, |_| false)?);
@@ -1900,7 +1902,9 @@ fn allow_for_this_run_says_what_it_covers_and_only_that_click_grants_it() -> Res
             // Only Claude is told why.
             let told = mentions(&out, "what to change");
             assert_eq!(told, p == Provider::Claude);
-            click(&mut app, &ctx, size, label_pos(&out, button));
+            // The next frame would take in what the agent does then.
+            let at = label_pos(&out, button);
+            tap(&mut app, &ctx, size, at, egui::PointerButton::Primary);
             job = app.jobs.remove(&0).unwrap();
         }
         let s = app.desk.session_mut();
