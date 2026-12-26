@@ -554,9 +554,21 @@ fn fetched(git: &OwnGit, way: &Way, server: &Server) -> Result<Vec<String>> {
     let format = "--format=%(objectname) %(refname)";
     let refs = git.read(&["for-each-ref", format, &place], 10)?;
     let refs = refs.lines().filter_map(|line| line.split_once(' '));
-    let moved = refs.filter(|(id, name)| {
-        let name = name.strip_prefix(&place).unwrap_or_default();
+    // Another fetch would leave the rest as it is.
+    let rules = format!("remote.{}.fetch", way.remote);
+    let rules = git.read(&["config", "--get-all", &rules], 10)?;
+    let renews = |head: &str, name: &str| {
+        let fits = |rule: &str, name: &str| match rule.split_once('*') {
+            Some((start, end)) => name.starts_with(start) && name.ends_with(end),
+            None => rule == name,
+        };
+        let mut rules = rules.lines().filter_map(|rule| rule.split_once(':'));
+        rules.any(|(from, to)| fits(from.trim_start_matches('+'), head) && fits(to, name))
+    };
+    let moved = refs.filter(|(id, full)| {
+        let name = full.strip_prefix(&place).unwrap_or_default();
         server.tips.get(name).is_some_and(|tip| tip != id)
+            && renews(&format!("refs/heads/{name}"), full)
     });
     Ok(moved.map(|(id, _)| id.to_owned()).collect())
 }
@@ -1393,6 +1405,32 @@ mod tests {
         let plan = shop.plan();
         let all = vec!["fix", "theirs", "base"];
         assert_eq!((subjects(&plan), plan.old), (all, 2));
+        Ok(())
+    }
+
+    #[test]
+    fn a_fetch_is_advised_only_where_it_gets_the_branch() -> Result<()> {
+        let shop = Shop::new()?;
+        shop.pushed();
+        shop.git(&["push", "-q", "origin", "main:dev"])?;
+        shop.commit("one")?;
+        shop.git(&["push", "-q", "origin", "main"])?;
+        fixture_git(&shop.dir, &["clone", "-q", "server", "mate"])?;
+        let mate = shop.dir.join("mate");
+        fixture_git(&mate, &["commit", "-q", "--allow-empty", "-m", "more"])?;
+        fixture_git(&mate, &["push", "-q", "origin", "main"])?;
+        shop.commit("fix")?;
+        shop.git(&["switch", "-qc", "fix"])?;
+        // As a clone of one branch has it. The other one came from a fetch by hand.
+        for (only, old) in [("main", 1), ("dev", 0), ("*", 1)] {
+            let rule = format!("+refs/heads/{only}:refs/remotes/origin/{only}");
+            shop.git(&["config", "remote.origin.fetch", &rule])?;
+            let plan = shop.plan();
+            assert_eq!((subjects(&plan), plan.old), (vec!["fix", "one"], old));
+        }
+        shop.git(&["fetch", "-q", "origin"])?;
+        let plan = shop.plan();
+        assert_eq!((subjects(&plan), plan.old), (vec!["fix"], 0));
         Ok(())
     }
 
