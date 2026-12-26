@@ -229,7 +229,7 @@ impl Lab {
     }
     fn open(&mut self, path: &str) -> Result<()> {
         for host in ["127.0.0.1", "localhost"] {
-            shared::let_in_again(&Site::of(&format!("http://{host}/")).unwrap());
+            shared::let_in_again(&Site::of(&format!("http://{host}/")).unwrap(), true);
         }
         let address = format!("http://127.0.0.1:{}/{path}", self.port);
         self.view.navigate(&address);

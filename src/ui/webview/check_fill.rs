@@ -273,7 +273,7 @@ pub(super) fn run(lab: &mut Lab, dir: &Path, view: WebView) -> Result<()> {
     // The login arrives the way the system enters text.
     ensure!(lab.choose(true).len() == 1 && lab.choosing(), "chosen");
     let shop = Site::of(page).unwrap();
-    shared::let_in_again(&shop);
+    shared::let_in_again(&shop, true);
     lab.enter("", "made-up-word")?;
     lab.until("a filled password", |lab| !lab.choosing())?;
     ensure!(lab.said.last() == Some(&true), "a fill was not noticed");

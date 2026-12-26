@@ -170,7 +170,7 @@ fn no_action_reaches_a_page_or_site_with_a_password() {
         let asked = other.allow(action.clone());
         assert_eq!(asked.answer(), Err(Refusal::Locked.to_string()));
         assert!(other.browser.running.is_none(), "{action:?}");
-        shared::let_in_again(&site(address));
+        shared::let_in_again(&site(address), true);
 
         // Before the script has spoken, an agent may only go elsewhere.
         let mut early = Tab::on(address);
@@ -240,6 +240,19 @@ fn a_session_only_tab_does_not_leave_the_name_of_its_site() {
         );
         assert_eq!(shared::kept(&site(address)), !private);
     }
+    // The other way round. Here an older version of initd closed a whole ending.
+    shared::lock(site("https://gitlab.io/"), true);
+    for (address, private) in [
+        ("https://private-tab.gitlab.io/", true),
+        ("https://ordinary-tab.gitlab.io/", false),
+    ] {
+        let mut tab = Tab::on(address);
+        tab.browser.session_cookies = private;
+        assert_eq!(tab.browser.closed(), Some(Refusal::Locked));
+        tab.browser.let_agents_in(&site(address));
+        assert_eq!(tab.browser.closed(), None);
+        assert_eq!(shared::kept(&site(address)), !private);
+    }
 }
 
 #[test]
@@ -273,7 +286,7 @@ fn a_page_that_back_returns_to_is_closed_even_on_an_open_site() {
     // A frame reports before the page around it.
     tab.send(PASSWORD);
     tab.send(CLEAN);
-    shared::let_in_again(&site(address));
+    shared::let_in_again(&site(address), true);
     let asked = tab.allow(Task::Screenshot);
     assert_eq!(asked.answer(), Err(Refusal::Password.to_string()));
 }
@@ -579,7 +592,7 @@ fn full_access_never_asks_and_keeps_every_limit() {
             let asked = tab.ask(action);
             assert_eq!(asked.answer(), Err(Refusal::Locked.to_string()));
             assert!(tab.questions.is_empty());
-            shared::let_in_again(&site(locked));
+            shared::let_in_again(&site(locked), true);
         }
     }
 }
@@ -988,7 +1001,7 @@ fn a_picture_shows_no_frame_of_a_site_that_the_agent_may_not_read() {
     shot(&mut tab);
     tab.check("4");
     assert!(asked.answer().is_ok());
-    shared::let_in_again(&site(closed));
+    shared::let_in_again(&site(closed), true);
 }
 
 #[test]

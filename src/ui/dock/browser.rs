@@ -551,6 +551,9 @@ impl Browser {
             .err()
             .filter(|r| !matches!(r, Refusal::Unknown | Refusal::Filled))
     }
+    fn let_agents_in(&self, site: &Site) {
+        shared::let_in_again(site, !self.session_cookies);
+    }
     fn refuse(&mut self, reason: Refusal) {
         let waiting = self.asking.take().map(|a| a.request);
         for request in waiting
@@ -1714,7 +1717,7 @@ impl Browser {
                         .add_enabled(gone, egui::Button::new("Let agents in again"))
                         .clicked()
                     {
-                        shared::let_in_again(&site);
+                        self.let_agents_in(&site);
                     }
                 }
                 ui.add_space(6.);

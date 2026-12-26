@@ -273,7 +273,7 @@ fn a_page_follows_an_agent_only_where_it_may_go() {
     lead.take(agent("manual"), Arc::downgrade(&process), Some(there));
     shared::lock(Site::of(there).unwrap(), false);
     assert!(lead.stops(here, there));
-    shared::let_in_again(&Site::of(there).unwrap());
+    shared::let_in_again(&Site::of(there).unwrap(), true);
     lead.take(agent("bypassPermissions"), Arc::downgrade(&process), None);
     assert!(!lead.stops(here, there));
     lead.update(|_| agent("manual"));
