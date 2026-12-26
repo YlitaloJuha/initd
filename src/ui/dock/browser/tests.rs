@@ -137,6 +137,13 @@ impl Tab {
     fn script(&mut self, data: Value) {
         self.send(Event::Script(self.browser.serial, Ok(data.to_string())));
     }
+    /// Sets when the wait after a click began.
+    fn settles(&mut self, since: Instant) {
+        match self.browser.running.as_mut().map(|run| &mut run.step) {
+            Some(Step::Settle(at, _)) => *at = since,
+            _ => panic!("no wait after a click"),
+        }
+    }
     /// The step that is under way.
     fn step(&self) -> &'static str {
         match self.browser.running.as_ref().map(|r| &r.step) {
@@ -742,9 +749,12 @@ fn an_agent_hears_that_its_click_was_kept_from_leaving() {
     let asked = tab.allow(click());
     tab.check("0");
     tab.script(json!({"clicked":true}));
+    // The page may still be about to leave.
+    tab.settles(Instant::now() + SETTLE);
+    tab.tend();
     assert!(tab.step() == "settle" && asked.waiting());
     tab.send(Event::Stopped(to.into()));
-    thread::sleep(SETTLE + Duration::from_millis(20));
+    tab.settles(Instant::now() - SETTLE - Duration::from_millis(1));
     tab.tend();
     let answer = asked.answer().unwrap();
     assert!(answer.contains("clicked") && answer.contains(to));
