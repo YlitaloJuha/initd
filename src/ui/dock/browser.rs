@@ -256,6 +256,9 @@ pub(super) struct Browser {
     /// How often an agent's action took the keyboard from the page.
     #[cfg(test)]
     taken: usize,
+    /// How often the user went into the page with the keyboard.
+    #[cfg(all(test, target_os = "macos"))]
+    entered: usize,
     capture: Option<u64>,
     annotation: Option<Annotation>,
     picking: Option<u64>,
@@ -286,6 +289,8 @@ impl Browser {
             fill: Fill::default(),
             #[cfg(test)]
             taken: 0,
+            #[cfg(all(test, target_os = "macos"))]
+            entered: 0,
             capture: None,
             annotation: None,
             picking: None,
@@ -892,7 +897,27 @@ impl Browser {
         }
         if submit {
             self.settings_open = false;
+            if let Some(view) = &self.view {
+                view.user_opens();
+            }
             self.navigate(search::destination(&self.address, engine));
+        }
+    }
+
+    /// The page is one more stop for Tab and VoiceOver. After an agent has acted
+    /// it has no keyboard, and a click is not the only way back.
+    #[cfg(target_os = "macos")]
+    fn enter(&mut self, ui: &mut Ui, area: Rect, id: u64) {
+        let page = ui.interact(area, edit_id(id).with("page"), Sense::click());
+        page.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Web page"));
+        if page.gained_focus() || page.clicked() {
+            #[cfg(test)]
+            {
+                self.entered += 1;
+            }
+            if let Some(view) = &self.view {
+                view.enter();
+            }
         }
     }
 
@@ -1291,6 +1316,8 @@ impl Browser {
                 );
             } else {
                 self.area = Some(r);
+                #[cfg(target_os = "macos")]
+                self.enter(ui, r, id);
             }
         }
         None
@@ -1313,6 +1340,14 @@ impl Dock {
         let pane = &mut self.panes[self.selected];
         let browser = pane.tabs[pane.active].browser().expect("no browser");
         browser.fill.offered = true;
+    }
+    #[cfg(target_os = "macos")]
+    pub(in crate::ui) fn entered_page(&mut self) -> usize {
+        let pane = &mut self.panes[self.selected];
+        pane.tabs[pane.active]
+            .browser()
+            .expect("no browser")
+            .entered
     }
     /// What the web view of the tab on show would have sent.
     pub(in crate::ui) fn browser_event(&mut self, ctx: &Context, event: Event) {

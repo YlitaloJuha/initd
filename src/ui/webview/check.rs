@@ -76,6 +76,11 @@ fn serve() -> Result<u16> {
                     "/filled" => FILLED.to_owned(),
                     "/fields" => FIELDS.to_owned(),
                     "/demo" => DEMO.to_owned(),
+                    "/greedy" => fill::GREEDY.to_owned(),
+                    "/slow" => {
+                        thread::sleep(Duration::from_millis(700));
+                        fill::GREEDY.to_owned()
+                    }
                     "/hides" => HIDES.to_owned(),
                     "/inner" => INNER.to_owned(),
                     "/asks" => format!(

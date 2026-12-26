@@ -210,6 +210,11 @@ impl WebView {
         self.state.agent.set(true);
     }
 
+    /// The user opens the next address.
+    pub(in crate::ui) fn user_opens(&self) {
+        self.state.agent.set(false);
+    }
+
     pub(in crate::ui) fn navigate(&self, url: &str) {
         self.state.navigate(url);
     }
@@ -485,7 +490,10 @@ impl State {
         }
     }
 
-    /// What the user types next must not land where an agent wants it.
+    /// What the user types next must not land where an agent wants it. Nothing
+    /// here keeps the page from taking the keyboard back, and none of this has
+    /// run on Windows yet. Until it has, agents ask before each click and
+    /// entry there, whatever the user allowed.
     fn take_keyboard(&self) {
         if self.focus_parent() {
             forget_focus(&self.ctx);
