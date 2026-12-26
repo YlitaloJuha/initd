@@ -245,6 +245,7 @@ fn with_reduce_motion_a_page_is_there_and_gone_at_once() -> Result<()> {
     film.rest();
     film.open("Codex");
     film.next();
+    film.next();
     let (at, shown) = film.page().unwrap();
     assert_eq!(shown, 255);
     film.next();
@@ -683,6 +684,74 @@ fn reduce_motion_or_one_slow_frame_does_not_cost_the_picture() -> Result<()> {
         assert_eq!(behind(&film), Some(255), "{reduce} {slow}");
         assert!(!shows(&film.out, "Check for updates daily"));
     }
+    Ok(())
+}
+
+/// The window is copied when the frame after the one that asked for it is painted.
+#[test]
+fn the_picture_is_taken_before_anything_of_the_page_is_there() -> Result<()> {
+    for reduce in [false, true] {
+        let mut film = Film::new(Dialog::Setup, SIZE)?;
+        film.app.desk.appearance.reduce_motion = reduce;
+        film.app.changed(&film.ctx);
+        film.rest();
+        film.open("Codex");
+        assert!(wanted(&film.out).is_some());
+        film.next();
+        assert_eq!(film.page().unwrap().1, 0, "{reduce}");
+        let window = film.window().size();
+        let dark = film.out.shapes.iter().any(|s| match &s.shape {
+            egui::Shape::Rect(r) if (r.rect.size() - window).length() < 6. => {
+                let ink = r.fill;
+                ink.a() > 0 && ink == Color32::from_black_alpha(ink.a())
+            }
+            _ => false,
+        });
+        assert!(!dark, "{reduce}");
+        film.next();
+        assert_eq!(film.page().unwrap().1 == 255, reduce);
+    }
+    Ok(())
+}
+
+/// Only the frames that the page asks for, as in a window that nobody touches.
+#[test]
+fn without_a_picture_the_settings_get_darker_by_themselves() -> Result<()> {
+    for reduce in [false, true] {
+        let mut film = Film::new(Dialog::Setup, SIZE)?;
+        film.app.desk.appearance.reduce_motion = reduce;
+        film.app.changed(&film.ctx);
+        film.rest();
+        film.open("Codex");
+        film.way();
+        let window = film.window().size();
+        let dark = film.out.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if (r.rect.size() - window).length() < 6. => Some(r.fill),
+            _ => None,
+        });
+        assert!(
+            dark.into_iter()
+                .any(|ink| ink == Color32::from_black_alpha(205))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn the_page_of_the_other_provider_starts_at_its_top() -> Result<()> {
+    let mut film = Film::new(Dialog::Setup, SMALL)?;
+    let mut tops = vec![];
+    for p in BOTH {
+        film.app.open_page(Page::Provider(p, true), None, &film.ctx);
+        film.rest();
+        tops.push(film.node("What’s new").unwrap().top());
+        film.after(0.01, scroll(pos2(400., 400.), vec2(0., -200.)));
+        film.rest();
+        assert!(film.node("What’s new").is_none_or(|r| r.top() < tops[0]));
+        film.after(0.01, vec![key(Key::Escape)]);
+        film.rest();
+    }
+    assert_eq!(tops[0], tops[1]);
     Ok(())
 }
 
