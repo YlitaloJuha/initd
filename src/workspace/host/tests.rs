@@ -854,8 +854,12 @@ mod with_tools {
             let mut order = order(shop.plan()?, shop.look(Tools::default())?);
             let host = order.page.host.clone();
             let who = format!("GET {host} user");
-            let answers = ["mira", "work"].map(|who_is| (&*who, 0, json!({ name: who_is })));
-            let tool = shop.tool("tool", &[&host], answers.into())?;
+            let mut answers = ["mira", "work"]
+                .map(|who_is| (&*who, 0, json!({ name: who_is })))
+                .to_vec();
+            // The token of the other one may not ask, or the host does not answer.
+            answers.push((&who, 403, json!({ "message": "Not allowed" })));
+            let tool = shop.tool("tool", &[&host], answers)?;
             let api = Api {
                 kind,
                 tool: tool.clone(),
@@ -870,6 +874,12 @@ mod with_tools {
             assert_eq!(
                 error,
                 "It would be from work now, not from mira. Look again first."
+            );
+            let error = create(&order, &NO).unwrap_err().to_string();
+            assert_eq!(
+                error,
+                "It is not known any more who it would be from. Before, it was mira. \
+                 Look again first."
             );
             assert!(sent(&tool).is_empty());
         }
@@ -1185,6 +1195,8 @@ mod with_tools {
         let api = order.page.api.as_ref().unwrap();
         let error = api.call("GET", "user", None, &NO).unwrap_err().to_string();
         assert_eq!(error, "gh did not answer in time.");
+        // Otherwise it would stop there, because nobody knows who it is from.
+        order.page.account.clear();
         let made = create(&order, &NO)?;
         assert!(matches!(&made, Done::Made(r) if r.number == 8), "{made:?}");
         assert_eq!(sent(&tool).len(), 1);

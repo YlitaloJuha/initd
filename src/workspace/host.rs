@@ -1240,13 +1240,18 @@ fn create_with(order: &Order, check: Option<Check>, stop: &AtomicBool) -> Result
         push::stands(plan, stop)?,
         "The branch on the server has changed. Look again first."
     );
-    // Another account can be chosen in a terminal at any time.
-    let who = api.account(stop);
-    ensure!(
-        who.is_empty() || page.account.is_empty() || who == page.account,
-        "It would be from {who} now, not from {}. Look again first.",
-        page.account
-    );
+    // Another account can be chosen in a terminal at any time, also one that may not ask this.
+    if !page.account.is_empty() {
+        let (who, was) = (api.account(stop), &page.account);
+        ensure!(
+            !who.is_empty(),
+            "It is not known any more who it would be from. Before, it was {was}. Look again first."
+        );
+        ensure!(
+            who == *was,
+            "It would be from {who} now, not from {was}. Look again first."
+        );
+    }
     let made = match api.kind {
         Kind::GitHub => github::create(api, order, stop),
         _ => gitlab::create(api, order, stop),
