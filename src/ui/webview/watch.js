@@ -9,8 +9,9 @@ say => {
     const came = new WeakMap();
     // Where each password field was last on show, and the ordinary fields beside it.
     const places = new Map(), usual = new WeakSet();
-    // What hides a password field that is not on show yet, such as a login box.
-    const boxes = new Set();
+    // What hides a password field that is not on show yet, such as a login box,
+    // and the words of that field.
+    const boxes = new Map();
     // The names of password fields. A plain field that takes one over is no other.
     const names = new Set();
     // The last text the user typed into each ordinary field.
@@ -92,7 +93,7 @@ say => {
     const instead = el => {
         if (usual.has(el) || !places.size && !boxes.size || !shown(el)) return false;
         // A box that opens without the password field it had is no different.
-        if ([...boxes].some(box => box.contains(el) &&
+        if ([...boxes].some(([box, words]) => box.contains(el) && !differs(el, words) &&
             !passwords().some(old => inView(old) && box.contains(old)))) return true;
         const box = el.getBoundingClientRect();
         const x = (box.left + box.right) / 2 + scrollX, y = (box.top + box.bottom) / 2 + scrollY;
@@ -120,7 +121,7 @@ say => {
             let box = getComputedStyle(el).display === "none" ? null : el.parentElement;
             while (box && getComputedStyle(box).display !== "none") box = box.parentElement;
             if (!box || boxes.size >= 20) continue;
-            boxes.add(box);
+            boxes.set(box, new Set([...boxes.get(box) ?? [], ...spoken(el)]));
             for (const name of called(el)) names.add(name);
         }
         if (!now.length) return;
