@@ -13,6 +13,8 @@ struct Keyboard {
     here: bool,
     /// A click was meant for what stood there before.
     early: bool,
+    /// Nobody has had the time to read what stands there.
+    unread: bool,
 }
 
 impl Keyboard {
@@ -294,7 +296,9 @@ fn provider_request(
     } else {
         None
     };
-    reply.filter(|_| !keyboard.early)
+    // A key goes where the keyboard is. It may refuse at once.
+    let refuses = |reply: &Reply| matches!(reply, Reply::Decline | Reply::DeclineWith(_));
+    reply.filter(|reply| !keyboard.early && (!keyboard.unread || refuses(reply)))
 }
 
 /// The requests in front of the user.
@@ -317,8 +321,8 @@ struct Front {
 /// How long the clicks of a burst from before a request are kept from it.
 const BURST: f64 = 1.;
 
-/// Whether a click is for what stood there a moment ago.
-fn just_changed(ctx: &Context, requests: Vec<(usize, Provider, u64)>) -> bool {
+/// Whether a click is for what stood there a moment ago, and whether that is only a moment ago.
+fn just_changed(ctx: &Context, requests: Vec<(usize, Provider, u64)>) -> (bool, bool) {
     let id = egui::Id::new("requests in front");
     let mut front: Front = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
     let frame = ctx.cumulative_frame_nr();
@@ -344,25 +348,25 @@ fn just_changed(ctx: &Context, requests: Vec<(usize, Provider, u64)>) -> bool {
     }
     front.seen = frame;
     // What the frame after it hears came while the first one was drawn, however long that took.
-    let early = frame <= front.frame + 1 || now < front.since + motion::dialog::PAUSE;
+    let unread = frame <= front.frame + 1 || now < front.since + motion::dialog::PAUSE;
     if pressed {
         // The second click of a double-click can come after the pause. Where the first one came
         // too early, nobody had read the request.
         let again = |(last, old): (f64, egui::Pos2)| {
             now < last + motion::dialog::PAUSE && at.distance(old) < motion::dialog::NEAR
         };
-        if !early && !front.pressed.is_some_and(again) {
+        if !unread && !front.pressed.is_some_and(again) {
             front.kept = 0.;
         }
         front.pressed = Some((now, at));
-        front.begun = early || now < front.kept;
+        front.begun = unread || now < front.kept;
     } else if up {
         front.begun = false;
     }
-    let early = early || front.begun;
+    let early = unread || front.begun;
     ctx.data_mut(|d| d.insert_temp(id, front));
     // `was_here` already keeps a key from the wrong request.
-    early && !key
+    (early && !key, unread)
 }
 
 /// The button went down on something else, as a menu or a dialog. When that closes, the second
@@ -1206,7 +1210,7 @@ impl App {
             let job = job.or_else(|| self.background_jobs.get(&(idx, p)))?;
             Some((idx, p, job.sides[p as usize].requests.front()?.id))
         });
-        let early = just_changed(ctx, front.collect());
+        let (early, unread) = just_changed(ctx, front.collect());
         let mut elsewhere = ctx.input(|i| i.pointer.any_pressed());
         for p in BOTH {
             if let Some(job) = self
@@ -1224,6 +1228,7 @@ impl App {
                         was_here: asked == Some(this),
                         here: false,
                         early,
+                        unread,
                     };
                     // `push_id` would give its text box a new id, and take the focus from it,
                     // when the other provider asks something above.

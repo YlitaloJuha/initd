@@ -264,6 +264,9 @@ fn questions_and_approvals_are_answered_without_the_mouse() -> Result<()> {
             for (n, button) in answers.iter().enumerate() {
                 let asked = |app: &App| app.jobs.get(&0).is_some_and(Job::waiting_on_user);
                 until(&mut app, &ctx, asked);
+                // Read before it is allowed.
+                let t = ctx.input(|i| i.time);
+                settled(&mut app, &ctx, SIZE, t + 0.4);
                 let first = focus(&mut app, &ctx, Key::J, command());
                 if prompt == "question" {
                     // Claude lets you choose several.

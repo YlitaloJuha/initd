@@ -177,17 +177,24 @@ fn a_press_too_early_stays_so_when_the_other_agent_goes_on() -> Result<()> {
     Ok(())
 }
 
-/// The user has gone there with the keyboard, so the key is for what stands there.
+/// The keys are faster than anybody can read. A refusal counts at once.
 #[test]
-fn a_key_answers_a_new_request_at_once() -> Result<()> {
-    let (_dir, mut app, ctx) = asked(vec![approval(1), approval(2)], vec![])?;
-    next_one(&mut app, &ctx, CLAUDE);
-    app.focus_request = true;
-    for events in [vec![], vec![], stroke(Key::Tab), vec![], stroke(Key::Enter)] {
+fn a_key_allows_a_new_request_after_a_moment() -> Result<()> {
+    for (tab, wait, left) in [(true, 0.01, 1), (true, 0.4, 0), (false, 0.01, 0)] {
+        let (_dir, mut app, ctx) = asked(vec![approval(1), approval(2)], vec![])?;
+        next_one(&mut app, &ctx, CLAUDE);
+        app.focus_request = true;
+        let on = if tab { stroke(Key::Tab) } else { vec![] };
+        for events in [vec![], vec![], on, vec![]] {
+            after(&mut app, &ctx, 0.01, events);
+        }
         assert_eq!(requests(&mut app, CLAUDE).len(), 1);
-        after(&mut app, &ctx, 0.01, events);
+        after(&mut app, &ctx, wait, stroke(Key::Enter));
+        assert_eq!(requests(&mut app, CLAUDE).len(), left, "{tab} {wait}");
+        // The keyboard is still on the button.
+        after(&mut app, &ctx, 0.4, stroke(Key::Enter));
+        assert!(requests(&mut app, CLAUDE).is_empty(), "{tab} {wait}");
     }
-    assert!(requests(&mut app, CLAUDE).is_empty());
     Ok(())
 }
 
