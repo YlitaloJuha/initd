@@ -109,6 +109,8 @@ struct State {
     agent: Cell<bool>,
     /// What an agent does in the page can move the keyboard there.
     borrowed: Cell<bool>,
+    /// An agent uses the page, so the first thing that the user does here counts.
+    watched: Cell<bool>,
     dialogs: dialogs::Dialogs,
 }
 
@@ -156,6 +158,7 @@ impl WebView {
             asked: Cell::new(None),
             agent: Cell::new(false),
             borrowed: Cell::new(false),
+            watched: Cell::new(false),
             dialogs: Default::default(),
         });
         // Closing a tab may race either stage. No COM callback owns the tab.
@@ -217,6 +220,18 @@ impl WebView {
             self.state
                 .report(self.state.place(&controller.0).map_err(Into::into));
         }
+    }
+
+    /// [`Event::Used`] follows once the user clicks something that WebView2
+    /// reports. It does not report every click.
+    pub(in crate::ui) fn tell_use(&self) {
+        self.state.watched.set(true);
+    }
+
+    /// Whether the page has the keyboard.
+    pub(in crate::ui) fn typing(&self) -> bool {
+        // SAFETY: plain questions about windows of this thread.
+        unsafe { IsChild(self.state.parent, GetFocus()).as_bool() }
     }
 
     pub(in crate::ui) fn focus_parent(&self) {
@@ -462,6 +477,9 @@ impl State {
     fn gesture(&self, user: BOOL) {
         if user.as_bool() && self.lead.since().is_some_and(|t| t > GESTURE) {
             self.lead.end();
+            if self.watched.take() {
+                self.send(Event::Used);
+            }
         }
     }
 

@@ -9,6 +9,8 @@ mod dialogs;
 mod fill;
 #[path = "check_show.rs"]
 mod show;
+#[path = "check_tabs.rs"]
+mod tabs;
 use super::{Event, Seen, WebView, heard, plain_world};
 use crate::model::Provider;
 use crate::shared::{
@@ -803,6 +805,7 @@ pub(crate) fn run() -> Result<()> {
     let long = Duration::from_secs(20);
 
     dialogs::run(&mut lab, dir.path(), &ctx).context("Dialogs")?;
+    tabs::run(&mut lab, dir.path(), &ctx).context("Tabs")?;
     moves(&mut lab)?;
     keyboard(&mut lab)?;
     opened_page(&mut lab)?;

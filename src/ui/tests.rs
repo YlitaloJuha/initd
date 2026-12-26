@@ -2,6 +2,7 @@
 //! input. Only the opt-in signed-in tests submit prompts to providers.
 use super::*;
 mod accessibility;
+mod agent_bar;
 #[cfg(unix)]
 mod alerts;
 #[cfg(unix)]

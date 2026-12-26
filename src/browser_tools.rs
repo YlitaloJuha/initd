@@ -1,4 +1,4 @@
-//! A grant belongs to one open tab in one initd session. Only the UI owns
+//! A grant belongs to the browser tabs of one initd session. Only the UI owns
 //! the grant. Prepared turns and provider processes can never keep it alive.
 mod mcp;
 
@@ -32,9 +32,13 @@ const MAX_REPLY: usize = 12 * 1024 * 1024;
 const APPROVAL: Duration = Duration::from_secs(600);
 /// Calls that one CLI process can have open. The rest is turned away.
 const CALLS: usize = 16;
-/// The tools of a shared tab. The CLIs run them without a question of their
+/// The tools of the shared tabs. The CLIs run them without a question of their
 /// own, because initd decides about each call.
-pub(crate) const TOOLS: [&str; 7] = [
+pub(crate) const TOOLS: [&str; 11] = [
+    "tabs",
+    "open_tab",
+    "select_tab",
+    "close_tab",
     "inspect",
     "screenshot",
     "navigate",
@@ -48,6 +52,19 @@ type Answer = Result<String, String>;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Action {
+    Tabs,
+    #[serde(rename = "open_tab")]
+    OpenTab {
+        url: String,
+    },
+    #[serde(rename = "select_tab")]
+    SelectTab {
+        tab: u64,
+    },
+    #[serde(rename = "close_tab")]
+    CloseTab {
+        tab: u64,
+    },
     Inspect,
     Screenshot,
     Navigate {
@@ -78,7 +95,7 @@ impl Action {
     fn validate(&self) -> Result<()> {
         let valid_selector = |s: &str| !s.trim().is_empty() && s.len() <= 1024 && !s.contains('\0');
         match self {
-            Self::Navigate { url } => {
+            Self::Navigate { url } | Self::OpenTab { url } => {
                 let parsed = url::Url::parse(url).context("Enter an absolute HTTP or HTTPS URL")?;
                 ensure!(
                     url.len() <= 4096
@@ -104,7 +121,11 @@ impl Action {
                     .is_none_or(|text| *accept && text.len() <= 4096 && !text.contains('\0')),
                 "Only a prompt that you accept takes a text"
             ),
-            Self::Inspect | Self::Screenshot => {}
+            Self::Tabs
+            | Self::SelectTab { .. }
+            | Self::CloseTab { .. }
+            | Self::Inspect
+            | Self::Screenshot => {}
         }
         Ok(())
     }
@@ -236,7 +257,7 @@ impl Bridge {
         let mut grants = GRANTS.lock().ok().context("Browser access unavailable")?;
         ensure!(
             !grants.contains_key(session_id),
-            "Another tab already has agent access"
+            "Agents already have access in this session"
         );
         let (tx, rx) = mpsc::sync_channel(CALLS);
         let gate = Arc::new(Gate {

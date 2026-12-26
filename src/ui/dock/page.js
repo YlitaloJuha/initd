@@ -132,7 +132,7 @@
                     if (!target || !el.contains(target)) return {error:"Control obscured. Inspect the page again."};
                     if (typeof el.click !== "function") return {error:"Select a clickable HTML control."};
                     el.click();
-                    return {clicked:true};
+                    return {clicked:true, label:now.label};
                 }
                 if (!el.matches("input,textarea") || el.readOnly || blocked(el))
                     return {error:"Choose an ordinary editable text field. Enter sensitive data yourself."};
@@ -141,7 +141,7 @@
                 Object.getOwnPropertyDescriptor(proto,"value").set.call(el,request.text);
                 el.dispatchEvent(new Event("input",{bubbles:true}));
                 el.dispatchEvent(new Event("change",{bubbles:true}));
-                return {filled:true};
+                return {filled:true, label:now.label};
             }
             default: return {error:"Unsupported browser action."};
         }

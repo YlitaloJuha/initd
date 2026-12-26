@@ -96,6 +96,8 @@ struct State {
     used: Cell<bool>,
     /// The last click or key of the user in the page, unless an agent came since.
     pressed: Cell<Option<Instant>>,
+    /// An agent uses the page, so the first thing that the user does here counts.
+    watched: Cell<bool>,
 }
 
 /// Whether the next page may be the doing of an agent.
@@ -181,6 +183,9 @@ impl State {
     fn by_hand(&self) {
         self.used.set(true);
         self.pressed.set(Some(Instant::now()));
+        if self.watched.take() {
+            self.send(Event::Used);
+        }
     }
 
     fn choosing(&self, on: bool) {
@@ -672,6 +677,10 @@ pub(crate) fn clear_website_data(profile: &Path, done: impl Fn() + 'static) -> a
     Ok(())
 }
 
+/// The size of a page that opens behind another tab. Without one it would
+/// have no room for anything.
+const BEHIND: NSRect = NSRect::new(NSPoint::new(0., 0.), NSSize::new(1024., 768.));
+
 fn focused(view: &WKWebView) -> bool {
     view.window().is_some_and(|window| window.isKeyWindow()) && holds_keyboard(view)
 }
@@ -947,6 +956,7 @@ impl WebView {
             dialogs: Dialogs::default(),
             used: Cell::new(false),
             pressed: Cell::new(None),
+            watched: Cell::new(false),
         });
         let this = Delegate::alloc(mtm).set_ivars(state.clone());
         let delegate: Retained<Delegate> = unsafe { msg_send![super(this), init] };
@@ -971,7 +981,7 @@ impl WebView {
             );
             let view = PageView::alloc(mtm).set_ivars(state.clone());
             let view: Retained<PageView> = msg_send![
-                super(view), initWithFrame: NSRect::default(), configuration: &*config];
+                super(view), initWithFrame: BEHIND, configuration: &*config];
             let view = view.into_super();
             view.setHidden(true);
             view.setAllowsBackForwardNavigationGestures(true);
@@ -1056,6 +1066,18 @@ impl WebView {
         if self.view.isHidden() && self.delegate.ivars().committed.get() {
             self.view.setHidden(false);
         }
+    }
+
+    /// [`Event::Used`] follows once the user clicks or types in the page.
+    pub(in crate::ui) fn tell_use(&self) {
+        self.delegate.ivars().watched.set(true);
+    }
+
+    /// Whether the user is typing in the page.
+    pub(in crate::ui) fn typing(&self) -> bool {
+        const LATELY: Duration = Duration::from_secs(5);
+        let at = self.delegate.ivars().pressed.get();
+        holds_keyboard(&self.view) && at.is_some_and(|at| at.elapsed() < LATELY)
     }
 
     pub(in crate::ui) fn focus_parent(&self) {

@@ -38,6 +38,8 @@ fn every_action() -> Vec<Task> {
             | Task::Scroll { .. } => {}
             // It needs an open dialog. See `dialogs`.
             Task::AnswerDialog { .. } => {}
+            // The panel answers these. See `share`.
+            Task::Tabs | Task::OpenTab { .. } | Task::SelectTab { .. } | Task::CloseTab { .. } => {}
         }
     }
     all
@@ -47,7 +49,6 @@ fn every_action() -> Vec<Task> {
 struct Tab {
     browser: Browser,
     ctx: Context,
-    bridge: Bridge,
     session: String,
     provider: Provider,
     /// The mode of the prompt, and the one selected now.
@@ -62,7 +63,6 @@ impl Tab {
         let ctx = Context::default();
         let mut tab = Self {
             browser: Browser::new(String::new()),
-            bridge: Bridge::new(&session, ctx.clone()).unwrap(),
             ctx,
             session,
             provider: Provider::Claude,
@@ -94,11 +94,11 @@ impl Tab {
         let questions = &mut self.questions;
         let modes = BOTH.map(|p| Rights::of(p, self.modes[1]));
         let mut scene = Scene {
-            bridge: &self.bridge,
             session: &self.session,
             visible: self.visible,
-            wait: false,
+            panel: self.visible,
             modes,
+            busy: [true; 2],
             local: self.local,
             ask: &mut |_, question| {
                 questions.push(question);
@@ -526,7 +526,13 @@ fn full_access_never_asks_and_keeps_every_limit() {
             let mut tab = Tab::mode(address, provider, mode);
             tab.visible = false;
             let asked = tab.ask(action.clone());
-            assert!(asked.answer().unwrap_err().contains("does not see"));
+            if acts(&action) {
+                assert!(asked.answer().unwrap_err().contains("does not see"));
+            } else {
+                // It can be read behind another tab.
+                assert!(asked.waiting() && tab.step() == "check");
+                tab.browser.cancel();
+            }
             tab.visible = true;
             let elsewhere = matches!(action, Task::Navigate { .. });
             let locked = if elsewhere {
@@ -662,12 +668,26 @@ fn a_question_ends_with_its_page_its_call_and_its_turn() {
     assert!(asked.answer().unwrap_err().contains("turn has ended"));
 
     // The user looks elsewhere while the question is open.
-    let asked = tab.ask(Task::Inspect);
+    let click = || Task::Click {
+        selector: "#pay".into(),
+    };
+    let asked = tab.ask(click());
+    tab.look(json!({"kind":"button", "label":"Pay"}));
     tab.browser.finish(&tab.ctx, false, false, true);
     tab.visible = false;
-    tab.say(Said::ApproveSession);
+    tab.say(Said::Approve);
     assert!(asked.answer().unwrap_err().contains("does not see"));
-    tab.visible = true;
+    // One that only reads goes on there, and one that clicks does not.
+    for action in [Task::Inspect, click()] {
+        tab.visible = true;
+        let acts = acts(&action);
+        let asked = tab.allow(action);
+        tab.browser.finish(&tab.ctx, false, false, true);
+        assert_eq!(asked.waiting(), !acts);
+        tab.browser.cancel();
+    }
+    let place = Place::of(address).unwrap();
+    access::allow(&tab.session, tab.provider, place);
     let _asked = tab.ask(Task::Inspect);
     assert_eq!(tab.step(), "check");
     tab.browser.finish(&tab.ctx, true, true, false);

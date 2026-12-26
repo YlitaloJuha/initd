@@ -144,6 +144,8 @@ pub(super) enum Event {
     Dialog(Dialog),
     /// This one is over, whoever answered it.
     Answered(u64),
+    /// The user clicked or typed in the page while an agent used it.
+    Used,
     /// The page agrees that its tab closes.
     #[cfg_attr(windows, expect(dead_code))]
     Close,

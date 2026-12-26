@@ -36,7 +36,7 @@ def hold():
 
 # Reading the chat needs no approval. Nothing else may be added to the list.
 CHAT_TOOLS = ["chat_history", "chat_search", "chat_wait"]
-BROWSER_TOOLS = ("inspect", "screenshot", "navigate", "click", "type", "scroll", "answer_dialog")
+BROWSER_TOOLS = ("tabs", "open_tab", "select_tab", "close_tab", "inspect", "screenshot", "navigate", "click", "type", "scroll", "answer_dialog")
 
 
 def reported_servers():

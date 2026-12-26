@@ -1,0 +1,312 @@
+//! Who uses a tab, and the bar that tells the user where an agent is.
+use super::super::share::STOPPED;
+use super::*;
+
+/// How long an agent keeps a tab after its last action.
+const HOLD: Duration = Duration::from_secs(60);
+pub(super) const TAKEN: &str = "The user has taken over this tab, so nothing was done. Wait until they give it back. You can \
+     still read it.";
+
+/// An agent that uses a tab.
+pub(in crate::ui::dock) struct Hold {
+    pub provider: Provider,
+    /// It has changed something, so the other agent may only read.
+    pub acts: bool,
+    pub at: Instant,
+    /// What it did last, in the words of the bar.
+    pub did: String,
+}
+impl Hold {
+    /// The page picks its own words for a control.
+    pub(in crate::ui::dock) fn words(action: &Task, label: &str) -> String {
+        let label = outgoing(label, 60);
+        let label: Vec<_> = label.split_whitespace().collect();
+        let label = interaction::visible(&label.join(" "), &[]);
+        let on = |done: &str, then: &str| {
+            if label.is_empty() {
+                done.to_owned()
+            } else {
+                format!("{done}{then} “{}”", chrome::short(&label, 40))
+            }
+        };
+        match action {
+            Task::Inspect => "Read the page".into(),
+            Task::Screenshot => "Took a picture".into(),
+            Task::Navigate { .. } | Task::OpenTab { .. } => "Opened this page".into(),
+            Task::Click { .. } => on("Clicked", ""),
+            Task::Type { .. } => on("Typed", " in"),
+            Task::Scroll { .. } => "Scrolled".into(),
+            Task::AnswerDialog { .. } => "Answered a dialog".into(),
+            Task::Tabs | Task::SelectTab { .. } | Task::CloseTab { .. } => String::new(),
+        }
+    }
+    /// When it ends without another action, or `None` if it has ended.
+    pub(in crate::ui::dock) fn left(&self) -> Option<Duration> {
+        HOLD.checked_sub(self.at.elapsed())
+    }
+}
+
+/// Whether an action changes something, and not only looks.
+pub(in crate::ui::dock) fn acts(action: &Task) -> bool {
+    !matches!(action, Task::Inspect | Task::Screenshot | Task::Tabs)
+}
+
+impl Browser {
+    pub(in crate::ui::dock) fn for_agent() -> Self {
+        Self {
+            focus: false,
+            opens: true,
+            ..Self::new(String::new())
+        }
+    }
+    /// What an agent hears of a tab without any question.
+    pub(in crate::ui::dock) fn summary(&self, agent: &Agent) -> Value {
+        let mut tab = json!({});
+        if self.held_against(agent.provider) {
+            tab["used_by"] = "the other agent".into();
+        }
+        if self.paused {
+            tab["used_by"] = "the user".into();
+        }
+        let page = self.on_show();
+        if page.is_empty() {
+            tab["empty"] = true.into();
+            return tab;
+        }
+        if self.may_touch().is_err_and(|r| r != Refusal::Unknown) {
+            tab["closed"] = true.into();
+        } else if agent.decide(Need::Read, page, false) == Verdict::Allow {
+            // Without the part that can carry data.
+            let address = Url::parse(page).map(|mut url| {
+                url.set_query(None);
+                url.set_fragment(None);
+                url.to_string()
+            });
+            tab["title"] = outgoing(&self.title, 256).into();
+            tab["url"] = outgoing(&address.unwrap_or_default(), 4096).into();
+            tab["loading"] = self.loading.into();
+            let asks = self.blocking();
+            tab["dialog"] = asks
+                .is_some_and(|open| agent.may_follow(page, &open.dialog.from))
+                .into();
+        } else {
+            tab["access"] = "The user is asked when you read it.".into();
+        }
+        tab
+    }
+    /// Whether the other agent works here.
+    pub(in crate::ui::dock) fn held_against(&self, p: Provider) -> bool {
+        self.hold
+            .as_ref()
+            .is_some_and(|h| h.acts && h.provider != p)
+    }
+    pub(in crate::ui::dock) fn held_by(&self) -> Option<Provider> {
+        self.hold.as_ref().map(|h| h.provider)
+    }
+    /// Another action has to wait until this one is over.
+    pub(in crate::ui::dock) fn occupied(&self, visible: bool) -> bool {
+        // Browser settings cover the page.
+        self.asking.is_some() || self.running.is_some() || visible && self.settings_open
+    }
+    /// Opened for an agent that has got no page for it.
+    pub(in crate::ui::dock) fn unborn(&self) -> bool {
+        self.opens && self.asking.is_none() && self.running.is_none()
+    }
+    /// A page waits for the view of this tab.
+    pub(in crate::ui::dock) fn begins(&self) -> bool {
+        self.first.is_some() && self.view.is_none() && self.error.is_empty()
+    }
+    pub(in crate::ui::dock) fn wants_front(&mut self) -> Option<Provider> {
+        self.comes.take()
+    }
+    /// The user is typing in the page.
+    pub(in crate::ui::dock) fn in_use_by_user(&self) -> bool {
+        self.view.as_ref().is_some_and(WebView::typing)
+    }
+    /// Why this agent may not act here now.
+    pub(in crate::ui::dock) fn not_yours(&self, p: Provider) -> Option<String> {
+        if self.paused {
+            return Some(TAKEN.into());
+        }
+        let other = self.hold.as_ref().filter(|h| h.acts && h.provider != p)?;
+        Some(format!(
+            "{} is using this tab, so nothing was done. Open a tab of your own with open_tab. You can \
+             still read this one.",
+            other.provider.name()
+        ))
+    }
+    /// An agent does something here now.
+    pub(in crate::ui::dock) fn takes(&mut self, p: Provider, action: &Task, label: &str) {
+        if !acts(action) && self.held_against(p) {
+            return;
+        }
+        let acted = self
+            .hold
+            .as_ref()
+            .is_some_and(|h| h.acts && h.provider == p);
+        self.hold = Some(Hold {
+            provider: p,
+            acts: acts(action) || acted,
+            at: Instant::now(),
+            did: Hold::words(action, label),
+        });
+        if let Some(view) = &self.view {
+            view.tell_use();
+        }
+    }
+    /// The hold ends with the turn, or some time after the last action. A tab
+    /// that the user took stays theirs until they give it back.
+    pub(in crate::ui::dock) fn keep_hold(&mut self, ctx: &Context, busy: [bool; 2]) {
+        let Some(hold) = &self.hold else { return };
+        let works = self.running.is_some() || self.asking.is_some();
+        let over = !busy[hold.provider as usize];
+        match hold.left() {
+            None if !works && !self.paused => self.let_go(),
+            _ if over && !works => self.let_go(),
+            Some(left) if !self.paused => ctx.request_repaint_after(left),
+            _ => {}
+        }
+    }
+    pub(in crate::ui::dock) fn let_go(&mut self) {
+        self.hold = None;
+        self.paused = false;
+    }
+    /// The user works here now, and the agent waits.
+    pub(in crate::ui::dock) fn take_over(&mut self) {
+        self.touched = true;
+        if self.hold.is_none() {
+            return;
+        }
+        self.paused = true;
+        self.refuse_all(TAKEN);
+        self.lead_ends();
+    }
+    /// One agent gets nothing more here.
+    pub(in crate::ui::dock) fn dismiss(&mut self, p: Provider, why: &str) {
+        if let Some(asking) = self.asking.take_if(|a| a.agent.provider == p) {
+            asking.request.reply(Err(why.into()));
+        }
+        if let Some(run) = self.running.take_if(|r| r.agent.provider == p) {
+            self.keyboard_back();
+            run.request.reply(Err(why.into()));
+        }
+        if self.held_by() == Some(p) {
+            self.let_go();
+            self.lead_ends();
+        }
+    }
+    /// Which site this is, who uses it and what they did last. It has the same
+    /// height whether an agent is there or not, so that the page stays where it is.
+    pub(in crate::ui::dock) fn bar(&mut self, ui: &mut Ui, app: &mut App, grant: &mut Grant) {
+        let c = colors();
+        let wide = ui.available_width() >= 560.;
+        let site = match site(self.on_show()) {
+            site if site.is_empty() => "New tab".into(),
+            site => site,
+        };
+        let asks = self.asking.as_ref().map(|a| a.agent.provider);
+        let who = asks.or(self.held_by());
+        let stopped = BOTH.into_iter().find(|p| grant.share.is_stopped(*p));
+        let (words, ink) = match (who, &self.hold) {
+            (Some(p), _) if asks.is_some() => {
+                (format!("{} · Waiting for your answer", p.name()), c.warn)
+            }
+            (Some(p), Some(_)) if self.paused => {
+                (format!("You took over · {} waits", p.name()), c.warn)
+            }
+            (Some(p), Some(hold)) => (
+                format!("{} is using this tab · {}", p.name(), hold.did),
+                c.fg,
+            ),
+            _ => match stopped {
+                Some(p) => (format!("You stopped {} here", p.name()), c.muted),
+                None => (
+                    "Shared with the main chat · Questions appear there".into(),
+                    c.muted,
+                ),
+            },
+        };
+        let mark = |ui: &mut Ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(18., 24.), Sense::hover());
+            let (icon, ink) = match who {
+                Some(p) => Icon::route(Route::Single(p)),
+                None => (Icon::Globe, c.muted),
+            };
+            icon.draw(ui.painter(), r.center(), 14., ink);
+        };
+        let name = |ui: &mut Ui| {
+            let text = RichText::new(&site).family(bold()).size(14.);
+            let shown = egui::Label::new(text).truncate();
+            ui.add(shown.show_tooltip_when_elided(false)).tip(&site);
+        };
+        let says = |ui: &mut Ui| {
+            let text = egui::Label::new(label(&words).color(ink)).truncate();
+            ui.add(text.show_tooltip_when_elided(false)).tip(&words);
+        };
+        ui.horizontal(|ui| {
+            ui.set_height(26.);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.bar_buttons(ui, app, grant, who, stopped);
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    mark(ui);
+                    if wide {
+                        // The site keeps its room next to a long text.
+                        ui.scope(|ui| {
+                            ui.set_max_width(ui.available_width() * 0.45);
+                            name(ui);
+                        });
+                        says(ui);
+                    } else {
+                        name(ui);
+                    }
+                });
+            });
+        });
+        if !wide {
+            says(ui);
+        }
+    }
+    fn bar_buttons(
+        &mut self,
+        ui: &mut Ui,
+        app: &mut App,
+        grant: &mut Grant,
+        who: Option<Provider>,
+        stopped: Option<Provider>,
+    ) {
+        let Some(p) = who else {
+            if let Some(p) = stopped {
+                let again = format!("Let {} in again", p.name());
+                if ui.button(again).clicked() {
+                    grant.share.let_in(p);
+                }
+            }
+            return;
+        };
+        let hint = format!("End all access of {} in this session", p.name());
+        if ui.button("Stop").tip(hint).clicked() {
+            grant.share.stop(&grant.session, p);
+            self.dismiss(p, STOPPED);
+        }
+        if self.asking.is_some() {
+            if ui.button("Show question").clicked() {
+                app.hide_chat = false;
+                app.focus_request = true;
+            }
+        } else if self.paused {
+            let hint = format!("{} can go on in this tab", p.name());
+            if ui.button("Give back").tip(hint).clicked() {
+                self.paused = false;
+                if let Some(view) = &self.view {
+                    view.tell_use();
+                }
+            }
+        } else if ui
+            .button("Take over")
+            .tip("The agent waits until you give the tab back")
+            .clicked()
+        {
+            self.take_over();
+        }
+    }
+}

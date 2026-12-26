@@ -1,3 +1,4 @@
+mod bar;
 mod search;
 #[cfg(test)]
 mod tests;
@@ -14,6 +15,7 @@ use crate::shared::{
 };
 use crate::store::SearchEngine;
 use crate::ui::webview::{self as native, Ask, Event, Seen, Shield, WebView};
+use bar::{Hold, acts};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -184,7 +186,7 @@ fn readable(action: &Task, data: &Value) -> String {
         Task::Scroll { .. } => json!({"x":data["x"].as_f64(), "y":data["y"].as_f64()}),
         Task::Click { .. } => json!({"clicked":data["clicked"] == true}),
         Task::Type { .. } => json!({"filled":data["filled"] == true}),
-        Task::Screenshot | Task::Navigate { .. } | Task::AnswerDialog { .. } => json!({}),
+        _ => json!({}),
     }
     .to_string()
 }
@@ -380,20 +382,22 @@ struct Fill {
 
 /// What surrounds the tab that agents use, in this frame.
 pub(super) struct Scene<'a> {
-    pub bridge: &'a Bridge,
     pub session: &'a str,
+    /// The user sees this very tab.
     pub visible: bool,
-    /// A dialog is open, so nothing new starts behind it.
-    pub wait: bool,
+    /// The user sees the panel, with this tab or another one.
+    pub panel: bool,
     /// What the modes selected now allow, by provider.
     pub modes: [Rights; 2],
+    /// Whose turn still runs.
+    pub busy: [bool; 2],
     pub local: bool,
     /// Puts a question in the chat. False if no turn is there to show it.
     pub ask: &'a mut dyn FnMut(Provider, interaction::Request) -> bool,
 }
 impl Scene<'_> {
     /// The stricter of the mode the prompt was sent with and the one now.
-    fn agent(&self, request: &Request) -> Agent {
+    pub(super) fn agent(&self, request: &Request) -> Agent {
         let provider = request.provider();
         Agent {
             session: self.session.to_owned(),
@@ -446,8 +450,26 @@ pub(super) struct Browser {
     dialogs: Vec<ask::Open>,
     /// The page agrees that its tab closes.
     pub(super) closes: bool,
+    /// The number of its tab.
+    pub(super) id: u64,
+    /// The agent that uses this tab.
+    pub(super) hold: Option<Hold>,
+    /// The user has taken over, and the agent waits.
+    pub(super) paused: bool,
+    /// The user has used this tab.
+    pub(super) touched: bool,
+    /// An agent asked for this tab, and no page is on its way yet.
+    opens: bool,
+    /// The first page of an agent, until there is a view for it.
+    first: Option<(Agent, std::sync::Weak<()>, String)>,
+    /// This agent would like the user to see the tab.
+    comes: Option<Provider>,
+    /// The site that was open to agents in the last frame.
+    was_open: Option<Site>,
     /// The page was on show in the last frame.
     seen: bool,
+    #[cfg(test)]
+    shown_at: Option<Rect>,
     /// What the page was told.
     #[cfg(test)]
     said: Vec<(u64, String)>,
@@ -489,7 +511,17 @@ impl Browser {
             serial: 0,
             dialogs: vec![],
             closes: false,
+            id: 0,
+            hold: None,
+            paused: false,
+            touched: false,
+            opens: false,
+            first: None,
+            comes: None,
+            was_open: None,
             seen: false,
+            #[cfg(test)]
+            shown_at: None,
             #[cfg(test)]
             said: vec![],
         }
@@ -517,7 +549,12 @@ impl Browser {
     }
     /// The page is another one now. A question about where to go still counts.
     fn cancel(&mut self) {
-        let here = |a: &mut Asking| !matches!(a.request.action, Task::Navigate { .. });
+        let here = |a: &mut Asking| {
+            !matches!(
+                a.request.action,
+                Task::Navigate { .. } | Task::OpenTab { .. }
+            )
+        };
         if let Some(asking) = self.asking.take_if(here) {
             asking
                 .request
@@ -564,6 +601,12 @@ impl Browser {
             .filter(|r| !matches!(r, Refusal::Unknown | Refusal::Filled))
     }
     fn refuse(&mut self, reason: Refusal) {
+        self.refuse_all(&reason.to_string());
+    }
+    pub(super) fn refuse_all(&mut self, reason: &str) {
+        if self.running.is_some() {
+            self.keyboard_back();
+        }
         let waiting = self.asking.take().map(|a| a.request);
         for request in waiting
             .into_iter()
@@ -585,19 +628,17 @@ impl Browser {
         self.annotation = None;
         self.picking = None;
     }
-    /// Returns whether an agent that had access to this tab keeps it. `shown`
-    /// stays true behind a dialog, which hides the native view.
-    pub(super) fn finish(
-        &mut self,
-        ctx: &Context,
-        shown: bool,
-        visible: bool,
-        granted: bool,
-    ) -> bool {
+    /// `granted` is for all tabs of the session. `shown` stays true behind a
+    /// dialog, which hides the native view.
+    pub(super) fn finish(&mut self, ctx: &Context, shown: bool, visible: bool, granted: bool) {
         let closed = self.closed();
         if let Some(reason) = closed {
             self.refuse(reason);
-            if granted && let Some(site) = self.site() {
+            self.let_go();
+            if granted
+                && let Some(site) = self.site()
+                && self.was_open.as_ref() == Some(&site)
+            {
                 let why = match reason {
                     Refusal::Unreadable => "",
                     _ => ", because a password was entered",
@@ -609,9 +650,16 @@ impl Browser {
         } else if !granted {
             self.asking = None;
             self.cancel();
-        } else if !shown {
+            self.let_go();
+        } else if !shown
+            && self
+                .running
+                .as_ref()
+                .is_some_and(|r| acts(&r.request.action))
+        {
             self.interrupt("The page was hidden during the action. Inspect before retrying.");
         }
+        self.was_open = self.site().filter(|_| closed.is_none());
         self.seen = visible;
         let area = self.area.take();
         if let Some(area) = area.filter(|_| visible) {
@@ -619,6 +667,7 @@ impl Browser {
         }
         #[cfg(test)]
         {
+            self.shown_at = area.filter(|_| visible);
             self.on_screen = webview::pixels(ctx, area.filter(|_| visible)).is_some();
         }
         if !visible {
@@ -630,7 +679,6 @@ impl Browser {
             }
             view.bounds(webview::pixels(ctx, area.filter(|_| visible)));
         }
-        granted && closed.is_none()
     }
     fn moved(&mut self, source: String, editing_address: bool) {
         self.reset_page();
@@ -702,6 +750,7 @@ impl Browser {
             }
             Event::Dialog(dialog) => self.asks(dialog),
             Event::Answered(id) => self.dialog_over(id),
+            Event::Used => self.take_over(),
             Event::Close => self.closes = true,
             Event::Shortcut('l') => self.focus_address(),
             Event::Shortcut('w') => return Some(Action::Close),
@@ -734,7 +783,17 @@ impl Browser {
                     ctx.request_repaint();
                 }
                 Some(run) if run.seq == seq => {
-                    let answer = unpack(result).map(|data| readable(&run.request.action, &data));
+                    let data = unpack(result);
+                    let answer = data
+                        .as_ref()
+                        .map(|data| readable(&run.request.action, data));
+                    let answer = answer.map_err(Clone::clone);
+                    // The bar names the control, in the first of its words.
+                    let label = data.as_ref().ok().and_then(|data| data["label"].as_str());
+                    if let Some(label) = label.and_then(|label| label.split(" · ").next()) {
+                        let (p, action) = (run.agent.provider, run.request.action.clone());
+                        self.takes(p, &action, label);
+                    }
                     self.acted(seq, answer);
                 }
                 _ => {}
@@ -841,6 +900,7 @@ impl Browser {
             }
         };
         let id = *dialog;
+        self.takes(agent.provider, &request.action, "");
         self.before_agent();
         if let Some(view) = &self.view {
             view.used();
@@ -922,6 +982,7 @@ impl Browser {
                 shared::lock(site, !self.session_cookies);
             }
         }
+        self.touched = true;
         self.say(id, said);
     }
     fn say(&mut self, id: u64, said: native::Said) {
@@ -987,6 +1048,9 @@ impl Browser {
                 view.used();
             }
         }
+        if matches!(step, Step::Act) {
+            self.takes(run.agent.provider, &run.request.action, "");
+        }
         self.serial += 1;
         let seq = self.serial;
         if let Some(view) = &self.view {
@@ -998,7 +1062,7 @@ impl Browser {
                 }
                 (Step::Probe(_), action) => {
                     let link = match action {
-                        Task::Navigate { url } => json!(url),
+                        Task::Navigate { url } | Task::OpenTab { url } => json!(url),
                         _ => Value::Null,
                     };
                     view.execute(seq, &format!("({})({link})", include_str!("probe.js")));
@@ -1148,7 +1212,7 @@ impl Browser {
             _ if result.is_err() => None,
             Task::Inspect | Task::Screenshot => Some(Step::CheckAgain as fn(_, _) -> _),
             Task::Click { .. } | Task::Type { .. } => Some(Step::Settle as fn(_, _) -> _),
-            Task::Navigate { .. } | Task::Scroll { .. } | Task::AnswerDialog { .. } => None,
+            _ => None,
         };
         if let Err(reason) = self.may_touch() {
             run.request.reply(Err(reason.to_string()));
@@ -1162,6 +1226,7 @@ impl Browser {
     fn navigate(&mut self, destination: Reply<String>) {
         match destination {
             Ok(dest) => {
+                self.take_over();
                 self.lead_ends();
                 if let Some(view) = &self.view {
                     view.navigate(&dest);
@@ -1178,8 +1243,8 @@ impl Browser {
         self.address = dest;
     }
 
-    /// Answers the agents that have access to this tab. Runs in every frame,
-    /// also while the tab is hidden.
+    /// Goes on with what an agent does here. Runs in every frame, also while
+    /// the tab is hidden.
     pub(super) fn tend(&mut self, ctx: &Context, scene: &mut Scene) {
         if let Some(view) = &self.view {
             view.lead().update(|agent| Agent {
@@ -1188,17 +1253,15 @@ impl Browser {
                 ..agent.clone()
             });
         }
+        if !scene.visible {
+            let _ = self.events(ctx, false);
+        }
         self.advance(scene);
         self.answered(scene);
-        // Browser settings cover the page.
-        let wait = scene.wait || scene.visible && self.settings_open;
-        while !wait && self.asking.is_none() && self.running.is_none() {
-            let Some(request) = scene.bridge.try_recv() else {
-                return;
-            };
-            self.consider(request, scene, None);
+        self.keep_hold(ctx, scene.busy);
+        if self.asking.is_some() || self.running.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
-        ctx.request_repaint_after(Duration::from_millis(100));
     }
     fn advance(&mut self, scene: &mut Scene) {
         let late = |r: &mut Running| {
@@ -1287,13 +1350,11 @@ impl Browser {
     /// What an action needs, and the address that this is about.
     fn need(&self, action: &Task) -> (Need, String) {
         match action {
-            Task::Navigate { url } => (Need::Open, url.clone()),
+            Task::Navigate { url } | Task::OpenTab { url } => (Need::Open, url.clone()),
             Task::Click { .. } | Task::Type { .. } => (Need::Use, self.source.clone()),
             Task::AnswerDialog { .. } => (Need::Use, self.on_show().into()),
             _ if self.blocking().is_some() => (Need::Read, self.on_show().into()),
-            Task::Inspect | Task::Screenshot | Task::Scroll { .. } => {
-                (Need::Read, self.source.clone())
-            }
+            _ => (Need::Read, self.source.clone()),
         }
     }
     /// Why an action cannot run, whatever the user would answer.
@@ -1302,11 +1363,11 @@ impl Browser {
             return Some(reason.to_string());
         }
         let dialog = self.blocking().is_some();
-        let reads = matches!(action, Task::Inspect | Task::Screenshot);
-        if !visible && !(dialog && reads) {
+        // A page can be read while it is behind another one.
+        if !visible && acts(action) {
             return Some(
-                "The user does not see the shared tab now, so nothing was done. Ask them to show \
-                 it in the side panel, then try again."
+                "The user does not see your tab now, so nothing was done. Use select_tab to show it. \
+                 If that does not help, ask them to show it in the side panel, then try again."
                     .into(),
             );
         }
@@ -1319,7 +1380,7 @@ impl Browser {
         if self.annotation.is_some() || self.capture.is_some() {
             return Some("The user is annotating this page.".into());
         }
-        if let Task::Navigate { url: target } = action {
+        if let Task::Navigate { url: target } | Task::OpenTab { url: target } = action {
             return match url(target) {
                 Ok(dest) => {
                     let site = Site::of(&dest);
@@ -1353,11 +1414,16 @@ impl Browser {
         let refusal = self.may_touch().err().filter(|r| *r != Refusal::Filled);
         refusal.map(|r| r.to_string())
     }
+    pub(super) fn request(&mut self, request: Request, scene: &mut Scene) {
+        self.consider(request, scene, None);
+    }
     fn consider(&mut self, mut request: Request, scene: &mut Scene, approved: Option<Yes>) {
         if request.expired() {
             return;
         }
-        if let Some(reason) = self.obstacle(&mut request.action, scene.visible) {
+        let opens = matches!(request.action, Task::OpenTab { .. });
+        let visible = scene.visible || opens && scene.panel;
+        if let Some(reason) = self.obstacle(&mut request.action, visible) {
             request.reply(Err(reason));
             return;
         }
@@ -1371,7 +1437,10 @@ impl Browser {
             }
             _ => None,
         };
-        if let Some(reason) = stands {
+        let yours = acts(&request.action)
+            .then(|| self.not_yours(agent.provider))
+            .flatten();
+        if let Some(reason) = yours.or(stands) {
             request.reply(Err(reason));
             return;
         }
@@ -1379,7 +1448,7 @@ impl Browser {
             let (need, address) = self.need(&request.action);
             let verdict = agent.decide(need, &address, false);
             self.follow(request, agent, verdict, scene);
-        } else if matches!(request.action, Task::Navigate { .. }) {
+        } else if matches!(request.action, Task::Navigate { .. }) || opens {
             self.go(request, agent);
         } else if matches!(request.action, Task::AnswerDialog { .. }) {
             self.answer_for(request, agent);
@@ -1397,7 +1466,7 @@ impl Browser {
         self.start(Running::new(request, agent, approved), step);
     }
     fn follow(&mut self, request: Request, agent: Agent, verdict: Verdict, scene: &mut Scene) {
-        let moves = matches!(request.action, Task::Navigate { .. });
+        let moves = matches!(request.action, Task::Navigate { .. } | Task::OpenTab { .. });
         let answers = matches!(request.action, Task::AnswerDialog { .. });
         match verdict {
             Verdict::Refuse(reason) => request.reply(Err(reason)),
@@ -1438,6 +1507,9 @@ impl Browser {
         };
         let lines = match action {
             Task::Navigate { url } => vec![format!("Open {url}")],
+            Task::OpenTab { url } => vec![format!("Open {url}"), "In a new tab".into()],
+            // These never ask.
+            Task::Tabs | Task::SelectTab { .. } | Task::CloseTab { .. } => vec![],
             Task::Inspect => vec![format!("Read the text and controls of {place}"), page],
             Task::Screenshot => {
                 let mut lines = vec![format!("Take a screenshot of {place}")];
@@ -1534,51 +1606,30 @@ impl Browser {
     }
     /// Opens an address for an agent.
     fn go(&mut self, request: Request, agent: Agent) {
-        let Task::Navigate { url } = &request.action else {
+        let (Task::Navigate { url } | Task::OpenTab { url }) = &request.action else {
             return;
         };
         let dest = url.clone();
         self.stopped = None;
+        let p = agent.provider;
+        self.takes(p, &request.action, "");
         self.before_agent();
-        if let Some(view) = &self.view {
-            view.open_for(agent, request.process(), &dest);
+        match &self.view {
+            Some(view) => view.open_for(agent, request.process(), &dest),
+            None => self.first = Some((agent, request.process(), dest.clone())),
         }
         self.coming(dest);
+        if std::mem::take(&mut self.opens) {
+            self.comes = Some(p);
+            let id = self.id;
+            request.reply(Ok(format!(
+                "Tab {id} opens and is yours now. Inspect the page after it loads."
+            )));
+            return;
+        }
         request.reply(Ok(
             "Navigation started. Inspect the page after it loads.".into()
         ));
-    }
-    fn shared_page(&self) -> String {
-        if self.source.is_empty() {
-            "New tab".into()
-        } else {
-            page_name(&self.source)
-        }
-    }
-    /// What an agent does here right now. Its questions are in the chat.
-    fn activity(&self, ui: &mut Ui, app: &mut App) {
-        if self.running.is_some() {
-            dots::line(ui, Sign::Work, label("Running browser action…"));
-            return;
-        }
-        let origin = self.shared_page();
-        // Below is the page, which would hide a plain tooltip.
-        let shared = egui::Label::new(label(&origin).color(colors().good)).truncate();
-        ui.add(shared.show_tooltip_when_elided(false)).tip(origin);
-        if self.asking.is_some() {
-            ui.horizontal(|ui| {
-                ui.label(label("Waiting for your answer").color(colors().warn));
-                if ui.button("Show question").clicked() {
-                    app.hide_chat = false;
-                    app.focus_request = true;
-                }
-            });
-        } else {
-            ui.add(
-                egui::Label::new(label("Shared with the main chat · Questions appear there"))
-                    .truncate(),
-            );
-        }
     }
     /// Page controls in two pills with the address between them, so that the
     /// page keeps everything below.
@@ -1643,19 +1694,21 @@ impl Browser {
         let c = colors();
         let (back, forward) = self.view.as_ref().map_or((false, false), WebView::history);
         ui.add_enabled_ui(back, |ui| {
-            if tool(ui, Icon::Back, None, c.muted, "Back").clicked()
-                && let Some(view) = &self.view
-            {
-                view.lead().end();
-                view.back();
+            if tool(ui, Icon::Back, None, c.muted, "Back").clicked() {
+                self.take_over();
+                self.lead_ends();
+                if let Some(view) = &self.view {
+                    view.back();
+                }
             }
         });
         ui.add_enabled_ui(forward, |ui| {
-            if tool(ui, Icon::Right, None, c.muted, "Forward").clicked()
-                && let Some(view) = &self.view
-            {
-                view.lead().end();
-                view.forward();
+            if tool(ui, Icon::Right, None, c.muted, "Forward").clicked() {
+                self.take_over();
+                self.lead_ends();
+                if let Some(view) = &self.view {
+                    view.forward();
+                }
             }
         });
         let (icon, hint) = if self.loading {
@@ -1664,14 +1717,13 @@ impl Browser {
             (Icon::Refresh, "Reload")
         };
         ui.add_enabled_ui(self.loading || !self.source.is_empty(), |ui| {
-            if tool(ui, icon, None, c.muted, hint).clicked()
-                && let Some(view) = &self.view
-            {
-                view.lead().end();
-                if self.loading {
-                    view.stop();
-                } else {
-                    view.reload();
+            if tool(ui, icon, None, c.muted, hint).clicked() {
+                self.take_over();
+                self.lead_ends();
+                match &self.view {
+                    Some(view) if self.loading => view.stop(),
+                    Some(view) => view.reload(),
+                    None => {}
                 }
             }
         });
@@ -1921,14 +1973,14 @@ impl Browser {
                 });
                 ui.add_space(4.);
                 let closed = self.closed();
-                let can_share = self.ready && self.annotation.is_none() && closed.is_none();
+                let can_share = granted || self.ready && self.annotation.is_none();
                 ui.add_enabled_ui(can_share, |ui| {
                     preferences::setting_switch(ui, &mut enabled, "Agent").on_hover_text(
                         "Finish existing background work before changing agent access.",
                     );
                 });
                 ui.label(label(
-                    "Share this tab before sending. initd asks in the chat before an agent opens or reads a site, except in Bypass and Full access. Clicks and entries always ask.",
+                    "Agents can use the browser tabs of this session. Turn it on before sending. initd asks in the chat before an agent opens or reads a site, except in Bypass and Full access.",
                 ));
                 if preferences::setting_switch(
                     ui,
@@ -2025,6 +2077,38 @@ impl Browser {
         enabled != granted
     }
 
+    /// The page of this tab. It can open while another tab is in front.
+    pub(super) fn make_view(
+        &mut self,
+        parent: isize,
+        ctx: &Context,
+        desk: &crate::store::Desk,
+        dir: &std::path::Path,
+    ) {
+        if self.view.is_some() || !self.error.is_empty() || parent == 0 {
+            return;
+        }
+        self.session_cookies = desk.session_cookies;
+        let profile = dir.join(webview::PROFILE);
+        match WebView::new(parent, &profile, ctx.clone(), self.session_cookies) {
+            Ok(view) => {
+                view.blocking(&desk.blocking, &profile);
+                let first = self.first.take();
+                if let Some((agent, process, address)) = first {
+                    view.before_agent();
+                    view.open_for(agent, process, &address);
+                    self.view = Some(view);
+                } else {
+                    self.view = Some(view);
+                    if !self.address.is_empty() {
+                        self.navigate(url(&self.address));
+                    }
+                }
+            }
+            Err(e) => self.error = format!("{e:#}"),
+        }
+    }
+
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,
@@ -2035,31 +2119,14 @@ impl Browser {
         active_pane: bool,
     ) -> Option<Action> {
         let ctx = ui.ctx().clone();
-        if self.view.is_none() && self.error.is_empty() && native_parent != 0 {
-            self.session_cookies = app.desk.session_cookies;
-            match WebView::new(
-                native_parent,
-                &app.store.dir.join(webview::PROFILE),
-                ctx.clone(),
-                self.session_cookies,
-            ) {
-                Ok(view) => {
-                    view.blocking(&app.desk.blocking, &app.store.dir.join(webview::PROFILE));
-                    self.view = Some(view);
-                    if !self.address.is_empty() {
-                        self.navigate(url(&self.address));
-                    }
-                }
-                Err(e) => self.error = format!("{e:#}"),
-            }
-        }
+        self.make_view(native_parent, &ctx, &app.desk, &app.store.dir);
         if let Some(view) = &self.view {
             view.blocking(&app.desk.blocking, &app.store.dir.join(webview::PROFILE));
         }
         if let Some(a) = self.events(&ctx, ctx.memory(|m| m.has_focus(edit_id(id)))) {
             return Some(a);
         }
-        let granted = grant.as_ref().is_some_and(|g| g.tab == id);
+        let granted = grant.is_some();
         self.toolbar(ui, id, active_pane, app.desk.search_engine, granted);
         let editing = self.annotation.is_some();
         // The line stays clear of the page, which a native view paints over.
@@ -2098,9 +2165,9 @@ impl Browser {
                 match Bridge::new(&session, ctx.clone()) {
                     Ok(bridge) => {
                         *grant = Some(Grant {
-                            tab: id,
                             session,
                             bridge,
+                            share: Share::starting_in(id),
                         })
                     }
                     Err(e) => self.error = e.to_string(),
@@ -2136,8 +2203,11 @@ impl Browser {
                             .tip(&self.error);
                         });
                     }
-                    if granted && !editing && self.capture.is_none() {
-                        self.activity(ui, app);
+                    if let Some(grant) = grant
+                        && !editing
+                        && self.capture.is_none()
+                    {
+                        self.bar(ui, app, grant);
                     }
                 });
         }
@@ -2189,12 +2259,50 @@ impl Browser {
                 let text = egui::Label::new(label(text).size(14.));
                 ui.put(line.translate(vec2(0., 14.)), text);
             } else {
+                // The room for the line is always there, so that the page keeps
+                // its size when an agent comes and goes.
+                let mut r = r;
+                if granted {
+                    if let Some(hold) = self.hold.as_ref().filter(|_| !self.paused) {
+                        let ink = Icon::route(Route::Single(hold.provider)).1;
+                        let (line, inside) = (Stroke::new(2_f32, ink), egui::StrokeKind::Inside);
+                        ui.painter().rect_stroke(r, 0., line, inside);
+                    }
+                    r = r.shrink(2.);
+                }
                 self.area = Some(r);
                 #[cfg(target_os = "macos")]
                 self.enter(ui, r, id);
             }
         }
         None
+    }
+}
+
+/// The part of the web view, for tests of the panel.
+#[cfg(test)]
+impl Browser {
+    pub(super) fn send(&mut self, ctx: &Context, event: Event) {
+        assert!(self.event(ctx, event, false).is_none());
+    }
+    pub(super) fn open_by_user(&mut self, address: &str) {
+        self.navigate(Ok(address.into()));
+    }
+    /// Lets the page answer until the action is over.
+    pub(super) fn play(&mut self, ctx: &Context, data: &Value) {
+        while let Some(run) = &mut self.running {
+            let seq = run.seq;
+            match &mut run.step {
+                Step::Check(_) | Step::CheckAgain(..) => {
+                    self.send(ctx, Event::Checked(seq, Ok(Seen::default())));
+                }
+                Step::Settle(at, _) => {
+                    *at -= SETTLE * 2;
+                    return;
+                }
+                _ => self.send(ctx, Event::Script(seq, Ok(data.to_string()))),
+            }
+        }
     }
 }
 
@@ -2237,6 +2345,21 @@ impl Dock {
         let pane = &mut self.panes[self.selected];
         let browser = pane.tabs[pane.active].browser().expect("no browser");
         std::mem::take(&mut browser.said)
+    }
+    /// As if an agent had just clicked something in the tab on show.
+    pub(in crate::ui) fn agent_clicked(&mut self, p: Provider, label: &str) {
+        let pane = &mut self.panes[self.selected];
+        let browser = pane.tabs[pane.active].browser().expect("no browser");
+        let click = Task::Click {
+            selector: String::new(),
+        };
+        browser.takes(p, &click, label);
+    }
+    /// Where the page of the tab on show is.
+    pub(in crate::ui) fn page_area(&mut self) -> Option<Rect> {
+        let pane = &mut self.panes[self.selected];
+        let browser = pane.tabs[pane.active].browser().expect("no browser");
+        browser.shown_at
     }
     /// Whether the native view of the tab on show has any room.
     pub(in crate::ui) fn page_on_screen(&mut self) -> bool {
