@@ -244,6 +244,29 @@ fn a_double_click_on_stop_does_not_send_the_draft() -> Result<()> {
     Ok(())
 }
 
+/// Each chat has a button of its own.
+#[cfg(unix)]
+#[test]
+fn send_works_at_once_after_a_chat_whose_turn_runs() -> Result<()> {
+    let (_fixture, _dir, mut app, ctx) = background::stand_in()?;
+    ctx.enable_accesskit();
+    let folders = app.desk.session().folders.clone();
+    app.desk.new_session(false);
+    app.activate(&ctx, 1);
+    let session = app.desk.session_mut();
+    (session.folders, session.draft.text) = (folders, "First".into());
+    rest(&mut app, &ctx);
+    app.activate(&ctx, 0);
+    running(&mut app, &ctx, Provider::Claude, vec![], 0);
+    rest(&mut app, &ctx);
+    app.activate(&ctx, 1);
+    let out = next(&mut app, &ctx, vec![]);
+    single(&mut app, &ctx, round_button(&out, "Send"));
+    // It starts in the next frame, which never comes.
+    assert_eq!(app.desk.session().draft.text, "", "{}", app.notice);
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn a_double_click_sends_one_waiting_prompt() -> Result<()> {

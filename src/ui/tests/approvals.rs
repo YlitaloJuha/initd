@@ -96,6 +96,17 @@ fn requests(app: &mut App, p: Provider) -> &mut std::collections::VecDeque<Reque
     &mut job.unwrap().sides[p as usize].requests
 }
 
+fn open_file(dir: &tempfile::TempDir, app: &mut App) -> Result<()> {
+    let root = model::normalise(dir.path())?;
+    let path = root.join("example.rs");
+    std::fs::write(&path, "fn main() {}\n")?;
+    app.desk.session_mut().folders = vec![root.clone()];
+    let ex = app.explorer.get_mut(&0).unwrap();
+    ex.docs.push(Document::open(path, &[root])?);
+    ex.active = Some(0);
+    Ok(())
+}
+
 /// The agent takes its request back, and the next one is on the screen.
 fn next_one(app: &mut App, ctx: &Context, p: Provider) -> FullOutput {
     requests(app, p).pop_front();
@@ -213,6 +224,91 @@ fn a_key_allows_a_new_request_after_a_moment() -> Result<()> {
         // The keyboard is still on the button.
         after(&mut app, &ctx, 0.4, stroke(Key::Enter));
         assert!(requests(&mut app, CLAUDE).is_empty(), "{tab} {wait}");
+    }
+    Ok(())
+}
+
+#[test]
+fn no_button_that_allows_is_faster_than_another() -> Result<()> {
+    for tabs in 1..=3 {
+        let mut next = approval(2);
+        (next.covers, next.session) = (Some("Bash(cargo test:*)".into()), true);
+        let (_dir, mut app, ctx) = asked(vec![approval(1), next], vec![])?;
+        next_one(&mut app, &ctx, CLAUDE);
+        app.focus_request = true;
+        after(&mut app, &ctx, 0.01, vec![]);
+        for _ in 0..tabs {
+            after(&mut app, &ctx, 0.01, stroke(Key::Tab));
+        }
+        for (wait, left) in [(0.01, 1), (0.4, 0)] {
+            after(&mut app, &ctx, wait, stroke(Key::Enter));
+            assert_eq!(requests(&mut app, CLAUDE).len(), left, "{tabs} {wait}");
+        }
+    }
+    Ok(())
+}
+
+/// The keyboard comes from below, where the last button of a request is one that allows.
+#[test]
+fn an_enter_right_after_shift_tab_does_not_allow_a_request() -> Result<()> {
+    let (_dir, mut app, ctx) = asked(vec![approval(1)], vec![])?;
+    app.focus_prompt = true;
+    after(&mut app, &ctx, 0.5, vec![]);
+    let back = [true, false].map(|down| key_with(Key::Tab, down, egui::Modifiers::SHIFT));
+    for events in [back.to_vec(), back.to_vec(), stroke(Key::Enter)] {
+        assert_eq!(app.asking, None);
+        after(&mut app, &ctx, 0.1, events);
+    }
+    assert_eq!(app.asking, Some((0, CLAUDE, 1)));
+    assert_eq!(requests(&mut app, CLAUDE).len(), 1);
+    Ok(())
+}
+
+#[test]
+fn tab_goes_from_a_request_to_what_is_next() -> Result<()> {
+    let (_dir, mut app, ctx) = asked(vec![approval(1)], vec![])?;
+    app.focus_request = true;
+    for _ in 0..3 {
+        after(&mut app, &ctx, 0.1, stroke(Key::Tab));
+    }
+    after(&mut app, &ctx, 0.1, vec![]);
+    assert_eq!(app.asking, None);
+    let prompt = egui::Id::new(("prompt", 0_usize));
+    let focused = ctx.memory(|m| m.focused());
+    assert!(focused.is_some_and(|id| id != prompt), "{focused:?}");
+    Ok(())
+}
+
+/// It came a moment before a file filled the window.
+#[test]
+fn a_key_does_not_allow_a_request_that_was_out_of_sight() -> Result<()> {
+    let (dir, mut app, ctx) = asked(vec![approval(1), approval(2)], vec![])?;
+    open_file(&dir, &mut app)?;
+    next_one(&mut app, &ctx, CLAUDE);
+    app.hide_chat = true;
+    after(&mut app, &ctx, 0.5, vec![]);
+    (app.hide_chat, app.focus_request) = (false, true);
+    for events in [vec![], stroke(Key::Tab)] {
+        after(&mut app, &ctx, 0.01, events);
+    }
+    for (wait, left) in [(0.01, 1), (0.4, 0)] {
+        after(&mut app, &ctx, wait, stroke(Key::Enter));
+        assert_eq!(requests(&mut app, CLAUDE).len(), left);
+    }
+    Ok(())
+}
+
+/// Claude's request comes down to where the one of Codex stood.
+#[test]
+fn a_click_waits_when_the_request_below_goes() -> Result<()> {
+    let (_dir, mut app, ctx) = asked(vec![approval(1)], vec![approval(2)])?;
+    let codex = label_pos(&after(&mut app, &ctx, 0.5, vec![]), "Allow once");
+    let claude = label_pos(&next_one(&mut app, &ctx, CODEX), "Allow once");
+    assert!(claude.distance(codex) < 12., "{claude} {codex}");
+    for (wait, left) in [(0.01, 1), (0.5, 0)] {
+        after(&mut app, &ctx, wait, vec![]);
+        click(&mut app, &ctx, SIZE, claude);
+        assert_eq!(requests(&mut app, CLAUDE).len(), left);
     }
     Ok(())
 }
@@ -381,17 +477,9 @@ fn a_click_soon_after_one_elsewhere_answers_a_request() -> Result<()> {
 #[test]
 fn a_double_click_on_a_result_does_not_allow_a_request_that_was_out_of_sight() -> Result<()> {
     let (dir, mut app, ctx) = asked(vec![approval(1)], vec![])?;
-    let root = model::normalise(dir.path())?;
-    let path = root.join("example.rs");
-    std::fs::write(&path, "fn main() {}\n")?;
-    let s = app.desk.session_mut();
-    s.folders = vec![root.clone()];
+    open_file(&dir, &mut app)?;
     let texts = (0..12).map(|n| Entry::output("Claude", format!("Needle {n}")));
-    s.history.extend(texts);
-    let ex = app.explorer.get_mut(&0).unwrap();
-    ex.docs
-        .push(Document::open(path, std::slice::from_ref(&root))?);
-    ex.active = Some(0);
+    app.desk.session_mut().history.extend(texts);
     for _ in 0..3 {
         after(&mut app, &ctx, 0.5, vec![]);
     }
