@@ -1,5 +1,5 @@
 //! Comments on lines of a diff, from the mouse and from the keyboard.
-use super::commit_files::{now, press};
+use super::commit_files::{now, place, press};
 use super::commits::{SIZE, changes, wait_for};
 use super::*;
 use crate::review::{Comment, Place};
@@ -423,6 +423,31 @@ fn the_list_leads_to_every_repository_of_the_chat() -> Result<()> {
     refresh(&mut app, &ctx);
     press(&mut app, &ctx, SIZE, "Delete comments");
     assert!(comments(&app).is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_double_click_in_the_list_deletes_one_comment() -> Result<()> {
+    let (_dir, mut app, ctx) = list(8)?;
+    for (n, text) in ["One", "Two", "Three"].into_iter().enumerate() {
+        comment(&mut app, &ctx, &format!("+// line {n}"), text);
+    }
+    press(&mut app, &ctx, SIZE, "3 comments");
+    let at = place(
+        &mut app,
+        &ctx,
+        SIZE,
+        "Delete the comment on price list.txt, line 1",
+    );
+    let t = ctx.input(|i| i.time);
+    for (n, down) in [true, false, true, false].into_iter().enumerate() {
+        let events = vec![egui::Event::PointerMoved(at), primary(at, down)];
+        let t = t + 0.08 * (n + 1) as f64;
+        frame(&mut app, &ctx, SIZE, t, events);
+        render(&mut app, &ctx, SIZE, t + 0.02);
+    }
+    now(&mut app, &ctx, SIZE);
+    assert_eq!(texts_of(&app), ["Two", "Three"]);
     Ok(())
 }
 
