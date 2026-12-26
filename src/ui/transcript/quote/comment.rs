@@ -197,7 +197,9 @@ impl Comment {
         );
         let start = motion::dialog::mark(&ui);
         // Clicks between the controls do not reach the conversation below.
-        ui.interact(rect, field.with("back"), egui::Sense::click_and_drag());
+        // It is no stop for the keyboard.
+        let back = egui::Sense::CLICK | egui::Sense::DRAG;
+        ui.interact(rect, field.with("back"), back);
         let (mut add, mut cancel) = (false, false);
         // egui can take the focus away before the field sees Escape.
         if ui.memory(|m| m.has_focus(field) || m.had_focus_last_frame(field)) {

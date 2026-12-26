@@ -534,6 +534,37 @@ fn a_comment_on_a_quote_is_kept_until_it_is_added_or_cancelled() -> Result<()> {
 }
 
 #[test]
+fn every_stop_of_the_keyboard_in_the_box_for_a_quote_has_a_name() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    example(&mut app, dir.path());
+    let size = [1130, 890];
+    let out = settled(&mut app, &ctx, size, 0.);
+    let (rect, _) = text_rect(&out, "Every order pays");
+    let ends = (rect.left_top(), rect.right_bottom());
+    let inside = egui::vec2(0.5, 4.);
+    let out = select(&mut app, &ctx, size, ends.0 + inside, ends.1 - inside);
+    click(&mut app, &ctx, size, label_pos(&out, "Quote"));
+    // From the field forward to Cancel and Add, and back to what is before it.
+    let mut names = vec![];
+    for back in [false, false, true, true, true] {
+        let shift = egui::Modifiers {
+            shift: back,
+            ..Default::default()
+        };
+        let t = ctx.input(|i| i.time);
+        let tab = vec![key_with(Key::Tab, true, shift)];
+        frame_at_scale(&mut app, &ctx, size, t + 0.1, tab, 1., shift);
+        let out = render(&mut app, &ctx, size, t + 0.2);
+        let tree = out.platform_output.accesskit_update.unwrap();
+        let focus = tree.nodes.iter().find(|(id, _)| *id == tree.focus);
+        names.push(focus.unwrap().1.label().unwrap_or_default().to_owned());
+    }
+    assert!(names.iter().all(|name| !name.is_empty()), "{names:?}");
+    Ok(())
+}
+
+#[test]
 fn expanded_activity_stays_in_view_below_a_long_streaming_reply() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
     let size = [790, 570];
