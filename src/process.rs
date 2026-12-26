@@ -651,7 +651,9 @@ fn follow<T: Send + 'static>(
             }
             Err(RecvTimeoutError::Disconnected) => {
                 if let Some(status) = group.child.try_wait()? {
-                    return Ok(status.code());
+                    // Nobody knows what one that was killed still had to say.
+                    let code = status.code();
+                    return code.context("It was killed before it was done.").map(Some);
                 }
                 thread::sleep(Duration::from_millis(2));
             }
@@ -1172,6 +1174,18 @@ mod tests {
         };
         assert_eq!(run(20, &cancel), Err("Cancelled".into()));
         assert!(start.elapsed() < Duration::from_secs(20));
+        // The system can kill it, and that is not its end.
+        let ended = |script| {
+            let mut cmd = command(Path::new("/bin/sh"));
+            let until = Instant::now() + Duration::from_secs(20);
+            let all = |out: &mut dyn BufRead| out.lines().next()?.ok();
+            let never = std::sync::atomic::AtomicBool::new(false);
+            let cmd = cmd.args(["-c", script]);
+            stream(cmd, Stdio::null(), until, &never, all, |_| true).map_err(|e| e.to_string())
+        };
+        assert_eq!(ended("echo one; exit 3"), Ok(Some(3)));
+        let killed = Err("It was killed before it was done.".into());
+        assert_eq!(ended("echo one; kill -9 $$"), killed);
         Ok(())
     }
 
