@@ -5,6 +5,8 @@ mod tests;
 
 use super::browser::acts;
 use super::*;
+#[cfg(test)]
+use crate::browser_tools::Asked;
 use crate::browser_tools::{Action as Task, Request};
 use crate::provider::interaction;
 use crate::shared::access::{self, Agent};
@@ -90,6 +92,22 @@ impl Dock {
             Some((n, tab))
         })
     }
+    /// An agent asks for a tab of its own.
+    #[cfg(test)]
+    pub(in crate::ui) fn agent_opens(&mut self, p: Provider, mode: &str) -> Asked {
+        let url = "https://comes.test/".into();
+        let (request, asked) = Asked::new(Task::OpenTab { url }, p, mode);
+        let share = &mut self.grant.as_mut().expect("not shared").share;
+        share.0[p as usize].waiting.push_back(request);
+        asked
+    }
+    /// The user types in a tab here, also in a terminal or the search of a new tab.
+    fn typing(&self, ctx: &Context) -> bool {
+        let mut shown = self.panes.iter().filter_map(|p| p.tabs.get(p.active));
+        self.writing(ctx)
+            || terminal::typing(ctx)
+            || shown.any(|t| ctx.memory(|m| m.has_focus(edit_id(t.id))))
+    }
     /// Shows a tab for an agent, unless the user is typing in the panel or the
     /// other agent works in the tab that would go.
     fn bring(&mut self, id: u64, p: Provider, around: &Around) -> bool {
@@ -102,7 +120,7 @@ impl Dock {
         let active = self.panes[pane].active;
         let front = self.panes[pane].tabs[active].browser();
         let kept = front.is_some_and(|b| b.in_use_by_user() || b.awaited_by_other(p));
-        if !self.open || !around.front || self.writing(around.ctx) || kept {
+        if !self.open || !around.front || self.typing(around.ctx) || kept {
             return false;
         }
         self.panes[pane].active = tab;

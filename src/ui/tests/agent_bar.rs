@@ -164,6 +164,58 @@ fn a_page_with_a_lot_to_say_leaves_take_over_and_stop_in_sight() -> Result<()> {
     Ok(())
 }
 
+/// A tab that goes takes the keyboard along, and with it the rest of the words.
+#[test]
+fn a_tab_of_an_agent_leaves_a_terminal_and_a_search_to_the_user() -> Result<()> {
+    let size = [1100, 720];
+    for place in ["terminal", "find", "new tab"] {
+        let (_dir, mut app, ctx) = shared(size, Claude)?;
+        let mode = "bypassPermissions";
+        app.desk.session_mut().order.profiles[Claude as usize].mode = mode.into();
+        let words = if place == "new tab" {
+            app.dock.launch(dock::Launch::New);
+            next(&mut app, &ctx, size);
+            None
+        } else {
+            let typed = app.dock.failed_terminal();
+            let out = next(&mut app, &ctx, size);
+            let screen = label_pos(&out, "Exit 101") + egui::vec2(0., 200.);
+            click(&mut app, &ctx, size, screen);
+            Some(typed)
+        };
+        let t = ctx.input(|i| i.time);
+        if place == "find" {
+            let find = vec![key_with(Key::F, true, command())];
+            frame_at_scale(&mut app, &ctx, size, t + 0.1, find, 1., command());
+            next(&mut app, &ctx, size);
+        }
+        let t = ctx.input(|i| i.time);
+        frame(&mut app, &ctx, size, t + 0.1, typed("before"));
+        let asked = app.dock.agent_opens(Claude, mode);
+        next(&mut app, &ctx, size);
+        assert!(asked.answer().is_ok(), "{place}");
+        let t = ctx.input(|i| i.time);
+        frame(&mut app, &ctx, size, t + 0.1, typed("after"));
+        let out = next(&mut app, &ctx, size);
+        if place == "terminal" {
+            let words: Vec<u8> = words.iter().flat_map(|w| w.try_iter()).flatten().collect();
+            assert_eq!(String::from_utf8(words)?, "beforeafter");
+        } else {
+            assert!(shows(&out, "beforeafter"), "{place}");
+        }
+        // It may come once the user has turned to the chat.
+        app.focus_prompt = true;
+        next(&mut app, &ctx, size);
+        let asked = app.dock.agent_opens(Claude, mode);
+        let out = next(&mut app, &ctx, size);
+        assert!(
+            asked.answer().is_ok() && shows(&out, "https://comes.test/"),
+            "{place}"
+        );
+    }
+    Ok(())
+}
+
 /// Claude and Codex next to each other, in a window of an ordinary size.
 #[test]
 fn a_question_shows_its_answers_and_a_part_of_the_page_in_two_panes() -> Result<()> {
