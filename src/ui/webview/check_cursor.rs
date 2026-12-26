@@ -299,7 +299,8 @@ fn pictures(lab: &mut Lab) -> Result<()> {
     let field = place(lab, "type", "#town")?;
     let save = place(lab, "click", "#save")?;
     let way = [0, 1].map(|n| field[n] + (save[n] - field[n]) * 0.6);
-    let mut shots = vec![
+    lab.seen()?.save("build/pointer-plain.png")?;
+    for (name, look, at, ring) in [
         ("before", claude, field, None),
         ("on-the-way", claude, way, None),
         ("during", claude, save, Some(0.5)),
@@ -307,8 +308,7 @@ fn pictures(lab: &mut Lab) -> Result<()> {
         ("codex-dark", codex(false), field, None),
         ("codex-light", codex(true), field, None),
         ("edge", claude, [0.99, 0.5], None),
-    ];
-    for (name, look, at, ring) in shots.drain(..) {
+    ] {
         lab.view.cursor(Some(Pointer { at, ring, ..look }));
         lab.seen()?.save(format!("build/pointer-{name}.png"))?;
     }

@@ -2294,6 +2294,7 @@ fn previews() -> Result<()> {
             || name.starts_with("tooltip")
             || name.starts_with("emoji")
             || name.starts_with("dialog-")
+            || name.starts_with("agent-")
             || matches!(
                 name,
                 "demo" | "stacks-retina" | "collaboration" | "group-dark" | "group-light"
@@ -2543,6 +2544,9 @@ fn previews() -> Result<()> {
     }
     if std::env::var("INITD_SHOTS").is_ok_and(|s| s.starts_with("dialog-")) {
         return dialogs::previews(&mut draw);
+    }
+    if std::env::var("INITD_SHOTS").is_ok_and(|s| s.starts_with("agent-")) {
+        return agent_bar::previews(&mut draw);
     }
     if std::env::var("INITD_SHOTS").is_ok_and(|s| s.starts_with("dots")) {
         return running_signs::previews(&mut draw);

@@ -2400,6 +2400,17 @@ impl Dock {
         self.open = true;
         self.add(0, None, Kind::Browser(Box::new(browser)));
     }
+    /// The same page in a pane of its own, and which one has the keyboard.
+    pub(in crate::ui) fn beside(&mut self, source: &str) {
+        self.loaded_browser(source);
+        let tab = self.panes[0].tabs.pop().expect("no tab");
+        self.panes[0].active = 0;
+        self.split = 0.5;
+        self.add(1, None, tab.kind);
+    }
+    pub(in crate::ui) fn select_pane(&mut self, pane: usize) {
+        self.selected = pane;
+    }
     /// Answers whatever initd asks the page on show.
     pub(in crate::ui) fn browser_answers(&mut self, ctx: &Context) {
         let pane = &mut self.panes[self.selected];
