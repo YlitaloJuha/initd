@@ -110,7 +110,11 @@ fn a_double_click_refuses_one_request() -> Result<()> {
         let p = Provider::Claude;
         let asked = (1..=3).map(|id| match button {
             "Deny" => keys::approval(id),
-            _ => Signal::Ask(Request::questionnaire(Question::parse(p, &asks).unwrap())),
+            _ => {
+                let mut ask = Request::questionnaire(Question::parse(p, &asks).unwrap());
+                ask.id = id;
+                Signal::Ask(ask)
+            }
         });
         running(&mut app, &ctx, p, asked.collect(), 0);
         let left = |app: &App| app.jobs[&0].sides[p as usize].requests.len();
