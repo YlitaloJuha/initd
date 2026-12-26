@@ -89,6 +89,9 @@ pub(crate) struct Plan {
     pub state: State,
     /// ID and subject, newest first.
     pub commits: Vec<(String, String)>,
+    /// How many of them were on the server at the last fetch. Others can have added to a branch
+    /// since, and then nobody here can tell whether it still has them.
+    pub old: usize,
     /// It goes straight to the server's default branch.
     pub main: bool,
     /// Nothing is on the server yet.
@@ -491,7 +494,15 @@ fn look_with(root: &Path, want: &Want, env: Env, stop: &AtomicBool) -> Result<Lo
     };
 
     let tips = server.tips.values().map(String::as_str);
-    let commits = missing(root, &head, tips, stop)?;
+    let commits = missing(root, &head, tips.clone(), stop)?;
+    let before = fetched(root, &remote, &server).unwrap_or_default();
+    let old = match commits.is_empty() || before.is_empty() {
+        true => 0,
+        false => {
+            let tips = tips.chain(before.iter().map(String::as_str));
+            commits.len() - missing(root, &head, tips, stop)?.len()
+        }
+    };
     let state = match server.tips.get(&name) {
         None => State::New,
         Some(tip) if *tip == head => State::Same,
@@ -511,6 +522,7 @@ fn look_with(root: &Path, want: &Want, env: Env, stop: &AtomicBool) -> Result<Lo
         head,
         state,
         commits,
+        old,
         default: server.default.clone(),
         server: Arc::new(server),
         want,
@@ -527,6 +539,21 @@ fn contains(root: &Path, head: &str, tip: &str) -> bool {
         process::output(&mut git, 60, 1024)
     };
     read().is_ok_and(|rest| rest.is_empty())
+}
+
+/// Where branches of the server were at the last fetch that are somewhere else now.
+fn fetched(root: &Path, remote: &str, server: &Server) -> Result<Vec<String>> {
+    let mut git = history::git(root)?;
+    let place = format!("refs/remotes/{remote}/");
+    git.args(["for-each-ref", "--format=%(objectname) %(refname)", &place]);
+    let refs = process::output(&mut git, 10, 16 * 1024 * 1024)?;
+    let refs = String::from_utf8_lossy(&refs);
+    let refs = refs.lines().filter_map(|line| line.split_once(' '));
+    let moved = refs.filter(|(id, name)| {
+        let name = name.strip_prefix(&place).unwrap_or_default();
+        server.tips.get(name).is_some_and(|tip| tip != id)
+    });
+    Ok(moved.map(|(id, _)| id.to_owned()).collect())
 }
 
 /// The commits that are on none of the server's branches. A tip that this computer does not
@@ -921,10 +948,18 @@ mod tests {
         let look = || look_with(&shop.root, &Want::default(), env.clone(), &false.into());
         let why = look().unwrap_err().to_string();
         assert!(why.contains("This repository has no remote."), "{why}");
-        shop.git(&["remote", "add", "company", "../fork"])?;
+        shop.git(&["remote", "add", "work", "../fork"])?;
+        let found = look()?;
+        let Look::Ready(plan) = &found else {
+            panic!("{found:?}")
+        };
+        assert_eq!(plan.place(), "work/main");
+        assert_eq!(plan.others(env.clone(), &false.into())?, []);
+        // Nor is it offered when there are several.
+        shop.git(&["remote", "add", "home", "../server"])?;
         let found = look()?;
         assert!(
-            matches!(&found, Look::Ready(plan) if plan.place() == "company/main"),
+            matches!(&found, Look::Remotes(_, names) if *names == ["home", "work"]),
             "{found:?}"
         );
         Ok(())
@@ -1182,6 +1217,17 @@ mod tests {
         // Deleted there by someone else. It would come back with this push.
         fixture_git(&shop.dir.join("server"), &["branch", "-qD", "old"])?;
         assert_eq!(subjects(&shop.plan()), ["fix", "old"]);
+        // Someone else added to a branch, and what it had is only known from the last fetch.
+        assert_eq!(shop.plan().old, 0);
+        fixture_git(&shop.dir, &["clone", "-q", "server", "mate"])?;
+        let mate = shop.dir.join("mate");
+        fixture_git(&mate, &["commit", "-q", "--allow-empty", "-m", "more"])?;
+        fixture_git(&mate, &["push", "-q", "origin", "main"])?;
+        let plan = shop.plan();
+        assert_eq!((subjects(&plan), plan.old), (vec!["fix", "old", "base"], 1));
+        shop.git(&["fetch", "-q"])?;
+        let plan = shop.plan();
+        assert_eq!((subjects(&plan), plan.old), (vec!["fix", "old"], 0));
         // Never fetched, but it has the first commit.
         shop.git(&["update-ref", "-d", "refs/remotes/origin/main"])?;
         assert_eq!(subjects(&shop.plan()), ["fix", "old"]);

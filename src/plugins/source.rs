@@ -471,6 +471,13 @@ mod fetching {
             };
             let files = local(&LOCAL);
             let new = claude::newer(&installed, &plugin, &files, &NEVER);
+            // A version says it all.
+            let offered = Plugin {
+                version: "2.0.0".into(),
+                ..plugin.clone()
+            };
+            let version = claude::newer(&installed, &offered, &files, &NEVER);
+            assert_eq!(version, Some(New::Version("2.0.0".into())));
             // The way to its page.
             let info = &cli.providers[Provider::Claude as usize];
             let details = claude::look(info, &plugin, false, &files, &NEVER)?;

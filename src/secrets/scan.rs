@@ -459,11 +459,17 @@ pub(crate) mod tests {
         for start in ["sk", "sk-or-v1"] {
             let key = format!("{start}-{}", "3f9a1c7e5b2d4046".repeat(2));
             // The end of a comment reads like more of it.
-            for text in [&key, &format!("<!--{key}-->"), &format!("Use {key}.")] {
+            for text in ["{}", "<!--{}-->", "Use {}.", "_{}_", "'{}'.trim()"] {
+                let text = text.replace("_{}", "{}").replace("{}", &key);
                 assert_eq!(shown(super::text(text.as_bytes())), ["1 OpenAI key"]);
             }
             let file = format!("assets/datepicker.{key}.js");
             assert_eq!(shown(super::text(file.as_bytes())), [""; 0]);
+        }
+        // Only small letters can be a checksum in the name of a file.
+        let key = format!("sk-{}", "3f9A1c7E5b2D4046".repeat(2));
+        for text in [format!("{key}.env"), format!("Bearer {key}.trim()")] {
+            assert_eq!(shown(super::text(text.as_bytes())), ["1 OpenAI key"]);
         }
         for line in [
             // In parts, because the stricter script for this repository stops on them.

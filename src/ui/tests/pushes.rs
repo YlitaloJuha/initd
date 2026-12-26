@@ -135,6 +135,31 @@ fn a_branch_is_pushed_only_by_the_button_and_never_unasked_to_main() -> Result<(
 }
 
 #[test]
+fn commits_that_the_server_may_have_already_are_not_called_new() -> Result<()> {
+    let (dir, shop, server, mut app, ctx) = served()?;
+    let git = |args: &[&str]| fixture_git(&shop, args);
+    git(&["push", "-q", "origin", "main"])?;
+    git(&["switch", "-qc", "fix"])?;
+    git(&["commit", "-q", "--allow-empty", "-m", "Fix totals"])?;
+    // Someone else adds to main.
+    let from = server.to_string_lossy();
+    fixture_git(dir.path(), &["clone", "-q", &from, "mate"])?;
+    let mate = dir.path().join("mate");
+    fixture_git(&mate, &["commit", "-q", "--allow-empty", "-m", "Theirs"])?;
+    fixture_git(&mate, &["push", "-q", "origin", "main"])?;
+    open(&mut app, &ctx);
+    let hint = "9 of them were on the server at the last fetch, and it has changed since. \
+                Run git fetch in a terminal, then look again.";
+    wait_for(&mut app, &ctx, hint);
+    press(&mut app, &ctx, SIZE, "Close dialog");
+    git(&["fetch", "-q"])?;
+    open(&mut app, &ctx);
+    let out = wait_for(&mut app, &ctx, "New branch on origin   ·   1 commit");
+    assert!(!mentions(&out, "at the last fetch"));
+    Ok(())
+}
+
+#[test]
 fn the_person_chooses_where_a_branch_goes_when_git_does_not_say_it() -> Result<()> {
     let (_dir, shop, server, mut app, ctx) = served()?;
     let git = |args: &[&str]| fixture_git(&shop, args);

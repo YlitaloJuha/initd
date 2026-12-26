@@ -19,6 +19,8 @@ use std::{
 
 /// Longer than this nobody waits for a push.
 const LONGEST: Duration = Duration::from_secs(10 * 60);
+/// And no longer than this only to leave out what is not new.
+const LONGER: Duration = Duration::from_secs(60);
 
 /// The text that something was found in.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -129,14 +131,49 @@ pub(crate) fn request(title: &str, description: &str, fine: &Fine) -> Report {
 
 type Env = [(&'static str, OsString)];
 
+/// How much of a file is the same when Git calls it moved.
+const ALL: &str = "-M100%";
+const HALF: &str = "-M50%";
+
 fn check(root: &Path, env: &Env, ids: &[String], fine: &Fine, stop: &AtomicBool) -> Result<Report> {
+    let mut report = whole(root, env, ids, fine, stop)?;
+    // A file that moved and changed at once passes for a new one, with all that it had before.
+    let some = report
+        .leaks
+        .iter()
+        .filter(|leak| leak.text != Text::Message);
+    let some: HashSet<_> = some.map(|leak| leak.commit.clone()).collect();
+    if some.is_empty() || report.more {
+        return Ok(report);
+    }
+    // To tell, Git compares files that a partial clone may not have. Then everything stays.
+    let again: Vec<_> = ids
+        .iter()
+        .filter(|id| some.contains(*id))
+        .cloned()
+        .collect();
+    let (until, mut near) = (Instant::now() + LONGER, Report::default());
+    let done = read(root, env, &again, fine, HALF, until, stop, &mut near);
+    ensure!(!stop.load(Ordering::Acquire), "Stopped.");
+    if done.is_ok() && !near.more {
+        report.leaks.retain(|leak| !some.contains(&leak.commit));
+        report.leaks.extend(near.leaks);
+        let at: HashMap<_, _> = ids.iter().zip(0..).collect();
+        report
+            .leaks
+            .sort_by_key(|leak| at.get(&leak.commit).copied());
+    }
+    Ok(report)
+}
+
+fn whole(root: &Path, env: &Env, ids: &[String], fine: &Fine, stop: &AtomicBool) -> Result<Report> {
     let mut report = Report::default();
     // Without a commit Git would read everything.
     if ids.is_empty() {
         return Ok(report);
     }
     let until = Instant::now() + LONGEST;
-    let done = read(root, env, ids, fine, until, stop, &mut report);
+    let done = read(root, env, ids, fine, ALL, until, stop, &mut report);
     ensure!(!stop.load(Ordering::Acquire), "Stopped.");
     let Err(why) = done else {
         return Ok(report);
@@ -148,7 +185,7 @@ fn check(root: &Path, env: &Env, ids: &[String], fine: &Fine, stop: &AtomicBool)
     let rest: Vec<_> = rest.cloned().collect();
     let mut again = Report::default();
     if !lacks.is_empty()
-        && (rest.is_empty() || read(root, env, &rest, fine, until, stop, &mut again).is_ok())
+        && (rest.is_empty() || read(root, env, &rest, fine, ALL, until, stop, &mut again).is_ok())
     {
         for (id, file) in ids.iter().filter_map(|id| lacks.get_key_value(id)) {
             let file = visible(file, &[]);
@@ -172,7 +209,7 @@ fn check(root: &Path, env: &Env, ids: &[String], fine: &Fine, stop: &AtomicBool)
     Ok(report)
 }
 
-fn log(root: &Path, env: &Env, ids: &[String]) -> Result<(Command, Stdio)> {
+fn log(root: &Path, env: &Env, ids: &[String], alike: &str) -> Result<(Command, Stdio)> {
     let mut list = tempfile::tempfile()?;
     for id in ids {
         ensure!(history::object_id(id), "Invalid commit ID");
@@ -190,7 +227,7 @@ fn log(root: &Path, env: &Env, ids: &[String]) -> Result<(Command, Stdio)> {
         .args(["--encoding=UTF-8", "--no-color", "--no-notes"])
         .args(["--no-show-signature", "--no-ext-diff", "--no-textconv"])
         // A merge has only what is in none of its parents. A file that only moved adds nothing.
-        .args(["-c", "-M100%", "--submodule=short"]);
+        .args(["-c", alike, "--submodule=short"]);
     Ok((git, list.into()))
 }
 
@@ -204,11 +241,13 @@ enum Part {
     Failed(anyhow::Error),
 }
 
+#[allow(clippy::too_many_arguments)]
 fn read(
     root: &Path,
     env: &Env,
     ids: &[String],
     fine: &Fine,
+    alike: &str,
     until: Instant,
     stop: &AtomicBool,
     report: &mut Report,
@@ -216,7 +255,7 @@ fn read(
     let mut seen = HashSet::new();
     let mut some = |ids: &[String], files: &[String], report: &mut Report| {
         let mut moved = vec![];
-        let (mut git, input) = log(root, env, ids)?;
+        let (mut git, input) = log(root, env, ids, alike)?;
         // Without a line around each change, Git 2.54 can count wrong at the end of a merged
         // file. Three show where a private key begins whose other lines changed.
         // The raw rows name what a merge only moved, which has no patch, with its earlier names.
@@ -285,7 +324,7 @@ fn lacking(
     stop: &AtomicBool,
 ) -> Result<HashMap<String, String>> {
     const MOST: usize = 256 * 1024 * 1024;
-    let (mut git, input) = log(root, env, ids)?;
+    let (mut git, input) = log(root, env, ids, ALL)?;
     git.args(["--format=%H", "--raw", "--no-abbrev"]);
     let rows = process::read_output(&mut git, 60, MOST, input, stop)?;
     let rows = String::from_utf8_lossy(&rows);
@@ -1126,6 +1165,110 @@ mod tests {
                 assert_eq!(rows(&report).join(", "), found, "{to} in {into}");
                 shop.git(&["reset", "-q", "--hard", "HEAD~1"])?;
             }
+        }
+        Ok(())
+    }
+
+    /// Its text was there before, so the server can have it already.
+    #[test]
+    fn a_file_that_moved_and_changed_at_once_has_only_its_new_lines() -> Result<()> {
+        const FILE: &str = "a file that usually holds a key or password";
+        let shop = Shop::new()?;
+        let lines: String = (1..30).map(|n| format!("line {n}\n")).collect();
+        let old = |n: &str| format!("{lines}DB_PASSWORD=\"Zq7Rk2Wm9Xc4Vb{n}\"\n");
+        for name in ["app.yml", "conf"] {
+            shop.write(name, old("01"))?;
+        }
+        shop.write("a.p12", [vec![7; 200], vec![1]].concat())?;
+        shop.commit("Start")?;
+        shop.git(&["switch", "-qc", "side"])?;
+        fs::create_dir(shop.root.join("web"))?;
+        shop.git(&["mv", "app.yml", "web/app.yml"])?;
+        shop.write("web/app.yml", old("01").replace("line 1\n", "first\n"))?;
+        shop.commit("Move and change")?;
+        assert_eq!(shop.found("HEAD~1..HEAD")?, [""; 0]);
+
+        // What the other side of a merge added is not new in it either.
+        shop.git(&["switch", "-q", "main"])?;
+        shop.write("app.yml", old("01") + &key("71"))?;
+        shop.commit("Change")?;
+        shop.git(&["merge", "-q", "--no-ff", "--no-edit", "side"])?;
+        let merge = [shop.git(&["rev-parse", "HEAD"])?];
+        let report = commits(&shop.root, &merge, &Fine::default(), &false.into())?;
+        assert_eq!((rows(&report), report.unread), (vec![], vec![]));
+
+        // New lines count, and so does a name that says more than the earlier one.
+        shop.git(&["mv", "web/app.yml", "b.yml"])?;
+        shop.write("b.yml", old("02") + &key("71"))?;
+        shop.git(&["mv", "conf", ".env"])?;
+        shop.write(".env", old("01") + "PORT=1\n")?;
+        shop.git(&["mv", "a.p12", "b.p12"])?;
+        shop.write("b.p12", [vec![7; 200], vec![2]].concat())?;
+        shop.commit(&format!("Again\n\n{}", key("72")))?;
+        shop.write("last", key("73"))?;
+        shop.commit("Last")?;
+        let mut found = shop.found("HEAD~2..HEAD")?;
+        // The commits stay in order.
+        assert_eq!(found.pop().as_deref(), Some("last:1 GitHub token"));
+        found.sort();
+        let new = [
+            format!(".env:1 {FILE}"),
+            ".env:30 password or token".into(),
+            format!("b.p12:1 {FILE}"),
+            "b.yml:30 password or token".into(),
+            "message, line 3 GitHub token".into(),
+        ];
+        assert_eq!(found, new);
+        Ok(())
+    }
+
+    /// Such a merge has files that are neither on the disk nor in the clone.
+    #[test]
+    fn a_merge_in_a_clone_with_a_part_of_the_files_is_read() -> Result<()> {
+        let shop = Shop::new()?;
+        shop.git(&["config", "uploadpack.allowFilter", "true"])?;
+        let lines = |name: &str| -> String { (1..30).map(|n| format!("{name} {n}\n")).collect() };
+        shop.write("in/a", lines("a"))?;
+        shop.write("out/old", lines("old"))?;
+        shop.commit("Start")?;
+        let above = shop.root.parent().unwrap();
+        let from = format!("file://{}", shop.root.display());
+        let clone = [
+            "clone",
+            "-q",
+            "--filter=blob:none",
+            "--sparse",
+            &from,
+            "part",
+        ];
+        fixture_git(above, &clone)?;
+        let part = Shop {
+            root: above.join("part"),
+            ..Shop::new()?
+        };
+        part.git(&["sparse-checkout", "set", "in"])?;
+        part.git(&["switch", "-qc", "topic"])?;
+        part.write("in/a", lines("a") + "mine\n")?;
+        part.commit("Mine")?;
+        shop.git(&["mv", "out/old", "out/new"])?;
+        shop.write("out/new", lines("old") + "more\n")?;
+        shop.commit("Theirs")?;
+        part.git(&["fetch", "-q"])?;
+        for file in ["", "in/b"] {
+            part.git(&["merge", "-q", "--no-ff", "--no-commit", "origin/main"])?;
+            if !file.is_empty() {
+                part.write(file, key("74"))?;
+            }
+            part.git(&["add", "in"])?;
+            part.git(&["commit", "-qm", "Merge"])?;
+            // Only a find makes Git compare files, and it stays when one is not here.
+            let found = if file.is_empty() {
+                vec![]
+            } else {
+                vec!["in/b:1 GitHub token"]
+            };
+            assert_eq!(part.found("origin/main..HEAD")?, found);
+            part.git(&["reset", "-q", "--hard", "HEAD~1"])?;
         }
         Ok(())
     }
