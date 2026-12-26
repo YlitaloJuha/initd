@@ -19,6 +19,7 @@ struct Window {
     size: Vec2,
     buttons: Vec<(Rect, &'static str, Kind)>,
     clear: Vec<Rect>,
+    columns: Vec<Rect>,
     /// A dialog over everything, or a menu.
     dialog: bool,
     menu: bool,
@@ -77,6 +78,7 @@ fn window(buttons: Vec<(Rect, &'static str, Kind)>) -> Window {
         size: vec2(600., 400.),
         buttons,
         clear: vec![],
+        columns: vec![],
         dialog: false,
         menu: false,
         zoom: 1.,
@@ -102,6 +104,9 @@ impl Window {
         let out = self.ctx.clone().run(input, |ctx| {
             for area in &self.clear {
                 keep_clear(ctx, *area);
+            }
+            for area in &self.columns {
+                column(ctx, *area);
             }
             egui::CentralPanel::default()
                 .frame(Frame::NONE)
@@ -430,12 +435,13 @@ fn a_press_a_key_and_scrolling_end_it() {
         modifiers: Modifiers::NONE,
     };
     let mut w = toolbar();
-    for act in 0..4 {
+    for act in 0..5 {
         w.open(0);
         let events = match act {
             0 => vec![press(&w, true)],
             1 => vec![key(Key::A, true), key(Key::A, false)],
             2 => vec![Event::Text("a".into())],
+            3 => vec![Event::Ime(egui::ImeEvent::Commit("あ".into()))],
             _ => vec![wheel.clone()],
         };
         assert!(w.after(0.01, events).none(), "{act}");
@@ -444,7 +450,7 @@ fn a_press_a_key_and_scrolling_end_it() {
             assert!(w.after(1., vec![]).none());
             assert!(w.after(0.01, vec![press(&w, false)]).none());
         }
-        if act < 3 {
+        if act < 4 {
             // A hand on the mouse is never quite still.
             assert!(w.after(1., vec![]).none(), "{act}");
             w.to(w.pointer + vec2(1., 1.));
@@ -590,6 +596,47 @@ fn it_keeps_out_of_a_page_and_beside_a_column() {
         let beside = w.open(1).only().center().y - w.buttons[1].0.center().y;
         assert!(beside.abs() < 1., "{beside}");
     }
+}
+
+#[test]
+fn a_column_is_a_place_only_if_there_is_no_other() {
+    // A line right below a column, as below the rail at the left.
+    let rail = Rect::from_min_max(Pos2::ZERO, pos2(40., 376.));
+    let line = |x: f32| Rect::from_min_size(pos2(x, 380.), vec2(18., 18.));
+    let mut w = window(vec![
+        (line(5.), "Agents", Kind::Tip),
+        (line(45.), "Keys", Kind::Tip),
+    ]);
+    w.columns = vec![rail];
+    let shown = w.open(0).only();
+    assert!(shown.bottom() == 376. && shown.intersects(rail));
+    // The next one is beside it, and the box does not go over the column.
+    let shown = w.on(1).only();
+    assert!(shown.left() == 45. && !shown.intersects(rail), "{shown:?}");
+
+    // It counts only while it is there.
+    let mut w = toolbar();
+    w.columns = vec![Rect::from_min_max(pos2(90., 132.), pos2(131., 250.))];
+    assert_eq!(w.open(0).only().bottom(), 96.);
+    w.to(pos2(20., 300.));
+    w.after(1., vec![]);
+    w.columns.clear();
+    assert_eq!(w.open(0).only().top(), 134.);
+}
+
+#[test]
+fn it_does_not_glide_over_the_pointer() {
+    // The box of the lower button starts below the hand, the other one above it.
+    let small = Rect::from_min_size(pos2(100., 102.), vec2(26., 26.));
+    let mut w = window(vec![
+        (small, "Files", Kind::Tip),
+        (button(130., 100.), "Search everywhere", Kind::Tip),
+    ]);
+    let first = w.open(0).only();
+    let hand = pos2(145., 133.);
+    assert!(first.top() < hand.y);
+    let shown = w.to(hand).only();
+    assert!(shown.left() == 130. && !shown.contains(hand), "{shown:?}");
 }
 
 #[test]
