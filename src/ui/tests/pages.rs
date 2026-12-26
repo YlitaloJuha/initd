@@ -708,6 +708,7 @@ fn a_picture_in_the_old_colors_does_not_stay_behind_a_page() -> Result<()> {
 /// The page comes in with links to the web where the second click lands.
 #[test]
 fn a_double_click_on_the_way_to_a_page_opens_no_web_site() -> Result<()> {
+    let web = |c: &egui::OutputCommand| matches!(c, egui::OutputCommand::OpenUrl(_));
     let mut opened = 0;
     for size in [SIZE, [1440, 900]] {
         let mut film = Film::new(Dialog::Learning, size)?;
@@ -716,11 +717,14 @@ fn a_double_click_on_the_way_to_a_page_opens_no_web_site() -> Result<()> {
         for twice in 0..2 {
             film.after(0.05, [hover(at), vec![primary(at, true)]].concat());
             film.after(0.05, vec![primary(at, false)]);
+            film.out.platform_output.commands.retain(web);
             said.append(&mut film.out.platform_output.commands);
             assert!(film.app.page == Some(Page::Learning), "{twice}");
+            for _ in 0..8 {
+                film.next();
+            }
         }
-        let web = |c: &egui::OutputCommand| matches!(c, egui::OutputCommand::OpenUrl(_));
-        assert!(!said.iter().any(web), "{size:?}");
+        assert!(said.is_empty(), "{size:?}");
         film.rest();
         // One click later on is meant for it.
         film.after(0.05, [hover(at), vec![primary(at, true)]].concat());
