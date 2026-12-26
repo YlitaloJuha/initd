@@ -443,7 +443,8 @@ mod fetching {
     /// Its files come from another repository, and nobody has seen them.
     #[test]
     fn a_submodule_is_named_because_its_files_are_not_here() -> Result<()> {
-        let look = |with: bool| {
+        let cli = tests::Fixture::new()?;
+        let look = |path: &str, with: bool| {
             let repo = repo(|root| {
                 let sub = root.join("part/server");
                 fs::create_dir(&sub).unwrap();
@@ -458,24 +459,29 @@ mod fetching {
                 id: "p@m".into(),
                 source: Source::Git {
                     url: repo.url,
-                    path: "part".into(),
+                    path: path.into(),
                     commit: repo.commit,
                 },
                 ..Default::default()
             };
             // Claude Code can have fetched the submodule too.
             let installed = Plugin {
-                folder: Some(repo.dir.path().join("part")),
+                folder: Some(repo.dir.path().join(path)),
                 ..plugin.clone()
             };
-            let (files, mut gaps) = (local(&LOCAL), vec![]);
+            let files = local(&LOCAL);
             let new = claude::newer(&installed, &plugin, &files, &NEVER);
-            claude::files_of(&plugin, &files, &mut gaps, &NEVER)?;
-            anyhow::Ok((gaps, new))
+            // The way to its page.
+            let info = &cli.providers[Provider::Claude as usize];
+            let details = claude::look(info, &plugin, false, &files, &NEVER)?;
+            anyhow::Ok((details.gaps, new))
         };
         let gap = "initd did not look into a submodule of p.";
-        assert_eq!(look(true)?, (vec![gap.into()], Some(New::Unknown)));
-        assert_eq!(look(false)?, (vec![], None));
+        // Of all folders that are empty in a whole repository, those of Git itself do not count.
+        for path in ["part", ""] {
+            assert_eq!(look(path, true)?, (vec![gap.into()], Some(New::Unknown)));
+            assert_eq!(look(path, false)?, (vec![], None));
+        }
         Ok(())
     }
 

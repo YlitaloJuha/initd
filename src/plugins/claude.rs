@@ -380,7 +380,7 @@ pub(super) fn news(
     offered: &Plugin,
     cancel: &AtomicBool,
 ) -> Result<Details> {
-    let mut new = look(info, offered, true, cancel)?;
+    let mut new = look(info, offered, true, &source::Files::new()?, cancel)?;
     if !new.note.is_empty() {
         return Ok(new);
     }
@@ -591,14 +591,20 @@ pub(super) fn details(
     plugin: &Plugin,
     cancel: &AtomicBool,
 ) -> Result<Details> {
-    look(info, plugin, plugin.state.is_some(), cancel)
+    let files = source::Files::new()?;
+    look(info, plugin, plugin.state.is_some(), &files, cancel)
 }
 
 /// `again` if the plugin is there already. Then Claude Code brings only what it cannot do without.
-fn look(info: &Installation, plugin: &Plugin, again: bool, cancel: &AtomicBool) -> Result<Details> {
+pub(super) fn look(
+    info: &Installation,
+    plugin: &Plugin,
+    again: bool,
+    files: &source::Files,
+    cancel: &AtomicBool,
+) -> Result<Details> {
     let cli = Cli::new(Provider::Claude, info)?;
     let mut cmd = cli.command();
-    let files = source::Files::new()?;
     let (mut marks, mut gaps) = (vec![], vec![]);
     let folder;
     if plugin.state.is_some() {
@@ -624,7 +630,7 @@ fn look(info: &Installation, plugin: &Plugin, again: bool, cancel: &AtomicBool) 
                 ..Default::default()
             });
         }
-        let dir = files_of(plugin, &files, &mut gaps, cancel)?;
+        let dir = files_of(plugin, files, &mut gaps, cancel)?;
         let name = manifest(&dir)
             .and_then(|manifest| manifest["name"].as_str().map(str::to_owned))
             .filter(|name| valid_name(name))
@@ -650,7 +656,7 @@ fn look(info: &Installation, plugin: &Plugin, again: bool, cancel: &AtomicBool) 
     from_market(plugin, folder.as_deref(), again, &mut details);
     let wanted = named(plugin, folder.as_deref(), again, &mut details.gaps);
     if !wanted.is_empty() {
-        needed(&cli, info, plugin, wanted, &files, cancel, &mut details)?;
+        needed(&cli, info, plugin, wanted, files, cancel, &mut details)?;
     }
     Ok(details)
 }
