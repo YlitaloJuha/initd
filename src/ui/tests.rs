@@ -329,6 +329,14 @@ fn tap(
     frame(app, ctx, size, t + 0.07, press);
     frame(app, ctx, size, t + 0.14, release)
 }
+/// Does this while no result of background work is taken in, however slow the machine is.
+fn before_news<T>(app: &mut App, work: impl FnOnce(&mut App) -> T) -> T {
+    let (_, nothing) = std::sync::mpsc::channel();
+    let news = std::mem::replace(&mut app.rx, nothing);
+    let result = work(app);
+    app.rx = news;
+    result
+}
 // Take in the results of background work for as long as it is busy.
 #[track_caller]
 fn wait_while(app: &mut App, ctx: &Context, busy: impl Fn(&App) -> bool) {

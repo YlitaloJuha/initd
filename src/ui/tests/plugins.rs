@@ -1214,7 +1214,8 @@ fn nothing_is_installed_while_its_details_are_on_their_way() -> Result<()> {
     // While the CLI is being set up it is left alone.
     app.begin_setup(Provider::Codex, &ctx);
     assert!(app.setup.connections[1].running());
-    assert!(off(&look(&mut app, &ctx), "Install"));
+    let out = before_news(&mut app, |app| look(app, &ctx));
+    assert!(off(&out, "Install"));
     wait_while(&mut app, &ctx, |app| app.setup.connections[1].running());
     Ok(())
 }

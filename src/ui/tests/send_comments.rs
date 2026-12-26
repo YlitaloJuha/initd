@@ -893,7 +893,8 @@ fn comments_on_a_repository_that_is_gone_can_be_deleted() -> Result<()> {
     t.app.refresh(&t.ctx, 0);
     // They stay in sight while the folder is read.
     assert!(t.app.explorer[&0].loading);
-    label_pos(&t.now(), "Show comments");
+    let out = before_news(&mut t.app, |app| now(app, &t.ctx, SIZE));
+    label_pos(&out, "Show comments");
     wait_while(&mut t.app, &t.ctx, |app| app.explorer[&0].loading);
     t.press("Delete comments");
     assert!(comments(&t.app).is_empty());

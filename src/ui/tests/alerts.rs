@@ -94,7 +94,9 @@ fn every_request_alerts_once_and_marks_the_tab_until_answered() -> Result<()> {
         app.activate(&ctx, 0);
         let out = settled(&mut app, &ctx, SIZE, 20.);
         assert_eq!(tab(&mut app, &ctx), " · Needs you");
-        click(&mut app, &ctx, SIZE, label_pos(&out, "Deny"));
+        // Away before the reply ends, however fast that is.
+        let deny = label_pos(&out, "Deny");
+        tap(&mut app, &ctx, SIZE, deny, egui::PointerButton::Primary);
         app.activate(&ctx, 1);
         assert_eq!(away(&mut app, &ctx, idle), 1);
         assert_eq!(tab(&mut app, &ctx), " · Finished, unread");
