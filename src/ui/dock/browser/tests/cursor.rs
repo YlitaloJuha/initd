@@ -125,6 +125,9 @@ fn what_happens_on_the_way_stops_the_click() {
             }
             assert!(asked.answer().is_err());
             assert!(aiming.frame(0.3).is_none() && aiming.tab.step() == "none");
+            // Giving the tab back does not bring an old pointer with it.
+            aiming.tab.browser.paused = false;
+            assert!(aiming.frame(0.3).is_none());
         }
         // The tab goes behind another one, and comes back.
         let mut aiming = new();

@@ -228,6 +228,8 @@ fn an_agent_closes_only_what_it_opened_and_nobody_uses() {
                 .is_ok()
         );
         let its = panel.id(1);
+        let error = panel.ask(Claude, close(mine)).answer().unwrap_err();
+        assert!(error.contains("that you opened"));
         assert!(panel.ask(Codex, close(its)).answer().is_err());
         assert!(panel.ask(Codex, close(9_999_999)).answer().is_err());
         if used {
