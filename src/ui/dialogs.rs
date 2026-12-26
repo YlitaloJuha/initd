@@ -725,7 +725,7 @@ impl App {
                 } else {
                     primary("Close initd")
                 };
-                if ui.add_enabled(self.ready_to_exit(), exit).clicked() && self.save_now() {
+                if ui.add_enabled(self.ready_to_exit(), exit).clicked() && self.save_to_close() {
                     self.ready_to_close = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }

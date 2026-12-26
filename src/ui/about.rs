@@ -3,7 +3,7 @@ use super::*;
 const GITHUB: &str = "https://github.com/YlitaloJuha/initd";
 
 /// Every text that has to come with the app.
-const LICENSES: [(&str, &str, &str); 5] = [
+const LICENSES: [(&str, &str, &str); 6] = [
     ("initd", "MIT", include_str!("../../LICENSE")),
     (
         "JetBrains Mono",
@@ -16,6 +16,11 @@ const LICENSES: [(&str, &str, &str); 5] = [
         "Noto Emoji",
         "Font",
         include_str!("../../licenses/NotoEmoji.txt"),
+    ),
+    (
+        "EasyList and EasyPrivacy",
+        "Ads and trackers",
+        include_str!("../../licenses/EasyList.txt"),
     ),
 ];
 

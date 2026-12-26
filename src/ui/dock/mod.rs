@@ -462,8 +462,7 @@ impl Dock {
                         .as_ref()
                         .is_some_and(|g| g.tab == t.id && g.session == session);
                 if let Some(b) = t.browser() {
-                    valid |= granted;
-                    b.finish(ctx, active && !modal, granted);
+                    valid |= b.finish(ctx, active && !modal, granted);
                 }
             }
         }

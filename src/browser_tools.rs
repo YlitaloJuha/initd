@@ -102,6 +102,42 @@ impl Request {
     }
 }
 
+/// A request without a tool process, and what an agent would get for it.
+#[cfg(test)]
+pub(crate) struct Asked {
+    answers: Receiver<Answer>,
+    _alive: (Arc<()>, Arc<Gate>),
+}
+#[cfg(test)]
+impl Asked {
+    pub(crate) fn new(action: Action) -> (Request, Self) {
+        let alive = Arc::new(());
+        let gate = Arc::new(Gate {
+            active: AtomicBool::new(true),
+            tx: mpsc::sync_channel(1).0,
+            ctx: egui::Context::default(),
+        });
+        let (answer, answers) = mpsc::sync_channel(1);
+        let request = Request {
+            action,
+            provider: Provider::Claude,
+            answer,
+            grant: Grant(Arc::downgrade(&gate)),
+            live: Arc::downgrade(&alive),
+            client: Arc::downgrade(&alive),
+            expires: Instant::now() + APPROVAL,
+        };
+        let _alive = (alive, gate);
+        (request, Self { answers, _alive })
+    }
+    pub(crate) fn waiting(&self) -> bool {
+        matches!(self.answers.try_recv(), Err(mpsc::TryRecvError::Empty))
+    }
+    pub(crate) fn answer(&self) -> Answer {
+        self.answers.try_recv().expect("no answer")
+    }
+}
+
 struct Gate {
     active: AtomicBool,
     tx: SyncSender<Request>,

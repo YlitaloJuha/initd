@@ -1644,6 +1644,7 @@ dependencies = [
  "block2 0.6.2",
  "directories",
  "eframe",
+ "flate2",
  "fs2",
  "ignore",
  "image",

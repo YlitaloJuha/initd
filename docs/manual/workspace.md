@@ -310,10 +310,69 @@ Drag the left edge to resize. **Split below** opens a second launcher with its o
 - **Browser settings → Session-only cookies** applies to new tabs. Existing tabs keep their current setting. Check **This tab** to see which mode is active. Temporary browser data clears when the last session-only tab closes. Switching modes leaves the persistent profile intact.
 - **Browser settings → Clear browser data** (macOS) removes cookies and website data of all sites. Close your other browser tabs first.
 - **Annotate** with the pen. Click an element or drag a rectangle on the captured viewport, add a comment, then select **Add to chat**. The main draft gets the marked screenshot, page address without the query or fragment, bounds, and a CSS selector when available. Review the full screenshot for private content before sending. Cancel leaves the draft unchanged.
-- The **Agent** switch in **Browser settings** is off by default. To share one visible browser tab, select **Browser settings → Agent** before sending a prompt in the main chat. Ask Claude or Codex to use the `initd_browser` tools to navigate, inspect, capture, click, fill a text field or scroll. Check the site and action, then choose **Allow once** or **Deny**. Requests expire after 50 seconds. Handle sign-in and secrets yourself. Sharing stops when you hide or close that tab, hide the panel, switch sessions or turn the toggle off. FreeHand has no access to the side-panel browser. Finish any running background work before changing tools. The next provider process receives the new connection.
+- The **Agent** switch in **Browser settings** is off by default. To share one visible browser tab, select **Browser settings → Agent** before sending a prompt in the main chat. Ask Claude or Codex to use the `initd_browser` tools to navigate, inspect, capture, click, fill a text field or scroll. Check the site and action, then choose **Allow once** or **Deny**. Requests expire after 50 seconds. Handle sign-in and secrets yourself. Entering a password [closes the site to agents](#passwords-and-agents). Sharing stops when you hide or close that tab, hide the panel, switch sessions or turn the toggle off. FreeHand has no access to the side-panel browser. Finish any running background work before changing tools. The next provider process receives the new connection.
 - **Terminal** opens Windows PowerShell or your macOS shell in the first working folder, or your home directory when no folder is open. Use the toolbar to search, copy output or interrupt a running command. Choose **Restart** after the shell exits. The shell runs locally. Hiding or changing tabs keeps it alive. Closing its tab stops the shell and its child processes. Drag across text to copy it on release. Double-click to copy a single visible row. The selection stays highlighted for **Add to chat**. A blank selection leaves the clipboard unchanged. Hold **⌘** on macOS or **Ctrl** on Windows and point at a web address or a file with a line, such as `src/cart.ts:42`. If it is underlined, a click opens it. The full path or address shows first. Only files in the session folders are links, and only when the path can mean just one of them. Text that ends right at the edge of the panel may be cut off, so it stays plain. An address over several rows may also turn plain when the panel changes size. Press **⌘F** on macOS or **Ctrl+F** on Windows to search terminal output, including up to 2,000 rows of scrollback. **Enter** goes to the next match, **Shift+Enter** goes back, and **Esc** returns to the shell. After a failed command in zsh or a supported PowerShell session, **Add to chat** appends the command, exit code and recent output to your current draft. Starting another command clears the offer. Check for credentials before sending.
 - **Commands** holds the commands you save for a project folder, such as `npm run dev`. Choose **+** beside the heading to add the first one and the pencil to edit or remove them. A name is optional. Select a command to run it in a terminal tab in that folder. When it has ended, the tab shows how, and **Run again** starts it once more. A failed command offers **Add to chat** in every shell. If the panel is too low to show them all, find the rest with **⌘K** or **Ctrl+K**. initd runs only commands that you typed there, and only when you choose one. A chat in a [worktree](#git-worktrees) has the commands of its project and runs them in the worktree.
 - **Notes** is a temporary lined scratchpad. **Copy note** puts the text on your clipboard. **Add to chat** appends the note to the main draft without sending it. Closing a tab containing text asks you to **Keep editing** or **Discard note**. Empty tabs close immediately. Notes are not saved across app restarts.
+
+### Ads and trackers
+
+The browser blocks ads and trackers from the start. initd carries a list of about 100,000 domains from [EasyList and EasyPrivacy](https://easylist.to/). When a page asks another site on that list for something, the request is never sent. On Windows, WebSocket connections are not covered. You can still open a listed site yourself.
+
+Both switches are in **Browser settings**:
+
+- **Block ads and trackers** is for all tabs and works from the next page you open.
+- **On this site** is for the site of the open page. Turn it off if the site does not work or refuses you. The page reloads, and initd remembers the site by its name in your settings, also from a tab with session-only cookies.
+
+Local addresses are never blocked, so your own pages keep all their files. That means `localhost`, names without a dot, names that end in `.localhost`, `.test`, `.local`, `.internal` or `.home.arpa`, and the addresses of private networks. HTML previews in chat work as before.
+
+- Some empty boxes stay where ads were, and ads from the site's own address still get through. Some rules of the original lists are left out because they cover only single paths or pages.
+- On macOS, WebKit prepares the list when you open the first browser tab after an update, which takes about two seconds. A page that you open in that time waits up to a second and then loads without blocking. **Browser settings** says so, and **Reload** blocks from then on.
+- On Windows, frames from other sites are covered only with a recent WebView2 Runtime. **Browser settings** says when they are not.
+- The list changes only with a new version of initd. The app never fetches it.
+
+### Fill in a login on macOS
+
+macOS does not offer logins by itself in initd's browser, so you open the list of the Passwords app yourself:
+
+1. Click the name or password field of a sign-in page. A key button appears beside **Copy link**.
+2. Choose the key button, then **AutoFill → Passwords…** in the menu that opens.
+3. Choose the login. macOS puts it into the page.
+
+A right-click in the field and **Edit** in the menu bar have the same **AutoFill → Passwords…**.
+
+- The list belongs to macOS and may show your logins for other sites too. Check the address before you choose. initd sees nothing of the list.
+- The key button is only there on `https` pages. It is missing on `localhost` and private addresses, because an agent may run the server there, and in a frame from another site. The other two ways work everywhere, so take care on such pages.
+- Agents can neither open the list nor use a shared tab while you choose. They can again once you click or type in the page or elsewhere in initd. When the password arrives, the site [closes to agents](#passwords-and-agents).
+- If nothing arrives, choose **Edit → Open Passwords App** and copy the login from there. Any program on your Mac can read the clipboard, also one that an agent runs, so copy something else afterwards.
+- If your version of macOS has no AutoFill in the **Edit** menu, there is no key button either.
+- initd does not save passwords. On Windows, copy them from your password manager.
+
+### Passwords and agents
+
+Once a password is entered on a site in the built-in browser, agents lose access to that site in every tab and session. This applies to Claude and Codex, whatever you allowed before and also with **Bypass** or **Full access**. A waiting or running browser request is refused, and agents cannot ask you to open the site.
+
+To give access back, leave the page where the password was entered, open **Browser settings** and choose **Let agents in again**. Then turn on **Agent** and send a new prompt.
+
+- A site is its registered name with everything below it, on every port. `login.example.org` also closes `app.example.org`, but `news.co.uk` and `bank.co.uk` are two sites. initd knows such endings from the [public suffix list](https://publicsuffix.org/). For `localhost` and numeric addresses it is the whole host. A password in a frame from another site closes both sites.
+- The page that holds the password stays closed for as long as it lives, also when you return to it with Back. **Annotate** is off there too.
+- Agents cannot click or type on a page once a password field is on show there, even while it is empty. A click could show the password before you type it, and typing would move your keyboard to another field. They can still read the page, scroll and open other pages. A login box that is still closed does not count if the page has taken it out of view completely. One that is only transparent, off the screen or folded away in a closed section still counts.
+- Before an agent clicks, types or opens a page, initd takes your keyboard out of the shared page, so that nothing you type lands there. On macOS, the page cannot take it back by itself. The same goes for a page that opens within about ten seconds, or that the action started to load. To go on typing, click in the page or reach it with **Tab** or VoiceOver. A page that you open from the address bar gets the keyboard as usual. On Windows, a page may take the keyboard back, and none of this has been tried there yet. Look where you are typing before you enter anything secret beside a shared page.
+- A password that the page filled in by itself, such as the details of a demo login, closes only that page, and only while it is there. The rest of the site stays open to agents.
+- The site stays closed after a restart, because you may still be signed in. initd saves the names of closed sites and nothing else about them. Names from tabs with **Session-only cookies** are never saved, and those sites are open again after a restart. If it cannot read that list, every site is closed until you choose **Let agents in again** there.
+- Before each action, initd checks the page for a password. It checks again before an agent gets text or a screenshot. If a page does not answer within a second, the action is refused.
+- On Windows, a page that has or had a password field is closed to agents even while the field is empty. Screenshots are also refused when the page shows a frame from another site. The check runs beside the page's own code there, so a hostile page can fake it. With an older WebView2 Runtime, a password in a frame inside another frame may not close its site.
+
+This does not cover everything:
+
+- The site itself receives the password. An agent that controls the site, such as a local server it wrote, can read it.
+- initd knows a password field by its type, by names, labels and hints such as “Password”, and by a **Show password** button that puts a plain one in its place or gives it the same name. A plain text field without any such sign looks like any other field. So initd misses two kinds of **Show password**: a new field with its own, different words, such as “Visible” instead of “Password”, and a new field without any words that sits somewhere else on the page. Both are noticed if they keep the name of the password field.
+- A page may fill its password field by its own code while you type. If that takes longer than half a second, the password is noticed only when an agent next tries to use the page.
+- An agent's click on a page where the password field is still hidden is allowed. If that click makes the page draw the whole login box again with a plain field, initd may not notice.
+- On a page that may not run scripts, a typed password is noticed only when an agent next tries to use that page.
+- Signing in through another service closes the site where you typed the password, not every site that uses that sign-in.
+- After **Let agents in again**, an agent acts as you on that site.
+- The rule covers the built-in browser. Programs that an agent runs on your computer run as you and could change or delete the saved list.
 
 ## A fast text editor, even on its own
 

@@ -142,6 +142,8 @@ pub(super) enum Icon {
     Enter,
     #[cfg(any(windows, target_os = "macos"))]
     Pen,
+    #[cfg(target_os = "macos")]
+    Key,
     Back,
     Folder,
     FolderPlus,
@@ -285,6 +287,17 @@ impl Icon {
             Self::Enter => '\u{e0a1}', // corner-down-left
             #[cfg(any(windows, target_os = "macos"))]
             Self::Pen => '\u{e12f}', // pen
+            #[cfg(target_os = "macos")]
+            Self::Key => {
+                // On the same 24-unit grid as Lucide.
+                let at = |x, y| center + vec2(x, y) * (size / 24.);
+                let stroke = Stroke::new(size / 12., color);
+                p.circle_stroke(at(-4.5, 4.5), 5. * (size / 24.), stroke);
+                p.line_segment([at(-1., 1.), at(9., -9.)], stroke);
+                p.line_segment([at(3.5, -3.5), at(7., 0.)], stroke);
+                p.line_segment([at(7., -7.), at(9.5, -4.5)], stroke);
+                return;
+            }
             Self::Back => '\u{e06e}',        // chevron-left
             Self::Folder => '\u{e0d7}',      // folder
             Self::FolderPlus => '\u{e0d9}',  // folder-plus

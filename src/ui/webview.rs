@@ -1,12 +1,19 @@
 //! Both native engines expose the same events, navigation policy and accelerators.
+use crate::{
+    blocklist::Cover,
+    browser_tools::Action,
+    shared::{self, Site},
+};
 use eframe::egui::{Context, Rect};
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(all(target_os = "macos", debug_assertions))]
+pub(crate) use macos::check::run as check_webview;
 #[cfg(target_os = "macos")]
 pub(super) use macos::{WebView, clear_website_data};
 #[cfg(target_os = "macos")]
 #[cfg_attr(test, allow(unused_imports))]
-pub(crate) use macos::{button_down, deliver_control_tab, window_moves};
+pub(crate) use macos::{add_edit_menu, button_down, deliver_control_tab, window_moves};
 #[cfg(windows)]
 mod win32;
 #[cfg(windows)]
@@ -15,9 +22,39 @@ pub(super) use win32::WebView;
 /// Website data folder, shared by the Browser and previews in chat.
 pub(super) const PROFILE: &str = if cfg!(windows) { "WebView2" } else { "WebKit" };
 
+/// What became of ads and trackers on the page on show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Shield {
+    /// As the settings say.
+    Set(Cover),
+    /// The page did not wait any longer for the list.
+    #[cfg_attr(windows, expect(dead_code))]
+    Late,
+    /// This system could not use the list, or not for all of the page.
+    Failed,
+}
+
+/// How long the first page waits for the list.
+#[cfg(target_os = "macos")]
+const LIST_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
 #[derive(Debug)]
 pub(super) enum Event {
     Ready,
+    /// Another page is there. A changed address inside a page is only a `Source`.
+    Opened(String),
+    /// The watch script has looked at the page, or a password was just entered.
+    Watch {
+        password: bool,
+    },
+    Checked(u64, Result<Seen, String>),
+    /// A field for a login has the keyboard in the page, where one may be
+    /// chosen from the list of macOS. Or it no longer has it.
+    #[cfg(target_os = "macos")]
+    Login(bool),
+    /// The user is choosing a login, which goes to whatever has the keyboard.
+    #[cfg(target_os = "macos")]
+    Choosing(bool),
     Loading(bool),
     Source(String),
     Title(String),
@@ -25,6 +62,94 @@ pub(super) enum Event {
     Script(u64, Result<String, String>),
     Screenshot(u64, Result<Vec<u8>, String>),
     Shortcut(char),
+}
+
+/// What the watch script finds in the page and its frames.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Seen {
+    pub password: bool,
+    /// The page has or had a password field, also an empty one.
+    field: bool,
+    /// A visible frame of another site, which the script cannot search.
+    foreign: bool,
+    /// The page itself filled in a password. The user did not enter it here.
+    pub filled: bool,
+    /// A password field is on show or was, also an empty one.
+    shown: bool,
+}
+impl Seen {
+    pub(super) fn read(answer: &str) -> Option<Self> {
+        let bits: u8 = answer.trim_matches('"').parse().ok()?;
+        (bits < 32).then_some(Self {
+            password: bits & 1 != 0,
+            field: bits & 2 != 0,
+            foreign: bits & 4 != 0,
+            filled: bits & 8 != 0,
+            shown: bits & 16 != 0,
+        })
+    }
+
+    /// An agent that presses Show password on an empty field could get a plain
+    /// one, and nothing would tell what is typed there. No list of such buttons
+    /// is complete, so agents click nothing once a password field is on show.
+    /// They type nothing either: that moves the keyboard, and the password that
+    /// the user is about to enter would land in the agent's field.
+    ///
+    /// On Windows the script shares the page's own world and sees no field that
+    /// a frame of another site holds. Until it has a better place, agents do
+    /// nothing at all on such a page, even while the field is hidden.
+    pub(super) fn refusal(self, action: &Action, strict: bool) -> Option<&'static str> {
+        if strict && self.field {
+            Some("This page has a password field, so it is closed to agents on Windows.")
+        } else if strict && self.foreign && matches!(action, Action::Screenshot) {
+            Some(
+                "This page shows a frame of another site, so agents get no screenshot of it on Windows. Use inspect.",
+            )
+        } else if self.shown && matches!(action, Action::Click { .. } | Action::Type { .. }) {
+            Some(
+                "This page shows or showed a password field, so agents cannot click or type on it. Do not retry. Ask the user to do it, or open another page.",
+            )
+        } else {
+            None
+        }
+    }
+}
+
+/// The watch script. `say` passes its few words on to initd.
+fn watch(say: &str) -> String {
+    format!("({})({say})", include_str!("webview/watch.js"))
+}
+
+/// Closes the page's site to agents at once, and that of the frame it was in.
+fn password_entered(page: &str, frame: &str, session_only: bool) {
+    for address in [page, frame] {
+        if let Some(site) = Site::of(address) {
+            shared::lock(site, !session_only);
+        }
+    }
+}
+
+/// The chat field keeps the focus of egui while a page has the keyboard. Taking
+/// the keyboard from the page must not send the rest of a password there.
+fn forget_focus(ctx: &Context) {
+    ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+}
+
+/// Whether the key button may stand beside a page. A local page or one without
+/// `https` may come from an agent, which could then read what is filled in. A
+/// frame of another site would get a login while the address names this one.
+#[cfg(target_os = "macos")]
+fn may_fill(page: &str, frame: &str) -> bool {
+    let site = Site::of(page);
+    page.starts_with("https://")
+        && frame.starts_with("https://")
+        && !crate::blocklist::local(page)
+        && site.is_some()
+        && site == Site::of(frame)
 }
 
 /// Physical pixels for a native view, or nothing when it is hidden or squeezed out.
@@ -46,6 +171,69 @@ fn web_url(url: &str) -> bool {
 
 fn browser_shortcut(key: char, shift: bool) -> bool {
     matches!((key, shift), ('t' | 'w' | 'l', false) | ('b', true))
+}
+
+#[test]
+fn agents_click_and_type_nothing_beside_a_password_field_and_do_nothing_there_on_windows() {
+    let click = Action::Click {
+        selector: "#show".into(),
+    };
+    let fill = Action::Type {
+        selector: "#note".into(),
+        text: "hello".into(),
+    };
+    let [clean, hidden, foreign, shown] = ["0", "\"2\"", "4", "18"].map(|s| Seen::read(s).unwrap());
+    for action in [&Action::Screenshot, &Action::Inspect, &click, &fill] {
+        let refused = |seen: Seen, strict| seen.refusal(action, strict).is_some();
+        for strict in [false, true] {
+            assert!(!refused(clean, strict));
+            assert_eq!(refused(hidden, strict), strict);
+            assert_eq!(
+                refused(shown, strict),
+                strict || [&click, &fill].contains(&action)
+            );
+        }
+        assert!(!refused(foreign, false));
+        assert_eq!(refused(foreign, true), *action == Action::Screenshot);
+    }
+    assert!(Seen::read("7").unwrap().password);
+    assert!(Seen::read("10").unwrap().filled);
+    for answer in ["", "null", "32", "-1", "{}"] {
+        assert_eq!(Seen::read(answer), None, "{answer}");
+    }
+}
+
+#[test]
+fn a_taken_keyboard_does_not_go_on_in_the_chat_field() {
+    let ctx = Context::default();
+    let chat = eframe::egui::Id::new("chat field");
+    ctx.memory_mut(|m| m.request_focus(chat));
+    assert_eq!(ctx.memory(|m| m.focused()), Some(chat));
+    forget_focus(&ctx);
+    assert_eq!(ctx.memory(|m| m.focused()), None);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_login_is_offered_only_on_the_https_page_that_the_address_names() {
+    let page = "https://login.shop.example/sign-in";
+    for frame in ["https://login.shop.example", "https://id.shop.example"] {
+        assert!(may_fill(page, frame), "{frame}");
+    }
+    for (page, frame) in [
+        (page, "https://ads.example"),
+        (page, "http://login.shop.example"),
+        (page, "null://"),
+        ("http://login.shop.example/", "http://login.shop.example"),
+        ("https://localhost:8443/", "https://localhost"),
+        ("https://app.localhost/", "https://app.localhost"),
+        ("https://127.0.0.1/", "https://127.0.0.1"),
+        ("https://192.168.1.4/", "https://192.168.1.4"),
+        ("https://news.co.uk/", "https://bank.co.uk"),
+        ("", ""),
+    ] {
+        assert!(!may_fill(page, frame), "{page} {frame}");
+    }
 }
 
 #[test]

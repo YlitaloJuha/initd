@@ -1,11 +1,18 @@
 // Bundle the existing PNG artwork without an image converter. Windows can
 // read PNG frames directly inside an ICO directory.
-use std::{env, fs, path::PathBuf, process::Command};
+use flate2::{Compression, Crc, write::ZlibEncoder};
+use std::{
+    env, fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/initd.iconset");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    pack_blocklist(&out.join("blocklist"));
 
     match env::var("CARGO_CFG_TARGET_OS").as_deref() {
         Ok("windows") => {}
@@ -47,4 +54,24 @@ fn main() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {} // Cross-checks without a linker
         Err(e) => panic!("Cannot run the resource compiler: {e}"),
     }
+}
+
+/// The list of ad domains takes a third of its size when packed.
+fn pack_blocklist(out: &Path) {
+    const LIST: &str = "assets/blocklist/domains.txt";
+    println!("cargo:rerun-if-changed={LIST}");
+    // Git may check it out with other line endings on Windows.
+    let text = fs::read_to_string(LIST)
+        .expect("blocklist")
+        .replace("\r\n", "\n");
+    let mut crc = Crc::new();
+    crc.update(text.as_bytes());
+    println!(
+        "cargo:rustc-env=INITD_BLOCKLIST={:08x}-{}",
+        crc.sum(),
+        text.len()
+    );
+    let mut packed = ZlibEncoder::new(Vec::new(), Compression::best());
+    packed.write_all(text.as_bytes()).unwrap();
+    fs::write(out, packed.finish().unwrap()).unwrap();
 }

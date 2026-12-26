@@ -1,9 +1,13 @@
 mod search;
+#[cfg(test)]
+mod tests;
 use super::annotation::{Annotation, Edit};
 use super::*;
+use crate::blocklist::Cover;
 use crate::browser_tools::{Action as Task, Request};
+use crate::shared::{self, Page, Refusal, Site};
 use crate::store::SearchEngine;
-use crate::ui::webview::{Event, WebView};
+use crate::ui::webview::{Event, Seen, Shield, WebView};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use url::Url;
@@ -199,8 +203,40 @@ fn a_focused_address_follows_the_page_until_it_is_edited() {
     assert_eq!(tab.address, "docs.rs");
 }
 
+/// An approved action. The page is searched for a password before it runs, and
+/// again before anything that was read goes to the agent.
+struct Running {
+    seq: u64,
+    request: Request,
+    step: Step,
+}
+enum Step {
+    Check(Instant),
+    Act,
+    CheckAgain(Instant, Reply<String>),
+}
+const CHECK: Duration = Duration::from_secs(1);
+#[cfg(target_os = "macos")]
+const CHOOSING: &str =
+    "The user is choosing a login for this page. Do not retry until they say that it is done.";
+
+/// Choosing a login from the list of macOS.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct Fill {
+    /// macOS has such a list.
+    offered: bool,
+    /// The page has the keyboard in a field for one.
+    field: bool,
+    /// The user is choosing now.
+    choosing: bool,
+}
+
 pub(super) struct Browser {
     view: Option<WebView>,
+    /// The address of the page on show. `source` may already name the next one.
+    opened: String,
+    page: Page,
     session_cookies: bool,
     preview: Option<preview::Page>,
     settings_open: bool,
@@ -214,17 +250,27 @@ pub(super) struct Browser {
     loading: bool,
     error: String,
     area: Option<Rect>,
+    #[cfg(target_os = "macos")]
+    fill: Fill,
+    /// How often an agent's action took the keyboard from the page.
+    #[cfg(test)]
+    taken: usize,
+    /// How often the user went into the page with the keyboard.
+    #[cfg(all(test, target_os = "macos"))]
+    entered: usize,
     capture: Option<u64>,
     annotation: Option<Annotation>,
     picking: Option<u64>,
     pending: Option<Request>,
-    running: Option<(u64, Request)>,
+    running: Option<Running>,
     serial: u64,
 }
 impl Browser {
     pub(super) fn new(address: String) -> Self {
         Self {
             view: None,
+            opened: String::new(),
+            page: Page::Unknown,
             session_cookies: false,
             preview: None,
             settings_open: false,
@@ -238,6 +284,12 @@ impl Browser {
             loading: false,
             error: String::new(),
             area: None,
+            #[cfg(target_os = "macos")]
+            fill: Fill::default(),
+            #[cfg(test)]
+            taken: 0,
+            #[cfg(all(test, target_os = "macos"))]
+            entered: 0,
             capture: None,
             annotation: None,
             picking: None,
@@ -271,11 +323,46 @@ impl Browser {
         if let Some(req) = self.pending.take() {
             req.reply(Err("Browser context changed before approval.".into()));
         }
-        if let Some((_, req)) = self.running.take() {
-            req.reply(Err(
+        if let Some(run) = self.running.take() {
+            run.request.reply(Err(
                 "Page changed during the action. Inspect before retrying.".into(),
             ));
         }
+    }
+    fn on_show(&self) -> &str {
+        if self.opened.is_empty() {
+            &self.source
+        } else {
+            &self.opened
+        }
+    }
+    fn site(&self) -> Option<Site> {
+        Site::of(self.on_show())
+    }
+    /// Asked before an agent gets to see or touch anything here.
+    fn may_touch(&self) -> Result<(), Refusal> {
+        shared::may_touch(self.site().as_ref(), self.page)
+    }
+    /// A password was entered here or elsewhere on this site.
+    fn closed(&self) -> Option<Refusal> {
+        self.may_touch()
+            .err()
+            .filter(|r| !matches!(r, Refusal::Unknown | Refusal::Filled))
+    }
+    fn refuse(&mut self, reason: Refusal) {
+        let waiting = self.pending.take();
+        for request in waiting
+            .into_iter()
+            .chain(self.running.take().map(|r| r.request))
+        {
+            request.reply(Err(reason.to_string()));
+        }
+    }
+    fn password_entered(&mut self) {
+        self.page = Page::Password;
+        self.capture = None;
+        self.picking = None;
+        self.refuse(Refusal::Password);
     }
     fn reset_page(&mut self) {
         self.copied_until = 0.;
@@ -284,8 +371,21 @@ impl Browser {
         self.annotation = None;
         self.picking = None;
     }
-    pub(super) fn finish(&mut self, ctx: &Context, visible: bool, granted: bool) {
-        if !granted {
+    /// Returns whether an agent that had access to this tab keeps it.
+    pub(super) fn finish(&mut self, ctx: &Context, visible: bool, granted: bool) -> bool {
+        let closed = self.closed();
+        if let Some(reason) = closed {
+            self.refuse(reason);
+            if granted && let Some(site) = self.site() {
+                let why = match reason {
+                    Refusal::Unreadable => "",
+                    _ => ", because a password was entered",
+                };
+                self.error =
+                    format!("Agent access to {site} has ended{why}. See Browser settings.");
+                ctx.request_repaint();
+            }
+        } else if !granted {
             self.cancel();
         }
         let area = self.area.take();
@@ -298,6 +398,7 @@ impl Browser {
             }
             view.bounds(webview::pixels(ctx, area.filter(|_| visible)));
         }
+        granted && closed.is_none()
     }
     fn moved(&mut self, source: String, editing_address: bool) {
         self.reset_page();
@@ -308,69 +409,169 @@ impl Browser {
     }
     fn events(&mut self, ctx: &Context, editing_address: bool) -> Option<Action> {
         while let Some(event) = self.view.as_mut().and_then(WebView::poll) {
-            match event {
-                Event::Ready => self.ready = true,
-                Event::Loading(start) => {
-                    self.loading = start;
-                    if start {
-                        self.reset_page();
-                        self.error.clear();
-                    }
-                }
-                Event::Title(s) => self.title = chrome::short(&s, 150),
-                Event::Source(s) if s != self.source && s != "about:blank" => {
-                    self.moved(s, editing_address);
-                }
-                Event::Shortcut('l') => self.focus_address(),
-                Event::Shortcut('w') => return Some(Action::Close),
-                Event::Shortcut('t') => return Some(Action::Add),
-                Event::Shortcut('b') => return Some(Action::Hide),
-                Event::Error(e) => {
-                    self.loading = false;
-                    self.error = e;
-                }
-                Event::Screenshot(seq, result) if self.capture == Some(seq) => {
-                    self.capture = None;
-                    match result
-                        .and_then(|png| Annotation::from_png(ctx, &png).map_err(|e| e.to_string()))
-                    {
-                        Ok(mark) => self.annotation = Some(mark),
-                        Err(e) => self.error = e,
-                    }
-                }
-                Event::Script(seq, result) if self.picking == Some(seq) => {
-                    self.picking = None;
-                    if let Ok(data) = unpack(result)
-                        && let Some(mark) = &mut self.annotation
-                    {
-                        mark.picked(&data);
-                    }
-                }
-                Event::Script(seq, result) => {
-                    self.respond(seq, unpack(result).map(|data| data.to_string()));
-                }
-                Event::Screenshot(seq, result) => {
-                    self.respond(
-                        seq,
-                        result.and_then(|png| {
-                            if png.len() > 8 * 1024 * 1024 {
-                                Err("Screenshot too large. Make the pane smaller.".into())
-                            } else {
-                                Ok(STANDARD.encode(png))
-                            }
-                        }),
-                    );
-                }
-                _ => {}
+            if let Some(action) = self.event(ctx, event, editing_address) {
+                return Some(action);
             }
         }
         None
     }
-    fn respond(&mut self, seq: u64, result: Reply<String>) {
-        if self.running.as_ref().is_some_and(|(id, _)| *id == seq)
-            && let Some((_, req)) = self.running.take()
+    fn event(&mut self, ctx: &Context, event: Event, editing_address: bool) -> Option<Action> {
+        match event {
+            Event::Ready => self.ready = true,
+            Event::Opened(address) => {
+                self.reset_page();
+                self.opened = address;
+                self.page = Page::Unknown;
+            }
+            Event::Watch { password: true } => self.password_entered(),
+            // A frame may already have said more than the page itself.
+            Event::Watch { password: false } => {
+                if self.page == Page::Unknown {
+                    self.page = Page::Clean;
+                }
+            }
+            Event::Checked(seq, result) => self.checked(seq, result),
+            #[cfg(target_os = "macos")]
+            Event::Login(field) => self.fill.field = field,
+            #[cfg(target_os = "macos")]
+            Event::Choosing(on) => {
+                self.fill.choosing = on;
+                if on && let Some(run) = self.running.take() {
+                    run.request.reply(Err(CHOOSING.into()));
+                }
+            }
+            Event::Loading(start) => {
+                self.loading = start;
+                if start {
+                    self.reset_page();
+                    self.error.clear();
+                }
+            }
+            Event::Title(s) => self.title = chrome::short(&s, 150),
+            Event::Source(s) if s != self.source && s != "about:blank" => {
+                self.moved(s, editing_address);
+            }
+            Event::Shortcut('l') => self.focus_address(),
+            Event::Shortcut('w') => return Some(Action::Close),
+            Event::Shortcut('t') => return Some(Action::Add),
+            Event::Shortcut('b') => return Some(Action::Hide),
+            Event::Error(e) => {
+                self.loading = false;
+                self.error = e;
+            }
+            Event::Screenshot(seq, result) if self.capture == Some(seq) => {
+                self.capture = None;
+                match result
+                    .and_then(|png| Annotation::from_png(ctx, &png).map_err(|e| e.to_string()))
+                {
+                    Ok(mark) => self.annotation = Some(mark),
+                    Err(e) => self.error = e,
+                }
+            }
+            Event::Script(seq, result) if self.picking == Some(seq) => {
+                self.picking = None;
+                if let Ok(data) = unpack(result)
+                    && let Some(mark) = &mut self.annotation
+                {
+                    mark.picked(&data);
+                }
+            }
+            Event::Script(seq, result) => {
+                self.acted(seq, unpack(result).map(|data| data.to_string()));
+            }
+            Event::Screenshot(seq, result) => {
+                self.acted(
+                    seq,
+                    result.and_then(|png| {
+                        if png.len() > 8 * 1024 * 1024 {
+                            Err("Screenshot too large. Make the pane smaller.".into())
+                        } else {
+                            Ok(STANDARD.encode(png))
+                        }
+                    }),
+                );
+            }
+            _ => {}
+        }
+        None
+    }
+    /// The user may be typing in the page, also a password. An action that can
+    /// move the keyboard or change the page must not catch that.
+    fn before_agent(&mut self) {
+        #[cfg(test)]
         {
-            req.reply(result);
+            self.taken += 1;
+        }
+        if let Some(view) = &self.view {
+            view.before_agent();
+        }
+    }
+    fn start(&mut self, request: Request, step: Step) {
+        if matches!(step, Step::Act)
+            && !matches!(
+                request.action,
+                // These only look, or move what is on show.
+                Task::Inspect | Task::Screenshot | Task::Scroll { .. }
+            )
+        {
+            self.before_agent();
+        }
+        self.serial += 1;
+        let seq = self.serial;
+        if let Some(view) = &self.view {
+            match (&step, &request.action) {
+                (Step::Check(_) | Step::CheckAgain(..), _) => view.check(seq),
+                (Step::Act, Task::Screenshot) => view.screenshot(seq),
+                (Step::Act, action) => view.execute(seq, &script(&self.source, json!(action))),
+            }
+        }
+        self.running = Some(Running { seq, request, step });
+    }
+    fn checked(&mut self, seq: u64, result: Result<Seen, String>) {
+        let Some(run) = self.running.take_if(|r| r.seq == seq) else {
+            return;
+        };
+        let refusal = match result {
+            Err(e) => Some(e),
+            Ok(seen) if seen.password => {
+                if let Some(site) = self.site() {
+                    shared::lock(site, !self.session_cookies);
+                }
+                self.password_entered();
+                Some(Refusal::Password.to_string())
+            }
+            Ok(seen) if seen.filled => {
+                self.page = Page::Filled;
+                self.may_touch().err().map(|r| r.to_string())
+            }
+            Ok(seen) => {
+                // The page's own password may be gone without a new page.
+                if self.page == Page::Filled {
+                    self.page = Page::Clean;
+                }
+                self.may_touch().err().map(|r| r.to_string()).or_else(|| {
+                    seen.refusal(&run.request.action, cfg!(windows))
+                        .map(str::to_owned)
+                })
+            }
+        };
+        match (refusal, run.step) {
+            (Some(reason), _) => run.request.reply(Err(reason)),
+            (None, Step::Check(_)) => self.start(run.request, Step::Act),
+            (None, Step::CheckAgain(_, result)) => run.request.reply(result),
+            (None, Step::Act) => {}
+        }
+    }
+    fn acted(&mut self, seq: u64, result: Reply<String>) {
+        let Some(run) = self.running.take_if(|r| r.seq == seq) else {
+            return;
+        };
+        if let Err(reason) = self.may_touch() {
+            run.request.reply(Err(reason.to_string()));
+        } else if matches!(run.request.action, Task::Inspect | Task::Screenshot) && result.is_ok() {
+            self.start(run.request, Step::CheckAgain(Instant::now(), result));
+        } else {
+            run.request.reply(result);
         }
     }
     fn navigate(&mut self, destination: Reply<String>) {
@@ -390,17 +591,30 @@ impl Browser {
         if req.expired() {
             return;
         }
+        if let Some(reason) = self.closed() {
+            req.reply(Err(reason.to_string()));
+            return;
+        }
+        // What the user chooses goes to the field with the keyboard. An agent
+        // must not move that to another one.
+        #[cfg(target_os = "macos")]
+        if self.fill.choosing {
+            req.reply(Err(CHOOSING.into()));
+            return;
+        }
         if self.annotation.is_some() || self.capture.is_some() {
             req.reply(Err("The user is annotating this page.".into()));
             return;
         }
-        let Some(view) = &self.view else {
-            req.reply(Err("No browser".into()));
-            return;
-        };
         if let Task::Navigate { url: target } = &req.action {
             match url(target) {
                 Ok(dest) => {
+                    let site = Site::of(&dest);
+                    if let Err(reason) = shared::may_touch(site.as_ref(), Page::Clean) {
+                        req.reply(Err(reason.to_string()));
+                        return;
+                    }
+                    self.before_agent();
                     self.navigate(Ok(dest));
                     req.reply(Ok(
                         "Navigation started. Inspect the page after it loads.".into()
@@ -414,13 +628,13 @@ impl Browser {
             req.reply(Err("Wait for a live web page to finish loading.".into()));
             return;
         }
-        self.serial += 1;
-        if matches!(req.action, Task::Screenshot) {
-            view.screenshot(self.serial);
-        } else {
-            view.execute(self.serial, &script(&self.source, json!(&req.action)));
+        if let Err(reason) = self.may_touch()
+            && reason != Refusal::Filled
+        {
+            req.reply(Err(reason.to_string()));
+            return;
         }
-        self.running = Some((self.serial, req));
+        self.start(req, Step::Check(Instant::now()));
     }
     fn shared_page(&self) -> String {
         if self.source.is_empty() {
@@ -433,12 +647,17 @@ impl Browser {
         if self.pending.as_ref().is_some_and(Request::expired) {
             self.pending = None;
         }
-        if self.running.as_ref().is_some_and(|(_, r)| r.expired()) {
-            self.running = None;
+        if let Some(run) = self.running.take_if(|r| {
+            r.request.expired()
+                || matches!(r.step, Step::Check(at) | Step::CheckAgain(at, _) if at.elapsed() > CHECK)
+        }) {
+            run.request.reply(Err(
+                "The page did not answer when it was checked for a password. Try again.".into(),
+            ));
         }
         if self.running.is_some() {
             dots::line(ui, Sign::Work, label("Running approved browser action…"));
-            ui.ctx().request_repaint_after(Duration::from_millis(500));
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
             return;
         }
         if self.pending.is_none() {
@@ -539,6 +758,8 @@ impl Browser {
             if page {
                 self.copy_link(ui);
             }
+            #[cfg(target_os = "macos")]
+            self.key_button(ui);
         });
         let (from, to) = (left.min_rect().right(), right.min_rect().left() - 8.);
         let mut field = Rect::from_x_y_ranges(from..=to, line.y_range());
@@ -675,7 +896,27 @@ impl Browser {
         }
         if submit {
             self.settings_open = false;
+            if let Some(view) = &self.view {
+                view.user_opens();
+            }
             self.navigate(search::destination(&self.address, engine));
+        }
+    }
+
+    /// The page is one more stop for Tab and VoiceOver. After an agent has acted
+    /// it has no keyboard, and a click is not the only way back.
+    #[cfg(target_os = "macos")]
+    fn enter(&mut self, ui: &mut Ui, area: Rect, id: u64) {
+        let page = ui.interact(area, edit_id(id).with("page"), Sense::click());
+        page.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Web page"));
+        if page.gained_focus() || page.clicked() {
+            #[cfg(test)]
+            {
+                self.entered += 1;
+            }
+            if let Some(view) = &self.view {
+                view.enter();
+            }
         }
     }
 
@@ -686,6 +927,7 @@ impl Browser {
 
     fn annotate(&mut self, ui: &mut Ui, caption: bool) {
         let can_mark = self.live()
+            && self.page != Page::Password
             && self.annotation.is_none()
             && self.capture.is_none()
             && self.pending.is_none()
@@ -702,6 +944,28 @@ impl Browser {
                 view.screenshot(self.serial);
             }
         });
+    }
+
+    /// A shortcut to the Edit menu, there only while a login can be chosen.
+    #[cfg(target_os = "macos")]
+    fn key_button(&mut self, ui: &mut Ui) {
+        if let Some(view) = &self.view {
+            self.fill.offered = self.fill.field && view.offers_logins();
+        }
+        if !(self.fill.offered && self.fill.field && self.live()) {
+            return;
+        }
+        let Some(site) = self.site() else { return };
+        let button =
+            tool(ui, Icon::Key, None, colors().accent, "Choose a login").on_hover_text(format!(
+                "Opens the Edit menu. Choose AutoFill, then Passwords, and a login for {site}."
+            ));
+        if button.clicked()
+            && let Some(view) = &self.view
+            && let Some(at) = webview::pixels(ui.ctx(), Some(button.rect))
+        {
+            view.choose_login(at);
+        }
     }
 
     fn copy_link(&mut self, ui: &mut Ui) {
@@ -722,6 +986,48 @@ impl Browser {
                 ui.ctx().request_repaint_after(Duration::from_millis(1200));
             }
         });
+    }
+
+    /// The switches for ads and trackers.
+    fn shield(&mut self, ui: &mut Ui, app: &mut App) {
+        let blocking = &mut app.desk.blocking;
+        let mut changed =
+            preferences::setting_switch(ui, &mut blocking.on, "Block ads and trackers").changed();
+        ui.label(label(
+            "In all tabs, from the next page. Local addresses are never blocked.",
+        ));
+        let cover = blocking.cover(self.on_show());
+        let (true, Some(site), Cover::Blocked | Cover::Allowed) = (self.ready, self.site(), cover)
+        else {
+            if changed {
+                app.changed(ui.ctx());
+            }
+            return;
+        };
+        let mut here = cover == Cover::Blocked;
+        if preferences::setting_switch(ui, &mut here, "On this site").changed() {
+            changed = true;
+            if here {
+                blocking.allowed.remove(&site.to_string());
+            } else {
+                blocking.allowed.insert(site.to_string());
+            }
+            if let Some(view) = &self.view {
+                view.blocking(blocking, &app.store.dir.join(webview::PROFILE));
+                view.reload();
+            }
+        }
+        let note = match self.view.as_ref().map(WebView::shield) {
+            Some(Shield::Late) => "The list was not ready for this page. Reload to block.",
+            Some(Shield::Failed) => "The list could not be used for all of this page.",
+            _ => {
+                "Turn this off if the site does not work. The page reloads and initd remembers the site."
+            }
+        };
+        ui.label(label(format!("{site} · {note}")));
+        if changed {
+            app.changed(ui.ctx());
+        }
     }
 
     fn settings(&mut self, ui: &mut Ui, app: &mut App, granted: bool) -> bool {
@@ -747,7 +1053,9 @@ impl Browser {
                     });
                 });
                 ui.add_space(4.);
-                ui.add_enabled_ui(self.ready && self.annotation.is_none(), |ui| {
+                let closed = self.closed();
+                let can_share = self.ready && self.annotation.is_none() && closed.is_none();
+                ui.add_enabled_ui(can_share, |ui| {
                     preferences::setting_switch(ui, &mut enabled, "Agent").on_hover_text(
                         "Finish existing background work before changing agent access.",
                     );
@@ -755,6 +1063,40 @@ impl Browser {
                 ui.label(label(
                     "Share this tab before sending. Approve each action separately.",
                 ));
+                if closed.is_none() && self.page == Page::Filled {
+                    ui.add_space(4.);
+                    ui.label(label(
+                        "This page has filled in a password by itself. Agents cannot use this page. The rest of the site is open to them.",
+                    ).color(colors().warn));
+                }
+                if let (Some(reason), Some(site)) = (closed, self.site()) {
+                    let gone = reason != Refusal::Password;
+                    ui.add_space(4.);
+                    let why = match reason {
+                        Refusal::Unreadable => format!(
+                            "initd could not read which sites had a password. Agents have no access to {site} until you let them in."
+                        ),
+                        _ => format!(
+                            "A password was entered on {site}. Agents have no access to it in any tab or session."
+                        ),
+                    };
+                    ui.label(label(why).color(colors().warn));
+                    if !gone {
+                        ui.label(label(
+                            "This page still holds the password. Open another page or reload first.",
+                        ));
+                    }
+                    if ui
+                        .add_enabled(gone, egui::Button::new("Let agents in again"))
+                        .clicked()
+                    {
+                        shared::let_in_again(&site);
+                    }
+                }
+                ui.add_space(6.);
+                ui.separator();
+                ui.add_space(4.);
+                self.shield(ui, app);
                 ui.add_space(6.);
                 ui.separator();
                 ui.add_space(4.);
@@ -822,6 +1164,7 @@ impl Browser {
                 self.session_cookies,
             ) {
                 Ok(view) => {
+                    view.blocking(&app.desk.blocking, &app.store.dir.join(webview::PROFILE));
                     self.view = Some(view);
                     if !self.address.is_empty() {
                         self.navigate(url(&self.address));
@@ -829,6 +1172,9 @@ impl Browser {
                 }
                 Err(e) => self.error = format!("{e:#}"),
             }
+        }
+        if let Some(view) = &self.view {
+            view.blocking(&app.desk.blocking, &app.store.dir.join(webview::PROFILE));
         }
         if let Some(a) = self.events(&ctx, ctx.memory(|m| m.has_focus(edit_id(id)))) {
             return Some(a);
@@ -973,6 +1319,8 @@ impl Browser {
                 ui.put(line.translate(vec2(0., 14.)), text);
             } else {
                 self.area = Some(r);
+                #[cfg(target_os = "macos")]
+                self.enter(ui, r, id);
             }
         }
         None
@@ -985,8 +1333,30 @@ impl Dock {
         let mut browser = Browser::new(source.into());
         browser.ready = true;
         browser.source = source.into();
+        browser.page = Page::Clean;
         self.open = true;
         self.add(0, None, Kind::Browser(Box::new(browser)));
+    }
+    /// As if macOS had its list of logins in the Edit menu.
+    #[cfg(target_os = "macos")]
+    pub(in crate::ui) fn offer_logins(&mut self) {
+        let pane = &mut self.panes[self.selected];
+        let browser = pane.tabs[pane.active].browser().expect("no browser");
+        browser.fill.offered = true;
+    }
+    #[cfg(target_os = "macos")]
+    pub(in crate::ui) fn entered_page(&mut self) -> usize {
+        let pane = &mut self.panes[self.selected];
+        pane.tabs[pane.active]
+            .browser()
+            .expect("no browser")
+            .entered
+    }
+    /// What the web view of the tab on show would have sent.
+    pub(in crate::ui) fn browser_event(&mut self, ctx: &Context, event: Event) {
+        let pane = &mut self.panes[self.selected];
+        let browser = pane.tabs[pane.active].browser().expect("no browser");
+        assert!(browser.event(ctx, event, false).is_none());
     }
 
     pub(in crate::ui) fn loading_browser(&mut self, source: &str) {

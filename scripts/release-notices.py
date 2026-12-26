@@ -8,6 +8,8 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 LICENSES = ROOT / "licenses"
+ENDINGS = ROOT / "assets/site-endings/public-suffix-list.txt"
+BLOCKLIST = ROOT / "assets/blocklist/domains.txt"
 TARGETS = ("aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-pc-windows-msvc",
            "x86_64-pc-windows-msvc", "aarch64-pc-windows-gnullvm")
 # Some crates publish their terms only at their workspace root.
@@ -125,6 +127,15 @@ def render():
                   "Noto Emoji 3.002 [" + add(LICENSES / "NotoEmoji.txt") + "]"])
     for name, file in (("Hack", "Hack"), ("Ubuntu Light", "UbuntuLight"), ("Emoji icon font", "emoji-icon-font")):
         lines.append(name + " [" + add(LICENSES / "supplements" / (file + ".txt")) + "]")
+    version = re.search(r"^// Version (.+)$", ENDINGS.read_text(encoding="utf-8"), re.M).group(1)
+    lines.extend(["", "Data", "Public suffix list, version " + version + ", changed by initd [" +
+                  add(LICENSES / "public-suffix-list.txt") + "]",
+                  "Original: https://publicsuffix.org/list/public_suffix_list.dat",
+                  "Source of the changed list: https://github.com/YlitaloJuha/initd/tree/main/assets/site-endings"])
+    lists = re.findall(r"^# (Easy\w+, .+)$", BLOCKLIST.read_text(encoding="utf-8"), re.M)
+    lines.extend(["The EasyList authors (https://easylist.to/), " + " and ".join(lists) +
+                  ", changed by initd [" + add(LICENSES / "EasyList.txt") + "]",
+                  "Source of the changed list: https://github.com/YlitaloJuha/initd/tree/main/assets/blocklist"])
     for text, n in texts.items():
         lines.extend(("", f"========== [{n}] ==========", text))
     return ("\n".join(lines) + "\n").encode()
@@ -139,7 +150,7 @@ def main():
     if not check:
         output.write_bytes(data)
     inputs = [ROOT / f for f in ("LICENSE", "website/assets/LICENSE.txt", "Cargo.lock", "Cargo.toml", "rust-toolchain.toml",
-                                 "assets/fonts/OFL.txt", "scripts/release-notices.py")]
+                                 "assets/fonts/OFL.txt", "scripts/release-notices.py")] + [ENDINGS, BLOCKLIST]
     inputs += sorted((ROOT / "assets/fonts").glob("*.ttf"))
     inputs += sorted(LICENSES.glob("*.txt")) + sorted((LICENSES / "supplements").glob("*.txt"))
     hashes = "".join(hashlib.sha256(p.read_bytes()).hexdigest() + "  " +

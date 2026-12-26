@@ -1,5 +1,6 @@
-// Called through ExecuteScript with JSON arguments. There is no page-to-host
-// message channel and the MCP interface never accepts arbitrary JavaScript.
+// Called through ExecuteScript with JSON arguments. The MCP interface never
+// accepts arbitrary JavaScript. webview/watch.js closes the page to agents
+// once a password is entered, before any of this runs.
 (expected, request) => {
     try {
         if (location.href !== expected) return {error: "Page changed. Inspect it again."};
@@ -66,6 +67,9 @@
                 const el = nodes[0];
                 if (!visible(el) || el.matches(":disabled,[aria-disabled=true],input[type=file],input[type=password]"))
                     return {error:"Unavailable or protected control."};
+                // One may have come up since watch.js looked.
+                if ([...document.querySelectorAll("input[type=password]")].some(el => el.getClientRects().length))
+                    return {error:"Agents cannot click or type beside a password field."};
                 if (request.action === "click") {
                     if (el.closest("label")?.control?.matches("input[type=file],input[type=password]"))
                         return {error:"Protected control."};

@@ -1,4 +1,6 @@
 #[cfg(any(windows, target_os = "macos"))]
+mod blocklist;
+#[cfg(any(windows, target_os = "macos"))]
 pub mod browser_tools;
 mod coordination;
 mod engine;
@@ -13,6 +15,8 @@ mod process;
 mod provider;
 mod review;
 mod secrets;
+#[cfg(any(windows, target_os = "macos"))]
+mod shared;
 pub mod sleep;
 mod store;
 mod text;
@@ -42,6 +46,13 @@ fn load_graphics() {
     // SAFETY: the list ends with zero and both results are writable. CGL takes
     // calls on any thread, and a failure here is met again by the window.
     unsafe { CGLChoosePixelFormat([ACCELERATED, 0].as_ptr(), &mut format, &mut n) };
+}
+
+/// For `tests/webview.rs`. Not in release builds.
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[doc(hidden)]
+pub fn check_webview() -> anyhow::Result<()> {
+    ui::check_webview()
 }
 
 pub fn run() -> eframe::Result {
@@ -90,6 +101,8 @@ pub fn run() -> eframe::Result {
             ui::configure(&cc.egui_ctx);
             #[cfg(target_os = "macos")]
             ui::deliver_control_tab();
+            #[cfg(target_os = "macos")]
+            ui::add_edit_menu();
             let dir = store::Store::path()?;
             let (store, mut desk, chosen, files) = match profile.join().unwrap() {
                 Ok(opened) => opened,
@@ -107,6 +120,8 @@ pub fn run() -> eframe::Result {
                     return Err(error.into());
                 }
             };
+            #[cfg(any(windows, target_os = "macos"))]
+            shared::open(&store.dir);
             if let Some(folders) = chosen {
                 let folders = folders?;
                 if !desk.session().folders.is_empty()

@@ -428,12 +428,153 @@ fn browser_actions_wait_for_an_answer_about_the_page_they_were_asked_on() -> Res
 }
 
 #[test]
+fn a_password_ends_agent_access_until_the_user_lets_agents_in_again() -> Result<()> {
+    use crate::browser_tools::Grant;
+    use webview::Event;
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let size = [790, 570];
+    let open = |app: &mut App, path: &str| {
+        let address = format!("https://panel-lock.test/{path}");
+        app.dock.browser_event(&ctx, Event::Opened(address));
+        app.dock
+            .browser_event(&ctx, Event::Watch { password: false });
+    };
+    let again = "Let agents in again";
+    app.dock.loaded_browser("https://login.panel-lock.test/");
+    let out = settled(&mut app, &ctx, size, 0.);
+    let settings = button_pos(&out, "Browser settings");
+    let out = click(&mut app, &ctx, size, settings);
+    assert!(!shows(&out, again));
+    let agent = label_pos(&out, "Agent");
+    click(&mut app, &ctx, size, agent);
+    let session = app.desk.session().id.clone();
+    assert!(Grant::for_turn(&session).is_some());
+
+    // The page the user types a password into.
+    app.dock
+        .browser_event(&ctx, Event::Watch { password: true });
+    crate::shared::lock(
+        crate::shared::Site::of("https://panel-lock.test/").unwrap(),
+        true,
+    );
+    let t = ctx.input(|i| i.time);
+    let out = settled(&mut app, &ctx, size, t + 0.1);
+    assert!(Grant::for_turn(&session).is_none());
+    assert!(mentions(&out, "Agent access to panel-lock.test has ended"));
+    let out = click(&mut app, &ctx, size, settings);
+    assert!(mentions(&out, "This page still holds the password"));
+    click(&mut app, &ctx, size, label_pos(&out, again));
+    click(&mut app, &ctx, size, agent);
+    assert!(Grant::for_turn(&session).is_none());
+
+    // Neither the next page nor another session opens the site.
+    open(&mut app, "home");
+    click(&mut app, &ctx, size, agent);
+    assert!(Grant::for_turn(&session).is_none());
+    app.new_chat(&ctx, false);
+    let other = app.desk.session().id.clone();
+    app.dock.loaded_browser("https://app.panel-lock.test/");
+    let t = ctx.input(|i| i.time);
+    let out = settled(&mut app, &ctx, size, t + 0.1);
+    let out = click(&mut app, &ctx, size, button_pos(&out, "Browser settings"));
+    click(&mut app, &ctx, size, label_pos(&out, "Agent"));
+    assert!(Grant::for_turn(&other).is_none());
+
+    let out = click(&mut app, &ctx, size, label_pos(&out, again));
+    // Opening the site gives nobody access by itself.
+    assert!(Grant::for_turn(&other).is_none());
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Agent"));
+    assert!(!shows(&out, again));
+    assert!(Grant::for_turn(&other).is_some());
+    Ok(())
+}
+
+#[test]
 fn recent_files_are_bounded_and_move_reopened_files_to_the_top() {
     let mut files = Vec::new();
     for name in ["one", "two", "three", "four", "two"] {
         remember_file(&mut files, Path::new(name));
     }
     assert_eq!(files, ["two", "four", "three"].map(PathBuf::from));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_key_button_is_there_only_while_a_login_field_is_selected() -> Result<()> {
+    use crate::ui::webview::Event;
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let size = [790, 570];
+    const KEY: &str = "Choose a login";
+    app.dock
+        .loaded_browser("https://login.shop.example/sign-in");
+    app.dock.offer_logins();
+    let mut time = 0.;
+    let mut seen = |app: &mut App, event| {
+        app.dock.browser_event(&ctx, event);
+        time += 1.;
+        let out = settled(app, &ctx, size, time);
+        let update = out.platform_output.accesskit_update.as_ref().unwrap();
+        let there = update.nodes.iter().any(|(_, n)| n.label() == Some(KEY));
+        // Beside the address, before the other buttons.
+        assert!(!there || button_pos(&out, KEY).x < button_pos(&out, "Copy link").x);
+        there
+    };
+    assert!(!seen(&mut app, Event::Watch { password: false }));
+    assert!(seen(&mut app, Event::Login(true)));
+    assert!(!seen(&mut app, Event::Loading(true)));
+    assert!(seen(&mut app, Event::Loading(false)));
+    assert!(!seen(&mut app, Event::Login(false)));
+    Ok(())
+}
+
+#[test]
+fn ads_are_blocked_until_the_user_says_otherwise_for_a_site_or_for_all() -> Result<()> {
+    use crate::{blocklist::Cover, store::Blocking};
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let size = [790, 720];
+    let page = "https://www.news.co.uk/today";
+    assert_eq!(app.desk.blocking.cover(page), Cover::Blocked);
+    // A local page has no switch of its own.
+    app.dock.loaded_browser("http://localhost:5173/");
+    let out = settled(&mut app, &ctx, size, 0.);
+    let settings = button_pos(&out, "Browser settings");
+    let out = click(&mut app, &ctx, size, settings);
+    label_pos(&out, "Block ads and trackers");
+    assert!(!shows(&out, "On this site"));
+
+    app.dock.loaded_browser(page);
+    let t = ctx.input(|i| i.time);
+    let out = settled(&mut app, &ctx, size, t + 0.1);
+    let out = click(&mut app, &ctx, size, button_pos(&out, "Browser settings"));
+    let here = label_pos(&out, "On this site");
+    let all = label_pos(&out, "Block ads and trackers");
+    click(&mut app, &ctx, size, here);
+    assert_eq!(app.desk.blocking.cover(page), Cover::Allowed);
+    assert_eq!(
+        app.desk.blocking.cover("https://bank.co.uk/"),
+        Cover::Blocked
+    );
+    assert!(app.save_at.is_some());
+    click(&mut app, &ctx, size, here);
+    assert_eq!(app.desk.blocking, Blocking::default());
+    click(&mut app, &ctx, size, here);
+    let out = click(&mut app, &ctx, size, all);
+    assert_eq!(app.desk.blocking.cover(page), Cover::Off);
+    assert!(!shows(&out, "On this site"));
+
+    // Saved, and on for a profile from before the switch.
+    assert!(app.save_now());
+    let dir = app.store.dir.clone();
+    let desk = saved(app)?;
+    assert!(!desk.blocking.on && desk.blocking.allowed.contains("news.co.uk"));
+    let mut old = serde_json::to_value(crate::store::Desk::default())?;
+    old.as_object_mut().unwrap().remove("blocking").unwrap();
+    let old: crate::store::Desk = serde_json::from_value(old)?;
+    assert!(old.blocking.on && dir.is_dir());
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -487,5 +628,36 @@ fn browser_settings_persist_and_plain_text_searches_only_on_submit() -> Result<(
     let desk = saved(app)?;
     assert_eq!(desk.search_engine, SearchEngine::DuckDuckGo);
     assert!(desk.session_cookies);
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn tab_goes_from_the_toolbar_into_the_page() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let size = [790, 570];
+    app.dock.loaded_browser("https://example.org/");
+    let out = settled(&mut app, &ctx, size, 0.);
+    let at = label_pos(&out, "example.org");
+    click(&mut app, &ctx, size, at);
+    let mut time = 1.;
+    for _ in 0..12 {
+        if app.dock.entered_page() > 0 {
+            break;
+        }
+        for down in [true, false] {
+            time += 0.1;
+            let mods = egui::Modifiers::NONE;
+            frame(
+                &mut app,
+                &ctx,
+                size,
+                time,
+                vec![key_with(Key::Tab, down, mods)],
+            );
+        }
+    }
+    assert_eq!(app.dock.entered_page(), 1);
     Ok(())
 }
