@@ -120,7 +120,9 @@ say => {
     const secret = el => {
         if (el.localName !== "input" || !kinds.includes(el.type)) return false;
         note(el);
-        if (known.has(el) || masked(el) || called(el).some(name => names.has(name)) && shown(el)) return true;
+        // Beside a password field of the same name, it is a field of its own.
+        if (known.has(el) || masked(el) || shown(el) && called(el).some(name => names.has(name) &&
+            !passwords().some(old => inView(old) && called(old).includes(name)))) return true;
         return el.type === "text" &&
             (hints(el).some(hint => named.test(hint) && !about.test(hint)) && shown(el) ||
                 instead(el) && (hints(el).some(hint => short.test(hint)) || !hints(el).some(hint => other.test(hint))));

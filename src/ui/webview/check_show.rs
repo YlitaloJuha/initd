@@ -90,7 +90,7 @@ const SWAPS: [(&str, &str); 20] = [
         "<div style='text-align:center' id=c><div id=b><input id=a type=password></div></div><button id=t onclick=\"b.innerHTML='<input id=z>';setTimeout(()=>c.style.paddingLeft='400px',50)\">t</button>",
     ),
 ];
-const OTHERS: [(&str, &str); 18] = [
+const OTHERS: [(&str, &str); 20] = [
     // The text is the user's, whatever the page says about it.
     (
         "r1",
@@ -140,6 +140,14 @@ const OTHERS: [(&str, &str); 18] = [
         "<div id=b><input id=field-2 type=password></div><div style='height:300px'></div><div id=c></div><button id=t onclick=\"b.remove();c.innerHTML='<span id=z><input id=field-2></span>'\">t</button>",
     ),
     ("plain", "<input id=z><input id=a type=password>"),
+    (
+        "token",
+        "<form><input name=key><input type=password name=value></form><form><label>Title <input id=z name=value></label></form>",
+    ),
+    (
+        "list",
+        "<label>Company <input id=z name='fields[]'></label><label>Password <input type=password name='fields[]'></label>",
+    ),
     (
         "trap",
         "<form><input type=password style='display:none' name=trap><label for=z>Project title</label><input id=z></form>",
@@ -293,6 +301,8 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
 
     for name in [
         "trap",
+        "token",
+        "list",
         "titled",
         "closed",
         "loading",
