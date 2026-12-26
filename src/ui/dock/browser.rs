@@ -1,3 +1,5 @@
+#[cfg(all(target_os = "macos", debug_assertions))]
+pub(super) mod check;
 mod search;
 #[cfg(test)]
 mod tests;

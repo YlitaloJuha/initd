@@ -111,7 +111,7 @@ impl Lead {
             leader.agent = now(&leader.agent);
         }
     }
-    fn stops(&self, from: &str, to: &str) -> bool {
+    pub(super) fn stops(&self, from: &str, to: &str) -> bool {
         let mut leader = self.0.borrow_mut();
         leader.take_if(|l| l.since.elapsed() > LEAD || l.process.strong_count() == 0);
         leader.as_ref().is_some_and(|l| {

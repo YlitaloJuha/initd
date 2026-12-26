@@ -127,13 +127,16 @@ impl Request {
     }
 }
 
-/// A request without a tool process, and what an agent would get for it.
-#[cfg(test)]
+/// A request without a tool process, and what an agent would get for it. The
+/// check with a web view makes one too.
+#[cfg(any(test, all(debug_assertions, target_os = "macos")))]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct Asked {
     answers: Receiver<Answer>,
     _alive: (Arc<()>, Arc<Gate>),
 }
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, target_os = "macos")))]
+#[cfg_attr(not(test), allow(dead_code))]
 impl Asked {
     pub(crate) fn new(action: Action, provider: Provider, mode: &str) -> (Request, Self) {
         let alive = Arc::new(());

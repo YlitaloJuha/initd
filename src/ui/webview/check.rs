@@ -1160,6 +1160,11 @@ pub(crate) fn run() -> Result<()> {
     );
 
     let view = WebView::new(parent, dir.path(), Default::default(), true)?;
+    let address = format!("http://127.0.0.1:{port}/second");
+    let away = |view: &WebView| view.delegate.ivars().held.get();
+    crate::ui::dock::check_tab(view, &address, away).context("A tab with a web view")?;
+
+    let view = WebView::new(parent, dir.path(), Default::default(), true)?;
     view.view.setFrame(frame);
     ads::run(&mut lab, dir.path(), view).context("Ads and trackers")?;
 
