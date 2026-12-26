@@ -186,7 +186,7 @@ fn plain(text: &str) -> String {
 }
 
 /// Splits `name:password@host/path` after the scheme.
-fn sign_in(address: &str) -> Option<(&str, &str)> {
+pub(super) fn sign_in(address: &str) -> Option<(&str, &str)> {
     let end = address.find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace());
     let at = address[..end.unwrap_or(address.len())].rfind('@')?;
     Some((&address[..at], &address[at + 1..]))

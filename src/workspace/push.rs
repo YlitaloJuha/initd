@@ -547,7 +547,14 @@ fn fetched(git: &OwnGit, way: &Way, server: &Server) -> Result<Vec<String>> {
     // address for HTTPS and one for SSH.
     let from = git.read(&["remote", "get-url", "--", &way.remote], 10)?;
     let place = |address: &str| known_as(address.trim_end()).replace(':', "/");
-    if place(&from) != place(&way.address) {
+    // Over SSH a path can begin in the folder of the user.
+    let user = |address: &str| {
+        let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
+        let user = own_git::sign_in(rest).filter(|_| !address.starts_with("http"));
+        user.map(|(name, _)| name.to_owned())
+    };
+    let users = user(&from).zip(user(&way.address));
+    if place(&from) != place(&way.address) || users.is_some_and(|(a, b)| a != b) {
         return Ok(vec![]);
     }
     let place = format!("refs/remotes/{}/", way.remote);
@@ -1404,7 +1411,14 @@ mod tests {
         }
         let plan = shop.plan();
         let all = vec!["fix", "theirs", "base"];
-        assert_eq!((subjects(&plan), plan.old), (all, 2));
+        assert_eq!((subjects(&plan), plan.old), (all.clone(), 2));
+        // One server, but a path from the folder of another user there.
+        for (key, user) in [("url", "tom"), ("pushurl", "mira")] {
+            let address = format!("{user}@git.example.com:shop.git");
+            shop.git(&["config", &format!("remote.origin.{key}"), &address])?;
+        }
+        let plan = shop.plan();
+        assert_eq!((subjects(&plan), plan.old), (all, 0));
         Ok(())
     }
 
