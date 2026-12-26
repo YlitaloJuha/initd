@@ -204,3 +204,57 @@ fn a_screen_reader_answers_after_a_moment_also_when_a_click_was_lost() -> Result
     assert!(requests(&mut app, CLAUDE).is_empty());
     Ok(())
 }
+
+/// egui counts all of them to one double-click, also the first, which came too early.
+#[test]
+fn clicks_that_follow_fast_answer_a_new_request() -> Result<()> {
+    let (_dir, mut app, ctx) = asked(vec![approval(1), approval(2)], vec![])?;
+    let button = label_pos(&next_one(&mut app, &ctx, CLAUDE), "Allow once");
+    let mut clicks = 0;
+    while !requests(&mut app, CLAUDE).is_empty() && clicks < 9 {
+        after(&mut app, &ctx, 0.15, mouse(button, true));
+        after(&mut app, &ctx, 0.05, mouse(button, false));
+        clicks += 1;
+    }
+    assert_eq!(clicks, 3);
+    Ok(())
+}
+
+/// The third click comes after the pause, but the first was for the request before.
+#[test]
+fn a_triple_click_allows_one_request() -> Result<()> {
+    let (_dir, mut app, ctx) = asked(vec![approval(1), approval(2)], vec![])?;
+    let out = after(&mut app, &ctx, 0.5, vec![]);
+    let button = label_pos(&out, "Allow once");
+    let mut left = vec![];
+    // The hand of somebody who goes on clicking means the second one too.
+    for _ in 0..7 {
+        after(&mut app, &ctx, 0.23, mouse(button, true));
+        after(&mut app, &ctx, 0.05, mouse(button, false));
+        after(&mut app, &ctx, 0.01, vec![]);
+        left.push(requests(&mut app, CLAUDE).len());
+    }
+    assert_eq!(left, [1, 1, 1, 1, 0, 0, 0]);
+    Ok(())
+}
+
+#[test]
+fn a_reason_goes_on_when_the_other_agent_asks_above_it() -> Result<()> {
+    let mut mine = approval(2);
+    mine.reason = Some(String::new());
+    let (_dir, mut app, ctx) = asked(vec![], vec![mine])?;
+    let out = after(&mut app, &ctx, 0.5, vec![]);
+    let field = label_pos(&out, "Tell Codex what to change");
+    click(&mut app, &ctx, SIZE, field);
+    after(&mut app, &ctx, 0.05, typed("Use the "));
+    requests(&mut app, CLAUDE).push_back(approval(1));
+    for text in ["test ", "folder"] {
+        after(&mut app, &ctx, 0.05, typed(text));
+    }
+    let reason = requests(&mut app, CODEX)[0].reason.as_deref();
+    assert_eq!(reason, Some("Use the test folder"));
+    after(&mut app, &ctx, 0.5, stroke(Key::Enter));
+    let left = BOTH.map(|p| requests(&mut app, p).len());
+    assert_eq!(left, [1, 0]);
+    Ok(())
+}

@@ -239,8 +239,6 @@ fn provider_request(
     if let Some(note) = &request.note {
         ui.add(egui::Label::new(label(note)).wrap());
     }
-    // A double-click must not also allow the request that takes its place.
-    let repeated = !question && repeated(ui);
     let response = request.answer();
     // Nobody would read the reason if the request were allowed.
     let told = request.reason.as_ref().map_or("", |s| s.trim()).to_owned();
@@ -287,11 +285,11 @@ fn provider_request(
         } else {
             Reply::DeclineWith(told)
         })
-    } else if yes.clicked() && !repeated {
+    } else if yes.clicked() {
         response
-    } else if run.is_some_and(|run| run.clicked()) && !repeated {
+    } else if run.is_some_and(|run| run.clicked()) {
         Some(Reply::ApproveRun)
-    } else if session.is_some_and(|session| session.clicked()) && !repeated {
+    } else if session.is_some_and(|session| session.clicked()) {
         Some(Reply::ApproveSession)
     } else {
         None
@@ -308,7 +306,13 @@ struct Front {
     frame: u64,
     /// The button went down too early, and is still down.
     begun: bool,
+    /// When it last went down, and whether it did so again and again since before they came.
+    pressed: Option<f64>,
+    burst: bool,
 }
+
+/// How long the clicks of a burst from before a request are kept from it.
+const BURST: f64 = 1.;
 
 /// Whether a click is for what stood there a moment ago.
 fn just_changed(ctx: &Context, requests: Vec<(usize, Provider, u64)>) -> bool {
@@ -327,13 +331,20 @@ fn just_changed(ctx: &Context, requests: Vec<(usize, Provider, u64)>) -> bool {
             since: now,
             frame,
             begun: false,
+            pressed: front.pressed,
+            burst: true,
         };
         ctx.request_repaint();
     }
     // What the frame after it hears came while the first one was drawn, however long that took.
     let early = frame <= front.frame + 1 || now < front.since + motion::dialog::PAUSE;
     if pressed {
-        front.begun = early;
+        // The third click of a triple-click can come after the pause. The clicks of someone
+        // who only began after the request came are for it, however fast they are.
+        let again = |last| now < last + motion::dialog::PAUSE;
+        front.burst &= front.pressed.is_some_and(again) && now < front.since + BURST;
+        front.pressed = Some(now);
+        front.begun = early || front.burst;
     } else if up {
         front.begun = false;
     }
@@ -1192,7 +1203,10 @@ impl App {
                         here: false,
                         early,
                     };
-                    let shown = ui.push_id(("request", this), |ui| {
+                    // `push_id` would give its text box a new id, and take the focus from it,
+                    // when the other provider asks something above.
+                    let place = egui::UiBuilder::new().id(("request", this));
+                    let shown = ui.scope_builder(place, |ui| {
                         let height = max_question_height;
                         provider_request(ui, p, request, count, height, &mut keyboard, &mut link)
                     });
