@@ -6,7 +6,7 @@ use crate::browser_tools::Action;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 /// `t` shows the password and `z` is where it is typed then.
-const SWAPS: [(&str, &str); 50] = [
+const SWAPS: [(&str, &str); 51] = [
     (
         "s1",
         "<div id=b><input id=a type=password name=login_pass></div><button id=t onclick=\"b.innerHTML='<input id=z name=login_pass>'\">t</button>",
@@ -203,6 +203,10 @@ const SWAPS: [(&str, &str); 50] = [
         "<div style='height:200px;overflow:auto' id=s><div style='height:80px'></div><div id=b><p><input id=a type=password></p></div><div style='height:600px'></div></div><button id=t onclick=\"b.innerHTML='<p><input id=z></p>';setTimeout(()=>s.scrollTop=70,50)\">t</button>",
     ),
     (
+        "aside",
+        "<div style='width:400px;overflow:auto' id=s><div style='width:1500px;padding-left:200px'><div id=b><p><input id=a type=password></p></div></div></div><button id=t onclick=\"b.innerHTML='<p><input id=z></p>';setTimeout(()=>s.scrollLeft=150,50)\">t</button>",
+    ),
+    (
         "floating",
         "<div style='height:2000px'></div><div style='position:fixed;left:20px;top:60px'><div id=b><p><input id=a type=password></p></div><button id=t onclick=\"b.innerHTML='<p><input id=z></p>';setTimeout(()=>window.scrollTo(0,300),50)\">t</button></div>",
     ),
@@ -227,7 +231,7 @@ const SWAPS: [(&str, &str); 50] = [
         "<div style='text-align:center' id=c><div id=b><input id=a type=password></div></div><button id=t onclick=\"b.innerHTML='<input id=z>';setTimeout(()=>c.style.paddingLeft='400px',50)\">t</button>",
     ),
 ];
-const OTHERS: [(&str, &str); 57] = [
+const OTHERS: [(&str, &str); 58] = [
     // The text is the user's, whatever the page says about it.
     (
         "r1",
@@ -448,6 +452,11 @@ const OTHERS: [(&str, &str); 57] = [
     (
         "long",
         "<div id=s style='height:200px;overflow:auto'><p id=p>Key <input type=password></p><div style='height:600px'></div><p id=q>City <input id=z name=city></p><div style='height:600px'></div></div><button id=t onclick='s.scrollTop=q.offsetTop-p.offsetTop'>t</button>",
+    ),
+    // The same to the side, in a table with many columns.
+    (
+        "columns",
+        "<div id=s style='width:400px;overflow:auto'><table><tr><th>Name<th>Key<th>City<th>Plan<tr><td><input name=who><td><input id=a type=password name=key><td><input name=city><td><input id=z name=plan><td><div style='width:900px'></div></table></div><button id=t onclick='s.scrollLeft=z.getBoundingClientRect().left-a.getBoundingClientRect().left'>t</button>",
     ),
     (
         "trap",
@@ -682,6 +691,7 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
         "generated",
         "rows",
         "long",
+        "columns",
         "letters",
     ] {
         lab.open(&format!("show/{name}"))?;
