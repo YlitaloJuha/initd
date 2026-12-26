@@ -71,6 +71,14 @@ def main():
         write(".env.example", "KEY=")
         git("commit", "-qm", "Show the settings")
 
+        # A new name or a new line counts as much as a new file.
+        git("mv", "notes ä.md", ".env")
+        git("commit", "-qm", "Move", stopped=".env: a file")
+        git("reset", "-q", "--hard")
+        write("notes ä.md", FINE + key)
+        git("commit", "-qm", "Change", stopped=f"notes ä.md:{FINE.count(chr(10)) + 1}: GitHub token")
+        git("reset", "-q", "--hard")
+
         # Only what will be committed counts, not what is still being written.
         write("draft.md", "Fine")
         (repo / "draft.md").write_text(key)
@@ -102,6 +110,14 @@ def main():
         write("more.md", "More")
         git("commit", "-qm", "By address")
         git("push", "-q", str(remote), "main")
+
+        # What another remote has is still new to this one.
+        git("init", "-q", "--bare", f"{remote}-own")
+        git("remote", "add", "own", f"{remote}-own")
+        git("commit", "-q", "--allow-empty", "-m", f"Use {key}")
+        git("push", "-q", "--no-verify", "own", "main")
+        git("push", "-q", "origin", "main", stopped="the message of commit")
+        git("reset", "-q", "--hard", "HEAD~1")
 
         # A linked worktree uses the same hooks.
         git("worktree", "add", "-q", str(Path(temp, "linked")))
