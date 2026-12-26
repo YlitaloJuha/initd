@@ -162,7 +162,8 @@ impl Comment {
         area
     }
 
-    /// Below the marked text, or above it when only that side has room.
+    /// Below the marked text, or above it when only that side has room. It stays in view when the
+    /// text does not.
     fn place(&self, column: Rect, marked: Option<Rect>) -> Rect {
         let room = column.shrink2(vec2(6., 6.));
         let size = vec2(room.width().min(400.), self.height);
@@ -170,7 +171,7 @@ impl Comment {
         let below = marked.bottom() + 8.;
         let above = marked.top() - 8. - size.y;
         let top = if below + size.y > room.bottom() && above >= room.top() {
-            above
+            above.min(room.bottom() - size.y)
         } else {
             below.min(room.bottom() - size.y).max(room.top())
         };

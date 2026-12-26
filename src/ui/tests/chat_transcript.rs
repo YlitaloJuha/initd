@@ -534,6 +534,84 @@ fn a_comment_on_a_quote_is_kept_until_it_is_added_or_cancelled() -> Result<()> {
 }
 
 #[test]
+fn a_written_comment_on_a_quote_outlives_another_selection_and_scrolls_with_its_text() -> Result<()>
+{
+    let (dir, mut app, ctx) = app()?;
+    let size = [1130, 890];
+    app.desk.appearance.reduce_motion = true;
+    let p = Provider::Claude;
+    let s = app.desk.session_mut();
+    s.folders = vec![dir.path().to_owned()];
+    s.history.push(prompt("Check the cart", p));
+    let lines = (1..=60).map(|n| format!("Line {n} of the answer.\n\n"));
+    let text = lines.collect::<String>();
+    s.history.push(Entry::output(p.name(), text));
+    let rest = |app: &mut App| {
+        let t = ctx.input(|i| i.time);
+        settled(app, &ctx, size, t + 0.1)
+    };
+    let mark = |app: &mut App, line: egui::Rect| {
+        let inside = egui::vec2(0.5, 4.);
+        let ends = (line.left_top() + inside, line.right_bottom() - inside);
+        select(app, &ctx, size, ends.0, ends.1)
+    };
+    // Next to the message box there is only room above the text.
+    let out = rest(&mut app);
+    let (low, _) = text_rect(&out, "Line 60 ");
+    let out = mark(&mut app, low);
+    click(&mut app, &ctx, size, label_pos(&out, "Quote"));
+    let out = rest(&mut app);
+    assert!(label_pos(&out, "Cancel").y < low.top());
+    let t = ctx.input(|i| i.time);
+    frame(&mut app, &ctx, size, t + 0.1, vec![key(Key::Escape)]);
+
+    let wheel = |app: &mut App, by: f32| {
+        let t = ctx.input(|i| i.time);
+        let events = scroll(low.center() - egui::vec2(0., 300.), egui::vec2(0., by));
+        frame(app, &ctx, size, t + 0.1, events);
+        let t = ctx.input(|i| i.time);
+        settled(app, &ctx, size, t + 0.1);
+        settled(app, &ctx, size, t + 2.)
+    };
+    // Shift+Enter starts another line.
+    let (line, name) = text_rect(&wheel(&mut app, 700.), "Line 30 ");
+    let out = mark(&mut app, line);
+    click(&mut app, &ctx, size, label_pos(&out, "Quote"));
+    rest(&mut app);
+    let t = ctx.input(|i| i.time);
+    frame(&mut app, &ctx, size, t + 0.1, typed("Why?"));
+    let shift = egui::Modifiers::SHIFT;
+    let enter = vec![key_with(Key::Enter, true, shift)];
+    frame_at_scale(&mut app, &ctx, size, t + 0.2, enter, 1., shift);
+    frame(&mut app, &ctx, size, t + 0.3, typed("Really?"));
+    let note = "Why?\nReally?";
+    let out = rest(&mut app);
+    let before = label_pos(&out, note).y;
+    assert!(before > line.bottom() && app.desk.session().draft.text.is_empty());
+
+    // Another selection does not throw it away.
+    let (other, _) = text_rect(&out, "Line 26 ");
+    mark(&mut app, other);
+    let out = rest(&mut app);
+    assert!(shows(&out, note) && !shows(&out, "Quote"));
+
+    // Out of view, its text leaves the box at that edge.
+    let hint = "Ask anything. @ files, / skills and commands";
+    let edge = label_pos(&out, hint).y;
+    for (by, from, to) in [(-900., 0., 200.), (1400., edge - 200., edge)] {
+        let out = wheel(&mut app, by);
+        let at = label_pos(&out, note).y;
+        assert!(!shows(&out, &name) && at > from && at < to, "{at}");
+    }
+    let out = rest(&mut app);
+    click(&mut app, &ctx, size, label_pos(&out, "Add"));
+    let draft = &app.desk.session().draft.text;
+    assert_eq!(*draft, format!("> {name}\n\n{note}\n\n"));
+    assert!(!shows(&rest(&mut app), "Cancel"));
+    Ok(())
+}
+
+#[test]
 fn every_stop_of_the_keyboard_in_the_box_for_a_quote_has_a_name() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
     ctx.enable_accesskit();
