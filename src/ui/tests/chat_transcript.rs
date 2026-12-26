@@ -1787,6 +1787,40 @@ fn skipping_messages_out_of_view_changes_nothing_to_see_or_reach() -> Result<()>
 }
 
 #[test]
+fn the_button_to_the_end_names_a_new_reply_only_when_there_is_one() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let size = [1130, 890];
+    app.desk.appearance.reduce_motion = true;
+    let p = Provider::Codex;
+    app.desk.session_mut().order.route = Route::Single(p);
+    let said = |lines: usize| vec![Signal::Delta("A line.\n\n".repeat(lines))];
+    running(&mut app, &ctx, p, said(60), 9);
+    let step = |app: &mut App, events| {
+        let t = ctx.input(|i| i.time);
+        frame(app, &ctx, size, t + 0.1, events);
+        settled(app, &ctx, size, t + 0.3);
+        settled(app, &ctx, size, t + 2.)
+    };
+    let up = || scroll(egui::pos2(600., 400.), egui::vec2(0., 400.));
+    step(&mut app, vec![]);
+    let out = step(&mut app, up());
+    label_pos(&out, "Jump to latest");
+    // It goes on being written, and then it is complete.
+    running(&mut app, &ctx, p, said(70), 9);
+    let out = step(&mut app, vec![]);
+    let at = label_pos(&out, "New reply");
+    tap(&mut app, &ctx, size, at, egui::PointerButton::Primary);
+    let out = step(&mut app, up());
+    label_pos(&out, "Jump to latest");
+    app.jobs.clear();
+    let body = "A line.\n\n".repeat(70);
+    let history = &mut app.desk.session_mut().history;
+    history.push(Entry::output(p.name(), body));
+    label_pos(&step(&mut app, vec![]), "New reply");
+    Ok(())
+}
+
+#[test]
 fn a_quote_holds_its_place_in_a_growing_reply_and_stays_clear_of_the_jump_button() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
     let size = [1130, 890];
