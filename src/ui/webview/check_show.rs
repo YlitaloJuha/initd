@@ -350,6 +350,11 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
     lab.page("t.click()")?;
     lab.enter(FIELD, "made-up-word")?;
     lab.closed("words")?;
+    // Keys that only the page has pressed.
+    lab.open("show/type")?;
+    lab.page("z.dispatchEvent(new KeyboardEvent('keydown', {key: 'm', bubbles: true, composed: true})); z.value = 'm'")?;
+    lab.rest(Duration::from_millis(700));
+    lab.quiet("a key of the page's own")?;
     lab.open("show/mirror")?;
     lab.enter("z", "m")?;
     lab.closed("a field that hands each character on")?;
