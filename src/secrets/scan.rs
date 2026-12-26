@@ -470,6 +470,8 @@ pub(crate) mod tests {
             concat!("ghp", "_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"),
             concat!("sk", "-toast-container-with-many-words-1"),
             concat!("sk", "-eslint-plugin-of-the-day"),
+            concat!("sk", "-button-primary-3f9a1c7e5b2d4046"),
+            concat!("sk", "-cardwithaverylongnameandnodash2024"),
             concat!("postgres://app", ":your_password@db.company.com/live"),
             "https://github.com/a/b#L1-L2 git@github.com:a/b.git ssh://git@host:22/a@b",
         ] {
