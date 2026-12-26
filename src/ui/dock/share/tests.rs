@@ -360,13 +360,17 @@ fn an_agent_closes_only_what_it_opened_and_nobody_uses() {
 }
 
 #[test]
-fn an_agent_does_not_close_what_the_user_is_typing_or_marking() {
+fn an_agent_does_not_close_or_replace_what_the_user_is_typing_or_marking() {
     let from = "https://closes-under-user.test";
     let mut panel = Panel::with(&["https://stays.test/"]);
     assert!(panel.ask(Claude, open(from)).answer().is_ok());
     let tab = panel.id(1);
     let answer = egui::Id::new(("page dialog", 1_u64)).with("Password");
     let closes = |panel: &mut Panel| panel.ask(Claude, Task::CloseTab { tab }).answer();
+    let goes = |panel: &mut Panel| {
+        let url = "https://goes-under-user.test/".into();
+        panel.ask(Claude, Task::Navigate { url }).answer()
+    };
     for field in [edit_id(tab), answer] {
         if field == answer {
             let ask = Kindly::SignIn {
@@ -384,8 +388,15 @@ fn an_agent_does_not_close_what_the_user_is_typing_or_marking() {
         }
         panel.ctx.memory_mut(|m| m.request_focus(field));
         assert!(closes(&mut panel).unwrap_err().contains("The user"));
+        let error = goes(&mut panel).unwrap_err();
+        assert!(error.contains("The user is typing"), "{error}");
         panel.ctx.memory_mut(|m| m.surrender_focus(field));
     }
+    panel.ctx.memory_mut(|m| m.request_focus(edit_id(tab)));
+    panel.send(1, Event::Answered(1));
+    panel.send(1, Event::Source(from.into()));
+    assert!(goes(&mut panel).is_ok(), "the address is only selected");
+    panel.ctx.memory_mut(|m| m.surrender_focus(edit_id(tab)));
     panel.tab(1).annotate_now();
     assert!(closes(&mut panel).unwrap_err().contains("The user"));
     panel.send(1, Event::Screenshot(0, Err("no picture".into())));

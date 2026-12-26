@@ -505,6 +505,8 @@ pub(super) struct Browser {
     pub(super) paused: bool,
     /// The user has used this tab.
     pub(super) touched: bool,
+    /// The user is typing an address or an answer above the page.
+    writes: bool,
     /// An agent asked for this tab, and no page is on its way yet.
     fresh: bool,
     /// The first page of an agent, until there is a view for it.
@@ -580,6 +582,7 @@ impl Browser {
             hold: None,
             paused: false,
             touched: false,
+            writes: false,
             fresh: false,
             first: None,
             comes: None,
@@ -1067,6 +1070,11 @@ impl Browser {
     pub(super) fn answering(&self, ctx: &Context) -> bool {
         self.dialogs.iter().any(|open| open.writing(ctx))
     }
+    /// The same, or an address. One that is only selected loses nothing.
+    pub(super) fn writes(&self, ctx: &Context) -> bool {
+        let address = self.address != self.source;
+        self.answering(ctx) || address && ctx.memory(|m| m.has_focus(edit_id(self.id)))
+    }
     pub(super) fn may_close(&self) -> bool {
         #[cfg(test)]
         if self.unsaved {
@@ -1411,6 +1419,7 @@ impl Browser {
             let now = scene.modes[run.agent.provider as usize];
             run.agent.rights = run.agent.rights.stricter(now);
         }
+        self.writes = self.writes(ctx);
         self.advance(ctx, scene);
         self.answered(scene);
         self.keep_hold(ctx, scene.busy);
@@ -1557,6 +1566,14 @@ impl Browser {
             return Some("The user is annotating this page.".into());
         }
         if let Task::Navigate { url: target } | Task::OpenTab { url: target } = action {
+            // Another page would take away what is there so far.
+            if self.writes {
+                return Some(
+                    "The user is typing above this page, so nothing was done. Try again later, or \
+                     use open_tab."
+                        .into(),
+                );
+            }
             return match url(target) {
                 Ok(dest) => {
                     let site = Site::of(&dest);
