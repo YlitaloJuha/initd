@@ -353,6 +353,13 @@ pub(super) fn run(lab: &mut Lab, dir: &Path, view: WebView) -> Result<()> {
     ensure!(!lab.choosing() && !lab.offered(), "another page");
     ensure!(!focused_in(lab), "the new page has the keyboard");
 
+    // One that crashed never said that its field is gone.
+    let login = &lab.view.delegate.ivars().login;
+    login.replace(Some("a page that crashed".into()));
+    load(&lab.view.view, page, PAGE);
+    lab.loaded()?;
+    ensure!(!lab.offered(), "the field of a page that crashed");
+
     // An agent acts while the user types, and the page wants the keyboard.
     let chat = eframe::egui::Id::new("chat field");
     let ctx = lab.view.delegate.ivars().ctx.clone();
