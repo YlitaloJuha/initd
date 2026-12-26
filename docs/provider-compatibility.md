@@ -66,7 +66,7 @@ The most consequential problems involved associating a result or approval with t
 - initd asks about its browser tools itself, so the CLIs should not ask a second time. [Claude](../src/provider/claude.rs) gets the tools in `--allowedTools`, [Codex](../src/provider/codex.rs) gets `approval_mode: "approve"` for each. initd sets either only for a server that it added.
 - With these settings neither CLI holds a call back, not even in Read only or a mode that denies prompts. The [rules in initd](../src/shared/access.rs) therefore decide every action.
 - Your own deny and ask rules in Claude still win. A deny rule for `mcp__initd_browser` turns the tools off.
-- `inspect` and `screenshot` are marked with `readOnlyHint`, because Claude's Plan mode asks about tools without it. For the other tools Claude can ask there in addition to initd.
+- `tabs`, `inspect` and `screenshot` are marked with `readOnlyHint`, because Claude's Plan mode asks about tools without it. For the other tools Claude can ask there in addition to initd.
 - Codex waits 610 seconds for an answer, as with `chat_wait`. initd gives up after 600.
 
 ### FreeHand compatibility
