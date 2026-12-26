@@ -65,7 +65,7 @@ fn a_saved_command_runs_in_its_folder_and_only_when_chosen() -> Result<()> {
         typed("pwd > ran;\u{1b} exec sleep 60"),
     );
     press(&mut app, &ctx, SIZE, "Name");
-    frame(&mut app, &ctx, SIZE, t + 1., typed("Dev server"));
+    frame(&mut app, &ctx, SIZE, t + 2., typed("Dev server"));
     press(&mut app, &ctx, SIZE, "Close");
     assert!(app.save_now());
 
@@ -192,8 +192,8 @@ fn a_new_worktree_is_set_up_only_after_a_yes() -> Result<()> {
     let t = ctx.input(|i| i.time);
     press(&mut app, &ctx, SIZE, "Command");
     let all = key_with(Key::A, true, command());
-    frame(&mut app, &ctx, SIZE, t + 1., vec![all]);
-    frame(&mut app, &ctx, SIZE, t + 1.1, typed(changed));
+    frame(&mut app, &ctx, SIZE, t + 2., vec![all]);
+    frame(&mut app, &ctx, SIZE, t + 2.1, typed(changed));
     press(&mut app, &ctx, SIZE, "Close");
     isolate(&mut app, &ctx, false);
     assert!(!app.dock.has_shell());

@@ -338,7 +338,9 @@ fn keys_and_the_screen_reader_have_the_page_from_its_first_frame() -> Result<()>
     film.after(0.01, vec![key(Key::Escape)]);
     assert!(film.app.dialog == Dialog::None);
     film.next();
-    assert!(film.page().is_none(), "it goes with the settings");
+    assert!(film.node(CLOSE).is_none(), "it goes with the settings");
+    film.after(0.1, vec![]);
+    assert!(film.page().is_none(), "and so does its picture");
     Ok(())
 }
 

@@ -29,7 +29,8 @@ fn permissions_keep_the_same_geometry_for_every_hint() -> Result<()> {
             });
             let id = "composer permissions";
             egui::Popup::open_id(&ctx, egui::Id::new(id));
-            let first = settled(&mut app, &ctx, size, 0.);
+            render(&mut app, &ctx, size, 0.);
+            let first = settled(&mut app, &ctx, size, 0.1);
             let bounds = popup(&ctx, id);
             let anchor = label_pos(&first, "Permissions");
             let modes = p.modes();
@@ -95,7 +96,7 @@ fn model_picker_stays_anchored_when_effort_changes() -> Result<()> {
         ctx.enable_accesskit();
         egui::Popup::open_id(&ctx, egui::Id::new(id));
         render(&mut app, &ctx, size, 0.);
-        let mut out = render(&mut app, &ctx, size, 0.2);
+        let mut out = settled(&mut app, &ctx, size, 0.1);
         let before = popup(&ctx, id);
         let first = label_pos(&out, "Reasoning");
         let default = label_pos(&out, "Default");

@@ -121,8 +121,7 @@ const RULES: &[Rule] = &[
             // The page itself, and what is behind it.
             ("dialogs.rs", 1),
             ("sheet.rs", 3),
-            // Shadows, and a viewer that shows nothing but a picture.
-            ("paint.rs", 1),
+            // Shadows.
             ("preferences.rs", 1),
             ("stacks/cards.rs", 1),
             ("theme.rs", 2),
@@ -134,10 +133,10 @@ const RULES: &[Rule] = &[
         left: &[],
     },
     Rule {
-        find: &["egui::Modal::new"],
-        instead: "the dialog that leaves fast",
+        find: &["Modal::new"],
+        instead: "motion::dialog::Dialog",
         fine: &[],
-        left: &[("dialogs.rs", 1), ("paint.rs", 2), ("stacks/preview.rs", 1)],
+        left: &[],
     },
 ];
 

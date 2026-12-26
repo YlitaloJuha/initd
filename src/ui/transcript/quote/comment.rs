@@ -195,6 +195,7 @@ impl Comment {
                 .id_salt("quote comment box")
                 .max_rect(rect),
         );
+        let start = motion::dialog::mark(&ui);
         // Clicks between the controls do not reach the conversation below.
         ui.interact(rect, field.with("back"), egui::Sense::click_and_drag());
         let (mut add, mut cancel) = (false, false);
@@ -262,6 +263,7 @@ impl Comment {
                     },
                 );
             });
+        motion::dialog::popover(&ui, field, start);
         let rect = shown.response.rect;
         if (self.height - rect.height()).abs() > 0.5 {
             self.height = rect.height();

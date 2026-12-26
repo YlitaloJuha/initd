@@ -448,7 +448,18 @@ fn browser_actions_wait_for_an_answer_about_the_page_they_were_asked_on() -> Res
     assert!(answer(socket)?.unwrap_err().contains("turn has ended"));
 
     running(&mut app, &ctx, Provider::Claude, vec![], 0);
+    // The page is still hidden behind a dialog that leaves, so nobody could see what happens.
+    app.dialog = Dialog::Help;
+    let t = ctx.input(|i| i.time);
+    settled(&mut app, &ctx, size, t + 0.1);
     let socket = ask(pay())?;
+    app.dialog = Dialog::None;
+    for n in 0..40 {
+        app.dock.browser_answers(&ctx);
+        let out = render(&mut app, &ctx, size, t + 0.21 + 0.0005 * f64::from(n));
+        assert!(!shows(&out, "Waiting for your answer") && !app.dock.page_on_screen());
+        thread::sleep(Duration::from_millis(5));
+    }
     let out = shown(&mut app, "Waiting for your answer");
     label_pos(&out, "Claude requests permission");
     label_pos(

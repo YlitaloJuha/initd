@@ -80,7 +80,8 @@ impl App {
         let mut close = false;
         let mut open = false;
         let is_file = kind == Kind::Files;
-        let modal = egui::Modal::new("chat stack viewer".into())
+        let id = egui::Id::new("chat stack viewer");
+        let modal = motion::dialog::Dialog::new(id, self.question().unwrap_or(id))
             .frame(chrome::compact_frame(ctx).inner_margin(16))
             .show(ctx, |ui| {
                 let room = ctx.content_rect().size() - vec2(90., 105.);

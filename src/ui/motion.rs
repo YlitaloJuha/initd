@@ -3,6 +3,7 @@
 //!
 //! `guard` fails when a screen brings its own version instead.
 
+pub(super) mod dialog;
 pub(super) mod dots;
 #[cfg(test)]
 mod guard;
@@ -12,7 +13,7 @@ pub(super) mod slider;
 pub(super) mod tooltip;
 
 use super::*;
-use egui::Id;
+use egui::{Color32, Id, Shape, epaint::shape_transform::adjust_colors};
 
 /// A small answer to the pointer, such as a card that lifts.
 pub(super) const TOUCH: f32 = 0.07;
@@ -37,4 +38,19 @@ pub(super) fn shown(ctx: &Context, id: Id, show: bool, seconds: f32) -> f32 {
 /// Starts fast and lands softly. `t` is the part of the time that has passed.
 pub(super) fn ease_out(t: f32) -> f32 {
     1. - (1. - t.clamp(0., 1.)).powi(3)
+}
+
+/// Something that was painted, with only a part of its strength.
+fn fade(shape: &mut Shape, part: f32) {
+    match shape {
+        _ if part >= 1. => {}
+        Shape::Vec(shapes) => shapes.iter_mut().for_each(|shape| fade(shape, part)),
+        // Without a copy of every letter.
+        Shape::Text(text) => text.opacity_factor *= part,
+        shape => adjust_colors(shape, move |color| {
+            if *color != Color32::PLACEHOLDER {
+                *color = color.gamma_multiply(part);
+            }
+        }),
+    }
 }

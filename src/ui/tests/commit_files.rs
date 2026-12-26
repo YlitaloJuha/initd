@@ -19,8 +19,11 @@ pub(super) fn shop() -> Result<(tempfile::TempDir, PathBuf, App, Context)> {
     Ok((dir, shop, app, ctx))
 }
 
+// As long as a person takes to look. A question that has just come takes no answer before.
 pub(super) fn now(app: &mut App, ctx: &Context, size: [u32; 2]) -> egui::FullOutput {
-    settled(app, ctx, size, ctx.input(|i| i.time) + 0.1)
+    let time = ctx.input(|i| i.time) + 0.1;
+    render(app, ctx, size, time);
+    render(app, ctx, size, time + 0.4)
 }
 
 pub(super) fn place(app: &mut App, ctx: &Context, size: [u32; 2], name: &str) -> egui::Pos2 {

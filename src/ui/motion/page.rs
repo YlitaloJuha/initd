@@ -7,11 +7,8 @@
 
 use super::*;
 use egui::{
-    Color32, Id, Rect, Sense, Shape, Ui, Vec2,
-    emath::GuiRounding as _,
-    epaint::{ClippedShape, shape_transform::adjust_colors},
-    layers::ShapeIdx,
-    vec2,
+    Id, Rect, Sense, Shape, Ui, Vec2, emath::GuiRounding as _, epaint::ClippedShape,
+    layers::ShapeIdx, vec2,
 };
 use std::ops::Range;
 
@@ -130,19 +127,6 @@ fn shift(shape: &mut Shape, by: Vec2) {
         Shape::Vec(shapes) => shapes.iter_mut().for_each(|shape| shift(shape, by)),
         Shape::Text(text) => text.pos += by,
         shape => shape.translate(by),
-    }
-}
-
-fn fade(shape: &mut Shape, opacity: f32) {
-    match shape {
-        _ if opacity >= 1. => {}
-        Shape::Vec(shapes) => shapes.iter_mut().for_each(|shape| fade(shape, opacity)),
-        Shape::Text(text) => text.opacity_factor *= opacity,
-        shape => adjust_colors(shape, move |color| {
-            if *color != Color32::PLACEHOLDER {
-                *color = color.gamma_multiply(opacity);
-            }
-        }),
     }
 }
 
