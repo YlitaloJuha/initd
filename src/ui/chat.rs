@@ -1745,7 +1745,9 @@ impl App {
                     let interactive = running.map_or(enabled, |(_, stopping)| !stopping);
                     let sense = if interactive { egui::Sense::click() } else { egui::Sense::hover() };
                     let resp = ui.interact(r, session_id.with(action), sense);
-                    let late = theme::repeated_on_another(ui, session_id.with("action"), action);
+                    let place = session_id.with("action");
+                    let late =
+                        theme::repeated_on_another(ui, place, action, motion::dialog::PAUSE);
                     let hot = interactive && (resp.hovered() || resp.has_focus());
                     let fill = if interactive {
                         let tint = motion::shown(ctx, resp.id.with("hover"), hot, motion::TOUCH);

@@ -191,6 +191,33 @@ fn a_double_click_on_send_does_not_stop_the_turn() -> Result<()> {
     Ok(())
 }
 
+// To egui two clicks that are 0.35 seconds apart are no double-click.
+#[test]
+fn a_slow_double_click_on_send_does_not_stop_the_turn_either() -> Result<()> {
+    let (_fixture, _dir, mut app, ctx) = background::stand_in()?;
+    ctx.enable_accesskit();
+    let session = app.desk.session_mut();
+    session.order.route = Route::Single(Provider::Claude);
+    session.draft.text = "native-stop".into();
+    let out = rest(&mut app, &ctx);
+    let at = round_button(&out, "Send");
+    let mut stopping = vec![];
+    for wait in [0.5, 0.29, 0.5] {
+        for (wait, down) in [(wait, true), (0.06, false)] {
+            let time = ctx.input(|i| i.time) + wait;
+            frame(&mut app, &ctx, SIZE, time, vec![primary(at, down)]);
+        }
+        next(&mut app, &ctx, vec![]);
+        stopping.push(app.jobs.get(&0).is_none_or(Job::stopping));
+    }
+    for job in app.jobs.values() {
+        job.stop();
+    }
+    background::until(&mut app, &ctx, background::idle);
+    assert_eq!(stopping, [false, false, true]);
+    Ok(())
+}
+
 #[test]
 fn a_double_click_on_stop_does_not_send_the_draft() -> Result<()> {
     let (_fixture, _dir, mut app, ctx) = background::stand_in()?;
