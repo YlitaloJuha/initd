@@ -66,18 +66,19 @@ say => {
     // The box that it moves with. One that is fixed or absolute leaves the plain
     // boxes around it.
     const carrier = el => {
-        if (onTop(el)) return null;
         const {position} = getComputedStyle(el);
-        let up = above(el);
+        let up = onTop(el) ? null : above(el);
         if (position === "fixed" || position === "absolute") for (; up; up = above(up)) {
             const style = getComputedStyle(up);
             if (carries(style) || position === "absolute" && style.position !== "static") break;
         }
-        return up;
+        // What is fixed stays where it is while the page scrolls.
+        return up ?? (position === "absolute" ? document.documentElement : null);
     };
     // What the boxes around an element leave of it to see, now or once the user
     // has scrolled there. Nobody scrolls to what a box hides for good. Most
-    // fields of a page share their boxes, so each is measured once in a turn.
+    // fields of a page share their boxes, so each is measured once in a turn. The
+    // last number says how far down they are scrolled.
     const free = [-Infinity, Infinity], none = [Infinity, -Infinity];
     let rooms = new Map();
     const limit = (old, from, to, kind, later) => {
@@ -90,12 +91,14 @@ say => {
         const ways = [];
         let up = carrier(el);
         for (; up && up !== document.body && up !== document.documentElement && !rooms.has(up); up = carrier(up)) ways.push(up);
-        let now = rooms.get(up) ?? [free, free, free, free];
+        const page = document.scrollingElement === document.body ? 0 : document.body?.scrollTop ?? 0;
+        let now = rooms.get(up) ?? [free, free, free, free, up ? scrollY + page : 0];
         for (const way of ways.reverse()) {
             const box = way.getBoundingClientRect(), {display, overflowX, overflowY} = getComputedStyle(way);
             // These two have no box of their own to hide anything.
             if (!["contents", "inline"].includes(display)) now = [limit(now[0], box.left, box.right, overflowX), limit(now[1], box.top, box.bottom, overflowY),
-                limit(now[2], box.left, box.right, overflowX, true), limit(now[3], box.top, box.bottom, overflowY, true)];
+                limit(now[2], box.left, box.right, overflowX, true), limit(now[3], box.top, box.bottom, overflowY, true),
+                now[4] + way.scrollTop];
             rooms.set(way, now);
         }
         return now;
@@ -149,10 +152,11 @@ say => {
         const now = spoken(el);
         return now.size > 0 && ![...old].some(word => now.has(word));
     };
-    // Where a field is on the page.
+    // Where a field is. The user scrolls down a long form, and then another field
+    // is where the password field was on the screen.
     const spot = el => {
-        const box = el.getBoundingClientRect();
-        return {left: box.left + scrollX, right: box.right + scrollX, top: box.top + scrollY, bottom: box.bottom + scrollY};
+        const box = el.getBoundingClientRect(), y = room(el)[4];
+        return {left: box.left + scrollX, right: box.right + scrollX, top: box.top + y, bottom: box.bottom + y};
     };
     // Show password can also put a plain field where the first one was. However
     // the page does that, the new one shows up in the same place.

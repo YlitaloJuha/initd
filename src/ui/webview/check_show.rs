@@ -6,7 +6,7 @@ use crate::browser_tools::Action;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 /// `t` shows the password and `z` is where it is typed then.
-const SWAPS: [(&str, &str); 41] = [
+const SWAPS: [(&str, &str); 45] = [
     (
         "s1",
         "<div id=b><input id=a type=password name=login_pass></div><button id=t onclick=\"b.innerHTML='<input id=z name=login_pass>'\">t</button>",
@@ -180,6 +180,23 @@ const SWAPS: [(&str, &str); 41] = [
         "scrolled",
         "<div style='height:200px;overflow:auto' id=s><div style='height:80px'></div><div id=b><input id=a type=password></div><div style='height:600px'></div></div><button id=t onclick=\"b.innerHTML='<input id=z>';setTimeout(()=>s.scrollTop=70,50)\">t</button>",
     ),
+    // Nothing but its place tells, and the user scrolls before they type.
+    (
+        "slipped",
+        "<div style='height:200px;overflow:auto' id=s><div style='height:80px'></div><div id=b><p><input id=a type=password></p></div><div style='height:600px'></div></div><button id=t onclick=\"b.innerHTML='<p><input id=z></p>';setTimeout(()=>s.scrollTop=70,50)\">t</button>",
+    ),
+    (
+        "floating",
+        "<div style='height:2000px'></div><div style='position:fixed;left:20px;top:60px'><div id=b><p><input id=a type=password></p></div><button id=t onclick=\"b.innerHTML='<p><input id=z></p>';setTimeout(()=>window.scrollTo(0,300),50)\">t</button></div>",
+    ),
+    (
+        "placed",
+        "<div style='height:2000px'></div><div style='position:absolute;left:20px;top:200px'><div id=b><p><input id=a type=password></p></div><button id=t onclick=\"b.innerHTML='<p><input id=z></p>';setTimeout(()=>window.scrollTo(0,100),50)\">t</button></div>",
+    ),
+    (
+        "bodily",
+        "<style>html,body{height:100%;margin:0;overflow:hidden}body{overflow:auto}</style><div style='height:200px'></div><div id=b><p><input id=a type=password></p></div><button id=t onclick=\"b.innerHTML='<p><input id=z></p>';setTimeout(()=>document.body.scrollTop=100,50)\">t</button><div style='height:2000px'></div>",
+    ),
     (
         "lower",
         "<div id=n></div><div id=b><input id=a type=password></div><button id=t onclick=\"b.innerHTML='<input id=z>';n.style.height='60px'\">t</button>",
@@ -189,7 +206,7 @@ const SWAPS: [(&str, &str); 41] = [
         "<div style='text-align:center' id=c><div id=b><input id=a type=password></div></div><button id=t onclick=\"b.innerHTML='<input id=z>';setTimeout(()=>c.style.paddingLeft='400px',50)\">t</button>",
     ),
 ];
-const OTHERS: [(&str, &str); 54] = [
+const OTHERS: [(&str, &str); 55] = [
     // The text is the user's, whatever the page says about it.
     (
         "r1",
@@ -395,6 +412,11 @@ const OTHERS: [(&str, &str); 54] = [
     (
         "rows",
         "<p><button id=t onclick='r.hidden=false'>Company</button></p><p id=r hidden>Company <input id=z name=company></p><p>Password <input type=password></p>",
+    ),
+    // The user scrolls down, and the next field is where that one was before.
+    (
+        "long",
+        "<div id=s style='height:200px;overflow:auto'><p id=p>Key <input type=password></p><div style='height:600px'></div><p id=q>City <input id=z name=city></p><div style='height:600px'></div></div><button id=t onclick='s.scrollTop=q.offsetTop-p.offsetTop'>t</button>",
     ),
     (
         "trap",
@@ -628,6 +650,7 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
         "workspace",
         "generated",
         "rows",
+        "long",
     ] {
         lab.open(&format!("show/{name}"))?;
         lab.page("window.t?.click()")?;
