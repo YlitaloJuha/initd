@@ -722,6 +722,20 @@ impl Browser {
         {
             self.elsewhere = elsewhere;
         }
+        // The keyboard gets the user to the chat, and to what a page asks, too.
+        #[cfg(target_os = "macos")]
+        if !opens {
+            let page = edit_id(self.id).with("page");
+            if ctx.memory(|m| m.focused().is_some_and(|id| id != page)) {
+                #[cfg(test)]
+                {
+                    self.elsewhere = true;
+                }
+                if let Some(view) = &self.view {
+                    view.user_elsewhere();
+                }
+            }
+        }
         if let Some(view) = &self.view {
             if elsewhere {
                 view.focus_parent();

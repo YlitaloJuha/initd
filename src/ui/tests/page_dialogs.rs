@@ -146,6 +146,38 @@ fn a_click_for_one_dialog_never_answers_the_next() -> Result<()> {
     Ok(())
 }
 
+/// The page may go on behind a sign-in, and would get the password otherwise.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_page_gets_no_keyboard_while_the_user_writes_in_its_question() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let size = [790, 570];
+    let site = "https://sign-in-here.test";
+    app.dock.loaded_browser(site);
+    settled(&mut app, &ctx, size, 0.);
+    let ask = Ask::SignIn {
+        secure: true,
+        again: false,
+    };
+    app.dock.browser_event(&ctx, dialog(1, ask, "", site));
+    later(&mut app, &ctx, size);
+    // It does not take the keyboard from the page by itself.
+    assert!(!app.dock.away_from_page());
+    let field = egui::Id::new(("page dialog", 1_u64)).with("Password");
+    let mut tabs = 0;
+    while !ctx.memory(|m| m.has_focus(field)) {
+        tabs += 1;
+        assert!(tabs < 80, "Tab does not get there");
+        let t = ctx.input(|i| i.time);
+        frame(&mut app, &ctx, size, t + 0.1, vec![key(Key::Tab)]);
+    }
+    let t = ctx.input(|i| i.time);
+    frame(&mut app, &ctx, size, t + 0.1, typed("made-up"));
+    assert!(app.dock.away_from_page() && app.dock.page_on_screen());
+    Ok(())
+}
+
 #[test]
 fn a_dialog_waits_in_its_tab_and_the_tab_says_so() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;

@@ -1105,6 +1105,16 @@ impl WebView {
         state.choosing(false);
     }
 
+    /// The user is in a field of initd, maybe without a click. A page that is
+    /// still on its way must not take the keyboard from there. One that has it
+    /// is in use, whatever is selected in initd.
+    pub(in crate::ui) fn user_elsewhere(&self) {
+        let state = self.delegate.ivars();
+        if !holds_keyboard(&self.view) && !state.choosing.get() {
+            state.elsewhere();
+        }
+    }
+
     /// Known here before the event for it is read.
     pub(in crate::ui) fn is_choosing(&self) -> bool {
         self.delegate.ivars().choosing.get()

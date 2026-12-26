@@ -842,10 +842,18 @@ fn keyboard(lab: &mut Lab) -> Result<()> {
     lab.rest(Duration::from_millis(700));
     ensure!(chat(lab), "a press beside the page");
     // The user opens a slow address and goes on in the chat before it is there.
-    let away: [fn(&WebView) -> Result<()>; 2] = [fill::press_beside, |view| {
-        view.focus_parent();
-        Ok(())
-    }];
+    let away: [fn(&WebView) -> Result<()>; 3] = [
+        fill::press_beside,
+        |view| {
+            view.focus_parent();
+            Ok(())
+        },
+        // With a shortcut or Tab, into the chat or a question of a page.
+        |view| {
+            view.user_elsewhere();
+            Ok(())
+        },
+    ];
     for go in away {
         lab.press_mouse()?;
         lab.view.user_opens();
@@ -858,6 +866,13 @@ fn keyboard(lab: &mut Lab) -> Result<()> {
         ensure!(there == "\"z\"", "the slow page selects nothing: {there}");
         ensure!(chat(lab), "a slow page took the keyboard");
     }
+    // A field of initd that is only selected takes nothing from the page in use.
+    lab.press_mouse()?;
+    fill::hand(&lab.view);
+    lab.view.user_elsewhere();
+    let held = lab.view.delegate.ivars().held.get();
+    ensure!(!held && !chat(lab), "the page in use lost the keyboard");
+    lab.view.focus_parent();
     Ok(())
 }
 
