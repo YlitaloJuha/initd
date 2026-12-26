@@ -94,6 +94,44 @@ fn take_over_give_back_and_stop_are_one_click_away() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn a_long_site_keeps_the_end_that_says_whose_it_is() -> Result<()> {
+    let start = "accounts.bank.example.com.sign-in.".repeat(4);
+    for (site, end) in [
+        (format!("{start}attacker.test"), "attacker.test"),
+        (format!("{start}attacker.test:8443"), "er.test:8443"),
+        ("b\u{e4}nk.test".into(), "-qla.test"),
+        ("user.github.io".into(), "github.io"),
+    ] {
+        for size in [[1500, 720], [1100, 720], [790, 570]] {
+            let (_dir, mut app, ctx) = shared(size, Claude)?;
+            app.dock
+                .loaded_browser(&format!("https://{site}/a?q=bank.example.com"));
+            app.dock
+                .agent_clicked(Claude, "Save all changes to this address");
+            let out = next(&mut app, &ctx, size);
+            let names: Vec<_> = texts(&out)
+                .filter(|t| t.galley.text().ends_with(end))
+                .collect();
+            assert_eq!(names.len(), 2, "{site} {size:?}");
+            for name in names {
+                // Neither cut by the text itself nor by what is around it.
+                assert!(!name.galley.elided, "{site} {size:?}");
+                let clip = out.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if std::ptr::eq(t, name) => Some(s.clip_rect),
+                    _ => None,
+                });
+                let drawn = name.visual_bounding_rect();
+                assert!(
+                    clip.unwrap().expand(1.).contains_rect(drawn),
+                    "{site} {size:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 type Draw<'a> = dyn FnMut(&mut App, &str, [u32; 2]) -> Result<()> + 'a;
 
 /// Offscreen pictures. The page comes from the check of the hidden web view,

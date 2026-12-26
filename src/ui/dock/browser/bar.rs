@@ -282,9 +282,10 @@ impl Browser {
             icon.draw(ui.painter(), r.center(), 14., ink);
         };
         let name = |ui: &mut Ui| {
-            let text = RichText::new(&site).family(bold()).size(14.);
-            let shown = egui::Label::new(text).truncate();
-            ui.add(shown.show_tooltip_when_elided(false)).tip(&site);
+            let font = FontId::new(14., bold());
+            let shown = ending(ui, site.clone(), &font, ui.available_width());
+            let text = RichText::new(shown).font(font);
+            ui.add(egui::Label::new(text).extend()).tip(&site);
         };
         let says = |ui: &mut Ui| {
             let text = egui::Label::new(label(&words).color(ink)).truncate();

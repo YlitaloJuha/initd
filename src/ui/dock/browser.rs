@@ -75,6 +75,23 @@ pub(super) fn site(source: &str) -> String {
     }
 }
 
+/// As much of a site as there is room for. Its end says whose it is, so a long
+/// name loses its start.
+fn ending(ui: &Ui, site: String, font: &FontId, room: f32) -> String {
+    let fits = |text: &str| {
+        let text = ui
+            .painter()
+            .layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE);
+        text.size().x <= room
+    };
+    if fits(&site) {
+        return site;
+    }
+    let mut cuts = site.char_indices().skip(1);
+    let short = cuts.find_map(|(at, _)| Some(format!("…{}", &site[at..])).filter(|s| fits(s)));
+    short.unwrap_or_default()
+}
+
 const PILL: f32 = 31.;
 const TOOL: f32 = 27.;
 
@@ -1901,7 +1918,8 @@ impl Browser {
                 .max_rect(area)
                 .layout(Layout::left_to_right(Align::Center)),
         );
-        let mut site = site(&self.source);
+        let font = FontId::proportional(13.);
+        let mut site = ending(&ui, site(&self.source), &font, line.width());
         let text = if rest { &mut site } else { &mut self.address };
         let edit = TextEdit::singleline(text)
             .id(key)
@@ -1914,7 +1932,7 @@ impl Browser {
                 Align::Center
             })
             .vertical_align(Align::Center)
-            .font(FontId::proportional(13.));
+            .font(font);
         let edit = ui.put(line, edit);
         art::field_name(&edit, "Address");
         // The text on show is not the one to edit, so a click selects all of
