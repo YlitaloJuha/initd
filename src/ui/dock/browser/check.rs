@@ -17,7 +17,7 @@ pub(in crate::ui) fn run(
     parent: isize,
     dir: &std::path::Path,
 ) -> anyhow::Result<()> {
-    opens_from(address, parent, dir)?;
+    opens_from(address, held, parent, dir)?;
     let mut tab = Browser::new(String::new());
     tab.ready = true;
     keyboard(&mut tab, view, held)?;
@@ -25,7 +25,12 @@ pub(in crate::ui) fn run(
 }
 
 /// A tab may be made for the address that the user opens.
-fn opens_from(address: &str, parent: isize, dir: &std::path::Path) -> anyhow::Result<()> {
+fn opens_from(
+    address: &str,
+    held: Held,
+    parent: isize,
+    dir: &std::path::Path,
+) -> anyhow::Result<()> {
     let ctx = Context::default();
     let mut desk = crate::store::Desk {
         // Others would leave cookies on this Mac.
@@ -40,6 +45,30 @@ fn opens_from(address: &str, parent: isize, dir: &std::path::Path) -> anyhow::Re
     ensure!(tab.view.is_some(), "no view: {}", tab.error);
     ensure!(tab.from == Some(link), "the link leads away from its page");
     ensure!(tab.session_cookies, "the tab would save the names of sites");
+    ensure!(
+        !tab.view.as_ref().is_some_and(|view| held(view).get()),
+        "the user opened it"
+    );
+
+    // An agent opened this one, and the user goes on with what has the focus.
+    let mut tab = Browser::new(String::new());
+    let agent = Agent {
+        session: "opens".into(),
+        provider: Provider::Claude,
+        rights: Rights::of(Provider::Claude, "manual"),
+        local: false,
+    };
+    let process = std::sync::Arc::new(());
+    tab.first = Some((agent, std::sync::Arc::downgrade(&process), address.into()));
+    tab.make_view(parent, &ctx, &desk, dir);
+    ensure!(
+        tab.view.as_ref().is_some_and(|view| held(view).get()),
+        "an agent's page takes the keyboard"
+    );
+    ensure!(
+        tab.from.is_none(),
+        "the user's link belongs to an agent's page"
+    );
     Ok(())
 }
 
@@ -75,6 +104,17 @@ fn keyboard(tab: &mut Browser, view: WebView, held: Held) -> anyhow::Result<()> 
         "a page opens while the user types"
     );
     ensure!(tab.from.is_none(), "a field counts like a link");
+    // Tab leads into the page itself.
+    if let Some(view) = &tab.view {
+        held(view).set(false);
+    }
+    let page = edit_id(tab.id).with("page");
+    ctx.memory_mut(|m| m.request_focus(page));
+    tab.finish(&ctx, true, true, false);
+    ensure!(
+        !tab.view.as_ref().is_some_and(|view| held(view).get()),
+        "the page itself has the focus"
+    );
 
     // The user has the page, and it goes out of sight or they press beside it.
     let area = Rect::from_min_size(egui::pos2(100., 100.), vec2(300., 300.));
