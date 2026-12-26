@@ -976,6 +976,15 @@ impl WebView {
         state.choosing(false);
     }
 
+    /// Something else in initd has the focus. A page that still has the keyboard
+    /// keeps it, because the user may be typing there.
+    pub(in crate::ui) fn stay_away(&self) {
+        let state = self.delegate.ivars();
+        if !holds_keyboard(&self.view) && !state.choosing.get() {
+            state.elsewhere();
+        }
+    }
+
     /// Known here before the event for it is read.
     pub(in crate::ui) fn is_choosing(&self) -> bool {
         self.delegate.ivars().choosing.get()

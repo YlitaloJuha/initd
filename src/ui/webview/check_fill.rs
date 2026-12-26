@@ -179,6 +179,8 @@ impl Lab {
         self.view.focus_parent();
         self.rest(Duration::from_millis(150));
         self.view.choose_login([10, 10, 40, 40]);
+        // The chat may still have the focus of initd in the next frame.
+        self.view.stay_away();
         // Not while the click is still being handled.
         assert!(SHOWN.with_borrow(Vec::is_empty));
         let _ = self.until("a menu", |lab| {

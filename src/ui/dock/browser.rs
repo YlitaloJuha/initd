@@ -419,6 +419,10 @@ pub(super) struct Browser {
     /// What the user pressed in this frame is for the page: it opens an address
     /// or the list of logins.
     opens: bool,
+    /// What had the focus of egui when the user opened an address.
+    from: Option<egui::Id>,
+    /// The user has reached the page with the keyboard in this frame.
+    at_page: bool,
     #[cfg(target_os = "macos")]
     fill: Fill,
     /// How often an agent's action took the keyboard from the page.
@@ -463,6 +467,8 @@ impl Browser {
             error: String::new(),
             area: None,
             opens: false,
+            from: None,
+            at_page: false,
             #[cfg(target_os = "macos")]
             fill: Fill::default(),
             #[cfg(test)]
@@ -626,13 +632,25 @@ impl Browser {
             i.pointer.any_pressed() && !at.is_some_and(|at| area.is_some_and(|a| a.contains(at)))
         });
         let elsewhere = hidden || !opens && pressed;
+        // A shortcut or Tab takes the user elsewhere without a press.
+        let focus = ctx.memory(|m| m.focused());
+        if opens {
+            self.from = focus;
+        }
+        let at_page = std::mem::take(&mut self.at_page);
+        let writes = focus.is_some() && focus != self.from && !at_page;
+        if focus != self.from {
+            self.from = None;
+        }
         #[cfg(test)]
         {
-            self.elsewhere = elsewhere;
+            self.elsewhere = elsewhere || writes;
         }
         if let Some(view) = &self.view {
             if elsewhere {
                 view.focus_parent();
+            } else if writes {
+                view.stay_away();
             }
             view.bounds(webview::pixels(ctx, area.filter(|_| visible)));
         }
@@ -1527,6 +1545,7 @@ impl Browser {
     #[cfg(target_os = "macos")]
     fn enter(&mut self, ui: &mut Ui, area: Rect, id: u64) {
         let page = ui.interact(area, edit_id(id).with("page"), Sense::click());
+        self.at_page = page.has_focus();
         page.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Web page"));
         if page.gained_focus() || page.clicked() {
             #[cfg(test)]
@@ -1801,6 +1820,7 @@ impl Browser {
                 Ok(view) => {
                     view.blocking(&app.desk.blocking, &app.store.dir.join(webview::PROFILE));
                     self.view = Some(view);
+                    self.from = ctx.memory(|m| m.focused());
                     if !self.address.is_empty() {
                         self.navigate(url(&self.address));
                     }

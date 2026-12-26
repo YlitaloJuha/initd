@@ -849,6 +849,17 @@ fn a_press_where_the_page_will_be_does_not_lead_away_from_it() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn a_shortcut_leads_away_from_the_page_like_a_press() -> Result<()> {
+    let size = [1100, 700];
+    let (_dir, mut app, ctx) = waits_for_a_page(size)?;
+    app.focus_prompt = true;
+    render(&mut app, &ctx, size, 3.5);
+    render(&mut app, &ctx, size, 3.6);
+    assert!(app.dock.away_from_page(), "in the chat");
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn tab_goes_from_the_toolbar_into_the_page() -> Result<()> {
@@ -877,5 +888,6 @@ fn tab_goes_from_the_toolbar_into_the_page() -> Result<()> {
         }
     }
     assert_eq!(app.dock.entered_page(), 1);
+    assert!(!app.dock.away_from_page());
     Ok(())
 }

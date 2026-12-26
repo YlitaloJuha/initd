@@ -829,10 +829,17 @@ fn keyboard(lab: &mut Lab) -> Result<()> {
     lab.rest(Duration::from_millis(700));
     ensure!(chat(lab), "a press beside the page");
     // The user opens a slow address and goes on in the chat before it is there.
-    let away: [fn(&WebView) -> Result<()>; 2] = [fill::press_beside, |view| {
-        view.focus_parent();
-        Ok(())
-    }];
+    let away: [fn(&WebView) -> Result<()>; 3] = [
+        fill::press_beside,
+        |view| {
+            view.focus_parent();
+            Ok(())
+        },
+        |view| {
+            view.stay_away();
+            Ok(())
+        },
+    ];
     for go in away {
         lab.press_mouse()?;
         lab.view.user_opens();
@@ -845,6 +852,11 @@ fn keyboard(lab: &mut Lab) -> Result<()> {
         ensure!(there == "\"z\"", "the slow page selects nothing: {there}");
         ensure!(chat(lab), "a slow page took the keyboard");
     }
+    // Where the user types in the page, it stays theirs.
+    fill::hand(&lab.view);
+    lab.view.stay_away();
+    ensure!(!lab.view.delegate.ivars().held.get(), "a page in use");
+    lab.view.focus_parent();
     Ok(())
 }
 
