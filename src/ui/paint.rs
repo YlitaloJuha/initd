@@ -283,7 +283,8 @@ impl Images {
             };
             ui.painter().circle_filled(corner.center(), 9., fill);
             Icon::Close.draw(ui.painter(), corner.center(), 11., colors().fg);
-            if art::named(remove, "Remove image").clicked() {
+            // The next one is in this place for the second click of a double-click.
+            if art::named(remove, "Remove image").clicked() && !repeated(ui) {
                 return Tap::Remove;
             }
         }

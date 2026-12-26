@@ -123,3 +123,17 @@ fn a_double_click_refuses_one_request() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_double_click_removes_one_attached_image() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let images = ["a.png", "b.png", "c.png"].map(|name| dir.path().join(name));
+    app.desk.session_mut().draft.images = images.to_vec();
+    let out = rest(&mut app, &ctx);
+    let role = egui::accesskit::Role::Button;
+    let at = chat_transcript::controls(&out, role, "Remove image")[0];
+    double(&mut app, &ctx, at);
+    assert_eq!(app.desk.session().draft.images, images[1..]);
+    Ok(())
+}
