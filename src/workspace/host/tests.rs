@@ -790,6 +790,18 @@ mod with_tools {
         order.title = "--title \"@file\" \u{1f600}".into();
         order.text = "@/etc/passwd\n`$(id)`".into();
         order.draft = true;
+        // Only a place that the page names, and never into itself.
+        let mut elsewhere = order.clone();
+        elsewhere.into.name = "acme/other".into();
+        let own = Order {
+            into: order.page.into[1].clone(),
+            base: order.plan.name.clone(),
+            ..order.clone()
+        };
+        for (odd, why) in [(elsewhere, "somewhere else"), (own, "into itself")] {
+            let error = create(&odd, &NO).unwrap_err().to_string();
+            assert!(error.contains(why), "{error}");
+        }
         let Done::Made(made) = create(&order, &NO)? else {
             panic!("it was created");
         };
