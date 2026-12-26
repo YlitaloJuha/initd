@@ -284,9 +284,13 @@ impl Dock {
                 Task::CloseTab { tab } if self.has_browser(tab) => {
                     let yours = side.opened.contains(&tab);
                     let last = self.browsers().count() == 1;
-                    let used = self
-                        .browsers()
-                        .any(|(id, _, b)| id == tab && (b.touched || b.held_against(p)));
+                    // The user may have typed or marked something that is lost with it.
+                    let ctx = around.ctx;
+                    let writes = ctx.memory(|m| m.has_focus(edit_id(tab)));
+                    let used = self.browsers().any(|(id, _, b)| {
+                        let busy = writes || b.in_use_by_user() || b.answering(ctx);
+                        id == tab && (busy || b.touched || b.held_against(p))
+                    });
                     let why = if !yours {
                         "You can only close a tab that you opened."
                     } else if used {

@@ -360,6 +360,40 @@ fn an_agent_closes_only_what_it_opened_and_nobody_uses() {
 }
 
 #[test]
+fn an_agent_does_not_close_what_the_user_is_typing_or_marking() {
+    let from = "https://closes-under-user.test";
+    let mut panel = Panel::with(&["https://stays.test/"]);
+    assert!(panel.ask(Claude, open(from)).answer().is_ok());
+    let tab = panel.id(1);
+    let answer = egui::Id::new(("page dialog", 1_u64)).with("Password");
+    let closes = |panel: &mut Panel| panel.ask(Claude, Task::CloseTab { tab }).answer();
+    for field in [edit_id(tab), answer] {
+        if field == answer {
+            let ask = Kindly::SignIn {
+                secure: true,
+                again: false,
+            };
+            let dialog = Shown {
+                id: 1,
+                ask,
+                text: String::new(),
+                from: from.into(),
+                again: false,
+            };
+            panel.send(1, Event::Dialog(dialog));
+        }
+        panel.ctx.memory_mut(|m| m.request_focus(field));
+        assert!(closes(&mut panel).unwrap_err().contains("The user"));
+        panel.ctx.memory_mut(|m| m.surrender_focus(field));
+    }
+    panel.tab(1).annotate_now();
+    assert!(closes(&mut panel).unwrap_err().contains("The user"));
+    panel.send(1, Event::Screenshot(0, Err("no picture".into())));
+    // Nothing is lost now.
+    assert!(closes(&mut panel).is_ok());
+}
+
+#[test]
 fn the_list_says_nothing_of_pages_that_an_agent_may_not_read() {
     let names =
         ["open", "secret", "closed"].map(|n| format!("https://list-{n}.test/path?q=token#x"));
