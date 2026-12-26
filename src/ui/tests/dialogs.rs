@@ -392,7 +392,7 @@ fn a_page_stays_away_until_the_dialog_or_menu_has_left() -> Result<()> {
     ctx.enable_accesskit();
     app.dock.loaded_browser("https://example.org/");
     rest(&mut app, &ctx);
-    assert!(app.dock.page_on_screen());
+    assert!(app.dock.page_on_screen() && !app.dock.away_from_page());
     let models = egui::Id::new("composer models");
     for menu in [false, true] {
         if menu {
@@ -413,6 +413,8 @@ fn a_page_stays_away_until_the_dialog_or_menu_has_left() -> Result<()> {
         loop {
             let out = next(&mut app, &ctx, vec![]);
             assert_eq!(app.dock.page_on_screen(), !shows(&out, text));
+            #[cfg(target_os = "macos")]
+            assert_eq!(app.dock.away_from_page(), shows(&out, text));
             assert_eq!(app.hides_pages(&ctx), shows(&out, text));
             if !shows(&out, text) {
                 break;

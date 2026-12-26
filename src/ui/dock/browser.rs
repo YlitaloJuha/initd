@@ -416,6 +416,8 @@ pub(super) struct Browser {
     loading: bool,
     error: String,
     area: Option<Rect>,
+    /// The user has opened an address in this frame.
+    opens: bool,
     #[cfg(target_os = "macos")]
     fill: Fill,
     /// How often an agent's action took the keyboard from the page.
@@ -423,6 +425,9 @@ pub(super) struct Browser {
     taken: usize,
     #[cfg(test)]
     on_screen: bool,
+    /// The user is not at this page, so it gets no keyboard.
+    #[cfg(test)]
+    elsewhere: bool,
     /// How often the user went into the page with the keyboard.
     #[cfg(all(test, target_os = "macos"))]
     entered: usize,
@@ -456,12 +461,15 @@ impl Browser {
             loading: false,
             error: String::new(),
             area: None,
+            opens: false,
             #[cfg(target_os = "macos")]
             fill: Fill::default(),
             #[cfg(test)]
             taken: 0,
             #[cfg(test)]
             on_screen: false,
+            #[cfg(test)]
+            elsewhere: false,
             #[cfg(all(test, target_os = "macos"))]
             entered: 0,
             capture: None,
@@ -603,8 +611,18 @@ impl Browser {
         if !visible {
             let _ = self.events(ctx, false);
         }
+        // Also one that is not on show yet, and would take the keyboard as it
+        // opens. On Windows that would take it from a page in the other pane.
+        let hidden = cfg!(target_os = "macos") && !visible;
+        // A press that opens an address leaves it to the page that comes.
+        let opens = std::mem::take(&mut self.opens);
+        let elsewhere = hidden || !opens && ctx.input(|i| i.pointer.any_pressed());
+        #[cfg(test)]
+        {
+            self.elsewhere = elsewhere;
+        }
         if let Some(view) = &self.view {
-            if ctx.input(|i| i.pointer.any_pressed()) {
+            if elsewhere {
                 view.focus_parent();
             }
             view.bounds(webview::pixels(ctx, area.filter(|_| visible)));
@@ -1486,7 +1504,9 @@ impl Browser {
         }
         if submit {
             self.settings_open = false;
+            self.opens = true;
             if let Some(view) = &self.view {
+                view.focus_parent();
                 view.user_opens();
             }
             self.navigate(search::destination(&self.address, engine));
@@ -1957,6 +1977,12 @@ impl Dock {
         let pane = &mut self.panes[self.selected];
         let browser = pane.tabs[pane.active].browser().expect("no browser");
         browser.on_screen
+    }
+    /// Whether the user has turned to something else than the tab on show.
+    pub(in crate::ui) fn away_from_page(&mut self) -> bool {
+        let pane = &mut self.panes[self.selected];
+        let browser = pane.tabs[pane.active].browser().expect("no browser");
+        browser.elsewhere
     }
     #[cfg(target_os = "macos")]
     pub(in crate::ui) fn entered_page(&mut self) -> usize {

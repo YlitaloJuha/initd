@@ -745,7 +745,16 @@ fn browser_settings_persist_and_plain_text_searches_only_on_submit() -> Result<(
     let badge = label_pos(&out, "Shift+B");
     assert!(badge.y - go.y >= 20. && go.x + 13. < 750.);
     assert!(label_pos(&out, "L").x + 20. < go.x);
-    let out = click(&mut app, &ctx, size, go);
+    // A quick tap comes in one frame. The page that opens may have the keyboard.
+    frame(
+        &mut app,
+        &ctx,
+        size,
+        3.3,
+        vec![primary(go, true), primary(go, false)],
+    );
+    assert!(!app.dock.away_from_page());
+    let out = frame(&mut app, &ctx, size, 3.4, vec![]);
     label_pos(&out, "https://duckduckgo.com/?q=asdasdasd");
     assert!(app.save_now());
     let desk = saved(app)?;

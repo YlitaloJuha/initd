@@ -748,6 +748,23 @@ fn keyboard(lab: &mut Lab) -> Result<()> {
     to_chat(lab);
     lab.rest(Duration::from_millis(700));
     ensure!(chat(lab), "a press beside the page");
+    // The user opens a slow address and goes on in the chat before it is there.
+    let away: [fn(&WebView) -> Result<()>; 2] = [fill::press_beside, |view| {
+        view.focus_parent();
+        Ok(())
+    }];
+    for go in away {
+        lab.press_mouse()?;
+        lab.view.user_opens();
+        let slow = format!("http://127.0.0.1:{}/slow", lab.port);
+        lab.view.navigate(&slow);
+        go(&lab.view)?;
+        to_chat(lab);
+        lab.loaded()?;
+        let there = lab.page("return document.activeElement.id")?;
+        ensure!(there == "\"z\"", "the slow page selects nothing: {there}");
+        ensure!(chat(lab), "a slow page took the keyboard");
+    }
     Ok(())
 }
 
