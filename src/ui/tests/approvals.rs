@@ -161,19 +161,19 @@ fn the_request_of_the_other_agent_waits_too() -> Result<()> {
 
 /// The button is still down on Codex's request when the one of Claude above it changes.
 #[test]
-fn a_press_too_early_stays_so_when_the_other_agent_goes_on() -> Result<()> {
-    let claude = vec![approval(1), approval(2)];
-    let (_dir, mut app, ctx) = asked(claude, vec![approval(3), approval(4)])?;
-    let button = label_pos(&next_one(&mut app, &ctx, CODEX), "Allow once");
-    after(&mut app, &ctx, 0.1, mouse(button, true));
-    next_one(&mut app, &ctx, CLAUDE);
-    after(&mut app, &ctx, 0.01, vec![]);
-    after(&mut app, &ctx, 0.5, mouse(button, false));
-    assert_eq!(requests(&mut app, CODEX).len(), 1);
-    after(&mut app, &ctx, 0.5, vec![]);
-    click(&mut app, &ctx, SIZE, button);
-    let left = BOTH.map(|p| requests(&mut app, p).len());
-    assert_eq!(left, [1, 0]);
+fn a_press_is_as_early_as_before_when_the_other_agent_goes_on() -> Result<()> {
+    for (wait, left) in [(0.1, 1), (0.5, 0)] {
+        let claude = vec![approval(1), approval(2)];
+        let (_dir, mut app, ctx) = asked(claude, vec![approval(3), approval(4)])?;
+        let button = label_pos(&next_one(&mut app, &ctx, CODEX), "Allow once");
+        after(&mut app, &ctx, 0.01, vec![]);
+        after(&mut app, &ctx, wait, mouse(button, true));
+        next_one(&mut app, &ctx, CLAUDE);
+        after(&mut app, &ctx, 0.01, vec![]);
+        after(&mut app, &ctx, 0.5, mouse(button, false));
+        assert_eq!(requests(&mut app, CODEX).len(), left, "{wait}");
+        assert_eq!(requests(&mut app, CLAUDE).len(), 1);
+    }
     Ok(())
 }
 
@@ -278,7 +278,8 @@ fn a_reason_goes_on_when_the_other_agent_asks_above_it() -> Result<()> {
     }
     let reason = requests(&mut app, CODEX)[0].reason.as_deref();
     assert_eq!(reason, Some("Use the test folder"));
-    after(&mut app, &ctx, 0.5, stroke(Key::Enter));
+    // Nor does it wait until the new request has been read.
+    after(&mut app, &ctx, 0.05, stroke(Key::Enter));
     let left = BOTH.map(|p| requests(&mut app, p).len());
     assert_eq!(left, [1, 0]);
     Ok(())

@@ -194,27 +194,27 @@ fn a_double_click_on_send_does_not_stop_the_turn() -> Result<()> {
 // To egui two clicks that are 0.35 seconds apart are no double-click.
 #[test]
 fn a_slow_double_click_on_send_does_not_stop_the_turn_either() -> Result<()> {
-    let (_fixture, _dir, mut app, ctx) = background::stand_in()?;
-    ctx.enable_accesskit();
-    let session = app.desk.session_mut();
-    session.order.route = Route::Single(Provider::Claude);
-    session.draft.text = "native-stop".into();
-    let out = rest(&mut app, &ctx);
-    let at = round_button(&out, "Send");
-    let mut stopping = vec![];
-    for wait in [0.5, 0.29, 0.5] {
-        for (wait, down) in [(wait, true), (0.06, false)] {
+    let mut stopped = vec![];
+    for wait in [0.29, 0.45] {
+        let (_fixture, _dir, mut app, ctx) = background::stand_in()?;
+        ctx.enable_accesskit();
+        let session = app.desk.session_mut();
+        session.order.route = Route::Single(Provider::Claude);
+        session.draft.text = "native-stop".into();
+        let out = rest(&mut app, &ctx);
+        let at = round_button(&out, "Send");
+        for (wait, down) in [(0.5, true), (0.06, false), (wait, true), (0.06, false)] {
             let time = ctx.input(|i| i.time) + wait;
             frame(&mut app, &ctx, SIZE, time, vec![primary(at, down)]);
+            next(&mut app, &ctx, vec![]);
         }
-        next(&mut app, &ctx, vec![]);
-        stopping.push(app.jobs.get(&0).is_none_or(Job::stopping));
+        stopped.push(app.jobs.get(&0).is_none_or(Job::stopping));
+        for job in app.jobs.values() {
+            job.stop();
+        }
+        background::until(&mut app, &ctx, background::idle);
     }
-    for job in app.jobs.values() {
-        job.stop();
-    }
-    background::until(&mut app, &ctx, background::idle);
-    assert_eq!(stopping, [false, false, true]);
+    assert_eq!(stopped, [false, true]);
     Ok(())
 }
 
