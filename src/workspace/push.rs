@@ -232,7 +232,10 @@ impl Way {
         };
         let asked = ["ls-remote", "--get-url", "--"];
         let remotes = git.read(&["remote"], 10)?;
-        let listed = remotes.lines().any(|name| name == remote);
+        // Git does not list one that is a file in `.git/remotes` or `.git/branches`, as was usual
+        // long ago. It knows no address by such a name.
+        let listed = remotes.lines().any(|name| name == remote)
+            || git.read(&["remote", "get-url", "--", remote], 10).is_ok();
         let (mut ask, address) = (remote.to_owned(), remote);
         let address = if listed {
             let from = line(git, &["remote", "get-url", "--", address])?;
@@ -893,6 +896,17 @@ mod tests {
         }
         assert!(shop.why().contains("several push addresses"));
         shop.git(&["remote", "remove", "work"])?;
+        // Git still pushes to all addresses in such a file, and does not list the remote.
+        let old = shop.root.join(".git/remotes");
+        fs::create_dir(&old)?;
+        fs::write(old.join("old"), "URL: ../server\nURL: ../fork\n")?;
+        shop.git(&["config", "branch.main.remote", "old"])?;
+        assert!(shop.why().contains("old has several push addresses"));
+        fs::write(old.join("old"), "URL: ../fork\n")?;
+        let plan = shop.plan();
+        assert_eq!((&*plan.place(), &*plan.address), ("old/main", "../fork"));
+        fs::remove_file(old.join("old"))?;
+        shop.git(&["config", "--unset", "branch.main.remote"])?;
         assert!(shop.why().contains("This repository has no remote."));
         Ok(())
     }
