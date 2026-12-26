@@ -1426,6 +1426,13 @@ mod tests {
             assert_eq!(shop.found("HEAD~1..HEAD")?, found[1..]);
             shop.git(&["reset", "-q", "--hard", "HEAD~1"])?;
         }
+        // Only what is right below the name belongs to it.
+        shop.write("a.ts", "token:\n  a,\n  old,\nsecret:\n  old,\n")?;
+        shop.commit("Names")?;
+        let far = format!("token:\n  a,\n  \"{new}\",\nsecret:\n  // {new}x\n  \"{new}\",\n");
+        shop.write("a.ts", far)?;
+        shop.commit("Further down")?;
+        assert_eq!(shop.found("HEAD~1..HEAD")?, [""; 0]);
         // The name is in another file.
         shop.write("a.ts", "first\nconst token =\n")?;
         shop.commit("Name")?;

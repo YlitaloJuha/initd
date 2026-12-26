@@ -457,6 +457,37 @@ pub(crate) mod tests {
         finds.into_iter().map(row).collect()
     }
 
+    /// Whoever reads only the changed lines needs as much of the line above as the whole text has.
+    #[test]
+    fn a_name_on_the_line_above_is_kept_for_the_value_below_it() {
+        let far = "x".repeat(30);
+        for (above, kind) in [
+            ("  \"dbPassword\":", VALUE),
+            ("  'token' =>", VALUE),
+            ("api_key =", VALUE),
+            ("  ACCESS_KEY:", VALUE),
+            ("let privateKey:", VALUE),
+            ("credentials: Map<A, B> = ", VALUE),
+            ("secret:\r", VALUE),
+            (&format!("token_{far}: &str ="), VALUE),
+            ("  'x-api-key',", HEADER),
+            ("  \"X-Api-Key\":", HEADER),
+        ] {
+            let value = format!("    \"{MADE_UP}\",\n");
+            let name = super::above(above.as_bytes()).unwrap_or_default();
+            for name in [above.as_bytes(), name] {
+                let text = [name, b"\n", value.as_bytes()].concat();
+                assert_eq!(shown(super::text(&text)), [format!("1 {kind}")], "{above}");
+            }
+        }
+        // A public one is told by its whole name.
+        let name = super::above(b"  app.publicToken:").unwrap_or_default();
+        assert_eq!(name, b"app.publicToken:");
+        for line in ["", "token", "  id:", "f(token,", "token: [", "// token: a,"] {
+            assert!(super::above(line.as_bytes()).is_none(), "{line}");
+        }
+    }
+
     #[test]
     fn every_kind_is_found_once_where_it_stands_and_samples_are_not() {
         let (found, fine) = samples();
