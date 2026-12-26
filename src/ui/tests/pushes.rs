@@ -152,6 +152,14 @@ fn commits_that_the_server_may_have_already_are_not_called_new() -> Result<()> {
                 Run git fetch origin in a terminal, then look again.";
     wait_for(&mut app, &ctx, hint);
     press(&mut app, &ctx, SIZE, "Close dialog");
+    // A branch that is behind has no list that this could be about.
+    git(&["switch", "-q", "main"])?;
+    open(&mut app, &ctx);
+    let behind = "The server has commits that this branch does not have.";
+    let out = wait_for(&mut app, &ctx, behind);
+    assert!(!mentions(&out, "at the last fetch"));
+    press(&mut app, &ctx, SIZE, "Close dialog");
+    git(&["switch", "-q", "fix"])?;
     git(&["fetch", "-q"])?;
     open(&mut app, &ctx);
     let out = wait_for(&mut app, &ctx, "New branch on origin   ·   1 commit");

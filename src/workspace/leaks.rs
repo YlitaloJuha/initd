@@ -1284,6 +1284,25 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_or_a_file_with_little_of_an_earlier_one_is_new() -> Result<()> {
+        let shop = Shop::new()?;
+        let lines = |name: &str| -> String { (1..30).map(|n| format!("{name} {n}\n")).collect() };
+        let key = key("83");
+        for file in ["copied", "gone"] {
+            shop.write(file, format!("{}{key}\n", lines(file)))?;
+        }
+        shop.commit("Start")?;
+        shop.write("copied", format!("{}{key}\nmore\n", lines("copied")))?;
+        shop.write("copy", format!("{}{key}\nother\n", lines("copied")))?;
+        shop.git(&["rm", "-q", "gone"])?;
+        shop.write("other", format!("{}{key}\n", lines("other")))?;
+        shop.commit("Copy and write")?;
+        let found = ["copy:30 GitHub token", "other:30 GitHub token"];
+        assert_eq!(shop.found("HEAD~1..HEAD")?, found);
+        Ok(())
+    }
+
+    #[test]
     fn a_find_stays_when_git_does_not_show_it_beside_the_earlier_file() -> Result<()> {
         let shop = Shop::new()?;
         let lines: String = (1..30).map(|n| format!("line {n}\n")).collect();
@@ -1344,7 +1363,15 @@ mod tests {
         let mut other = report.clone();
         other.tree = "another".into();
         assert!(other.except(&report).more);
-        shop.git(&["reset", "-q", "--hard", "HEAD~1"])?;
+        // They were there before, but a new one can come after so many.
+        shop.git(&["mv", "a", "z"])?;
+        shop.write("z", format!("{all}more\n"))?;
+        shop.commit("Move")?;
+        shop.write("last", key("last"))?;
+        shop.commit("Last")?;
+        let report = shop.check("HEAD~2..HEAD")?;
+        assert!(report.leaks.len() == scan::MOST && report.more);
+        shop.git(&["reset", "-q", "--hard", "HEAD~3"])?;
         shop.write("c", key("11"))?;
         let head = [shop.commit("One")?];
         let profile = tempfile::tempdir()?;
