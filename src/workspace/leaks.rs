@@ -255,6 +255,8 @@ fn read(
     let mut seen = HashSet::new();
     let mut some = |ids: &[String], files: &[String], report: &mut Report| {
         let mut moved = vec![];
+        // These are read as new ones, also when another of them is the earlier name.
+        let alike = if files.is_empty() { alike } else { "--no-renames" };
         let (mut git, input) = log(root, env, ids, alike)?;
         // Without a line around each change, Git 2.54 can count wrong at the end of a merged
         // file. Three show where a private key begins whose other lines changed.
@@ -1269,6 +1271,34 @@ mod tests {
             };
             assert_eq!(part.found("origin/main..HEAD")?, found);
             part.git(&["reset", "-q", "--hard", "HEAD~1"])?;
+        }
+        Ok(())
+    }
+
+    /// The first name of it says nothing, and the second one is an earlier name too.
+    #[test]
+    fn a_file_that_moved_twice_is_read_under_its_last_name() -> Result<()> {
+        let lines: String = (1..30).map(|n| format!("line {n}\n")).collect();
+        for more in ["", "more\n"] {
+            let shop = Shop::new()?;
+            shop.write("list.txt", lines.clone() + "one\ntwo\n")?;
+            shop.commit("Start")?;
+            let text = lines.clone() + "DB_PASS=hunter22\n" + &key("81") + "\n";
+            for (from, to) in [("list.txt", "app.conf"), ("app.conf", ".env")] {
+                let more = if to == ".env" { more } else { "" };
+                shop.git(&["mv", from, to])?;
+                shop.write(to, text.clone() + more)?;
+                shop.commit(to)?;
+            }
+            let mut found = shop.found("HEAD~2..HEAD")?;
+            found.sort();
+            let new = [
+                ".env:1 a file that usually holds a key or password",
+                ".env:30 password or token",
+                ".env:31 GitHub token",
+                "app.conf:31 GitHub token",
+            ];
+            assert_eq!(found, new, "{more:?}");
         }
         Ok(())
     }
