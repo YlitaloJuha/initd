@@ -871,6 +871,7 @@ fn keyboard(lab: &mut Lab) -> Result<()> {
     fill::hand(&lab.view);
     lab.view.stay_away();
     ensure!(!lab.view.delegate.ivars().held.get(), "a page in use");
+    ensure!(!chat(lab), "a page in use lost the keyboard");
     lab.view.focus_parent();
     Ok(())
 }

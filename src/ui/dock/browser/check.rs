@@ -14,16 +14,17 @@ pub(in crate::ui) fn run(
     away: fn(&WebView) -> bool,
 ) -> anyhow::Result<()> {
     let mut tab = Browser::new(String::new());
-    tab.view = Some(view);
     tab.ready = true;
-    keyboard(&mut tab, away)?;
+    keyboard(&mut tab, view, away)?;
     leads(&mut tab, address)
 }
 
 /// The page that the user opened waits for the keyboard, until something else in
 /// initd has the focus.
-fn keyboard(tab: &mut Browser, away: fn(&WebView) -> bool) -> anyhow::Result<()> {
+fn keyboard(tab: &mut Browser, view: WebView, away: fn(&WebView) -> bool) -> anyhow::Result<()> {
     let ctx = Context::default();
+    ctx.memory_mut(|m| m.request_focus(egui::Id::new("link")));
+    tab.starts(&ctx, view);
     let after = |tab: &mut Browser, focus: Option<&str>| {
         ctx.memory_mut(|m| match focus {
             Some(name) => m.request_focus(egui::Id::new(name)),
@@ -32,6 +33,7 @@ fn keyboard(tab: &mut Browser, away: fn(&WebView) -> bool) -> anyhow::Result<()>
         tab.finish(&ctx, true, true, false);
         tab.view.as_ref().is_some_and(away)
     };
+    ensure!(!after(tab, Some("link")), "a link opens a tab");
     ensure!(!after(tab, None), "nothing has the focus");
     // A link in a message, chosen with the keyboard, keeps the focus.
     tab.opens = true;

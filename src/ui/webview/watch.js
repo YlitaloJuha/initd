@@ -143,7 +143,7 @@ say => {
         return right > 0 && bottom > 0;
     };
     // A field that says it is for something else, such as "Workspace", is.
-    const spoken = el => new Set(words(el).join(" ").toLowerCase().match(/\p{L}{3,}/gu)
+    const spoken = el => new Set(words(el).join(" ").toLowerCase().match(/[\p{L}\p{M}]{3,}|\p{Lo}{2}/gu)
         ?.filter(word => !["the", "your", "enter"].includes(word)));
     const differs = (el, old) => {
         const now = spoken(el);
@@ -188,24 +188,32 @@ say => {
             for (const name of called(el)) names.add(name);
         }
         if (!now.length) return;
+        const others = [...new Set([document, ...now.map(el => el.getRootNode())])].flatMap(root => [...root.querySelectorAll("input")])
+            .filter(el => !usual.has(el) && visible(el) && !cut(el));
+        // Only what came with the password field is ordinary. What turns up later
+        // may be the one that Show password puts there, before the first has left
+        // or after that one made room for it.
+        const first = now.some(el => !places.has(el));
         for (const el of now) {
             for (const name of called(el)) names.add(name);
-            const box = el.getBoundingClientRect();
+            const box = el.getBoundingClientRect(), x = box.left + scrollX, y = box.top + scrollY;
+            const old = !first && others.length ? places.get(el) : {left: x, right: x, top: y, bottom: y};
             places.delete(el);
-            places.set(el, {left: box.left + scrollX, right: box.right + scrollX,
-                top: box.top + scrollY, bottom: box.bottom + scrollY, words: spoken(el),
-                holder: alone(el) ? new WeakRef(el.parentElement) : null});
+            places.set(el, {left: Math.min(x, old.left), right: Math.max(x + box.width, old.right),
+                top: Math.min(y, old.top), bottom: Math.max(y + box.height, old.bottom), words: spoken(el),
+                holder: alone(el) ? new WeakRef(el.parentElement) : old.holder});
             if (places.size > 20) places.delete(places.keys().next().value);
         }
-        for (const root of new Set([document, ...now.map(el => el.getRootNode())]))
-            for (const el of root.querySelectorAll("input"))
-                if (!usual.has(el) && visible(el) && !cut(el) && !instead(el)) usual.add(el);
+        if (first) for (const el of others) if (!instead(el)) usual.add(el);
     };
     // A page can be hidden while it loads. What has opened before anybody did
     // anything is no login box, whatever it holds.
     let used = false;
-    const begins = () => {
-        if (used) return;
+    const begins = event => {
+        const at = event.composedPath()[0];
+        // The page itself clicks what is not on show, and a press on an empty page
+        // opens nothing.
+        if (used || at.nodeType !== 1 || !shown(at) || [document.documentElement, document.body].includes(at)) return;
         used = true;
         for (const box of boxes.keys()) if (shown(box)) boxes.delete(box);
     };
@@ -249,6 +257,13 @@ say => {
             attributeFilter: ["type"], attributeOldValue: true});
         fields(root);
     };
+    // A part of the page with a shadow root of its own does not say when it came.
+    const parts = root => {
+        for (const el of root.querySelectorAll("*")) if (el.shadowRoot) {
+            follow(el.shadowRoot);
+            parts(el.shadowRoot);
+        }
+    };
     // Whether a name or a password can be chosen for the field with the keyboard.
     const wants = el => el?.localName === "input" && !el.readOnly && !el.disabled &&
         (el.type === "password" || known.has(el) || ["text", "email", "tel"].includes(el.type) &&
@@ -283,7 +298,7 @@ say => {
     // fills the field, but the text is the user's: after a key pressed in the
     // field, or when each press adds one character.
     const hand = event => {
-        begins();
+        begins(event);
         if (!event.isTrusted || !field || password) return;
         const at = event.type === "click" ? null : event.composedPath()[0];
         const before = passwords().map(el => [el, el.value]);
@@ -295,12 +310,12 @@ say => {
     };
     const reach = event => {
         if (event.isTrusted) heard = true;
+        if (!password) parts(document);
         glance();
-        if (event.type === "pointerdown") begins();
+        if (event.type === "pointerdown") begins(event);
         const at = event.composedPath()[0];
         // The page may hide the text itself, and show it before anything is typed.
         if (at.localName === "input" && masked(at)) keep(at);
-        for (const node of event.composedPath()) if (node.nodeType === 11) follow(node);
     };
     // A page can send events of its own. They must not hide a frame.
     const show = event => {

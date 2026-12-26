@@ -6,7 +6,7 @@ use crate::browser_tools::Action;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 /// `t` shows the password and `z` is where it is typed then.
-const SWAPS: [(&str, &str); 36] = [
+const SWAPS: [(&str, &str); 41] = [
     (
         "s1",
         "<div id=b><input id=a type=password name=login_pass></div><button id=t onclick=\"b.innerHTML='<input id=z name=login_pass>'\">t</button>",
@@ -107,12 +107,17 @@ const SWAPS: [(&str, &str); 36] = [
     // The box around it has no height, but does not hold what is fixed.
     (
         "fixed",
-        "<div style='height:0;overflow:hidden'><div style='position:fixed;left:20px;top:90px'><div id=b><input id=a type=password><i></i></div><button id=t onclick=\"b.innerHTML='<p><input id=z></p>'\">t</button></div></div>",
+        "<div style='position:relative;height:0;overflow:hidden'><div style='position:fixed;left:20px;top:90px'><div id=b><input id=a type=password><i></i></div><button id=t onclick=\"b.innerHTML='<p><input id=z></p>'\">t</button></div></div>",
     ),
     // Nor does one around the field itself.
     (
         "absolute",
         "<div style='position:relative;height:120px'><div id=b style='height:0;overflow:hidden'><input id=a type=password style='position:absolute;left:0;top:30px'></div><button id=t onclick=\"b.outerHTML='<p style=margin-top:30px><input id=z></p>'\">t</button></div>",
+    ),
+    // Nor does one in the middle of a line, which has no size of its own.
+    (
+        "inline",
+        "<span style='overflow:hidden'><span id=b style='position:relative;top:60px'><input id=a type=password></span></span><br><br><br><br><button id=t onclick=\"b.innerHTML='<input id=z>'\">t</button>",
     ),
     // An open popover or dialog is above every box around it.
     (
@@ -123,6 +128,10 @@ const SWAPS: [(&str, &str); 36] = [
     (
         "contained",
         "<div style='overflow:hidden;contain:paint;width:220px;height:80px'><div id=l style='position:absolute;left:0'><input id=a type=password name=pw></div><div id=r style='position:absolute;left:-300px'><input id=z name=pw></div></div><button id=t onclick=\"l.style.left='300px';r.style.left=0\">t</button>",
+    ),
+    (
+        "hinted",
+        "<div style='overflow:hidden;will-change:transform;width:220px;height:80px'><div id=l style='position:fixed;left:0'><input id=a type=password name=pw></div><div id=r style='position:fixed;left:-300px'><input id=z name=pw></div></div><button id=t onclick=\"l.style.left='300px';r.style.left=0\">t</button>",
     ),
     (
         "slides",
@@ -153,6 +162,19 @@ const SWAPS: [(&str, &str); 36] = [
         "leftward",
         "<script>document.dir='rtl'</script><div style='width:4000px;height:1px'></div><div style='position:fixed;left:0;top:60px'><div id=b><input id=a type=password></div><button id=t onclick=\"b.innerHTML='<input id=z>'\">t</button></div><script>scrollTo(-9999,0)</script>",
     ),
+    // For a moment both are on show, and the new one already has the keyboard.
+    (
+        "focused",
+        "<div id=b><input id=a type=password></div><button id=t onclick=\"const n=document.createElement('input');n.id='z';a.after(n);n.focus();a.remove()\">t</button>",
+    ),
+    (
+        "crossed",
+        "<div id=b><p><input id=a type=password></p></div><button id=t onclick=\"b.insertAdjacentHTML('afterbegin','<p><input id=z></p>');z.focus();setTimeout(()=>a.parentElement.remove(),100)\">t</button>",
+    ),
+    (
+        "faded",
+        "<div><input id=a type=password><input id=z style='opacity:0'></div><button id=t onclick=\"a.style.opacity=z.style.opacity=.5;z.focus();setTimeout(()=>{a.style.opacity=0;z.style.opacity=1},100)\">t</button>",
+    ),
     // The new field is elsewhere by the time the user types.
     (
         "scrolled",
@@ -167,7 +189,7 @@ const SWAPS: [(&str, &str); 36] = [
         "<div style='text-align:center' id=c><div id=b><input id=a type=password></div></div><button id=t onclick=\"b.innerHTML='<input id=z>';setTimeout(()=>c.style.paddingLeft='400px',50)\">t</button>",
     ),
 ];
-const OTHERS: [(&str, &str); 43] = [
+const OTHERS: [(&str, &str); 53] = [
     // The text is the user's, whatever the page says about it.
     (
         "r1",
@@ -180,12 +202,17 @@ const OTHERS: [(&str, &str); 43] = [
     // The field that was in the box says nothing, so the new one may be the same.
     (
         "words",
-        "<div id=m style='display:none'><div id=b><input type=password></div></div><button id=t onclick=\"m.style.display='';b.innerHTML='<label>Visible <input id=z></label>'\">t</button>",
+        "<div style='display:none'><input type=password></div><div id=m style='display:none'><div id=b><input type=password></div></div><button id=t onclick=\"m.style.display='';b.innerHTML='<label>Visible <input id=z></label>'\">t</button>",
     ),
     // The box held two, and the new field is for the first of them.
     (
         "pair",
         "<div id=m style='display:none'><div id=b><label>Key <input type=password></label><label>Again <input type=password></label></div></div><button id=t onclick=\"m.style.display='';b.innerHTML='<label>Key <input id=z></label>'\">t</button>",
+    ),
+    // One of two shows what is in it, and the other one becomes a new field.
+    (
+        "twice",
+        "<label>Key <input id=a type=password name=pw></label><label id=l>Again <input type=password name=pw></label><div style='height:300px'></div><div id=c></div><button id=t onclick=\"a.type='text';l.remove();c.innerHTML='<label>Again <input id=z name=pw></label>'\">t</button>",
     ),
     // Both fields are there, and the page scrolls to the other one.
     (
@@ -223,6 +250,16 @@ const OTHERS: [(&str, &str); 43] = [
         "folds",
         "<div id=f style='height:40px;overflow:hidden'><input id=a type=password name=pw></div><input id=z name=pw>",
     ),
+    // The button is outside the part of the page that the field is in.
+    (
+        "part",
+        "<div id=h></div><label><input id=t type=checkbox onclick=\"field.replaceWith(field=document.createElement('input'))\">Show</label><script>addEventListener('load',()=>setTimeout(()=>{const r=h.attachShadow({mode:'open'});r.innerHTML='<p></p>';window.field=r.firstChild.attachShadow({mode:'open'}).appendChild(document.createElement('input'));field.type='password'},50))</script>",
+    ),
+    // The box opens before the button is up again, and with the new field.
+    (
+        "pressed",
+        "<div id=m style='display:none'><div id=b><input type=password></div></div><button id=t onpointerdown=\"m.style.display='';b.innerHTML='<input id=z>'\">t</button>",
+    ),
     ("kennwort", "<label>Kennwort <input id=z></label>"),
     ("passord", "<label>Passord <input id=z></label>"),
     (
@@ -245,6 +282,10 @@ const OTHERS: [(&str, &str); 43] = [
     (
         "later",
         "<style>body{display:none}</style><input type=password style='display:none'><div id=c></div><button id=t onclick=\"c.innerHTML='<input id=z>'\">t</button><script>addEventListener('load',()=>document.body.style.display='block')</script>",
+    ),
+    (
+        "trapped",
+        "<div id=m style='display:none'><input type=password style='display:none'><input id=z></div><button id=t onclick=\"m.style.display=''\">t</button>",
     ),
     (
         "section",
@@ -290,6 +331,15 @@ const OTHERS: [(&str, &str); 43] = [
         "cloak",
         "<style>body{display:none}</style><aside style='visibility:hidden'><input type=password></aside><label>City <input id=z></label><script>addEventListener('load',()=>document.body.style.display='block')</script>",
     ),
+    // Its own code presses something before that, or the user the empty page.
+    (
+        "started",
+        "<style>body{display:none}</style><aside style='visibility:hidden'><input type=password></aside><button id=tab>Home</button><label>City <input id=z></label><script>addEventListener('load',()=>{tab.click();document.body.style.display='block'})</script>",
+    ),
+    (
+        "early",
+        "<style>#p{display:none}</style><div id=p><aside style='visibility:hidden'><input type=password></aside><label>City <input id=z></label></div><script>addEventListener('load',()=>{for(const at of [document,document.documentElement,document.body])at.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));p.style.display='block'})</script>",
+    ),
     (
         "guest",
         "<div id=p style='display:none'><div id=b><input type=password></div><button id=t onclick=\"b.remove();c.innerHTML='<input id=z>'\">t</button><div style='height:300px'></div><div id=c></div></div><script>addEventListener('load',()=>p.style.display='')</script>",
@@ -316,10 +366,29 @@ const OTHERS: [(&str, &str); 43] = [
         "stays",
         "<input id=z><br><input id=a type=password><button id=t onclick='a.remove()'>t</button>",
     ),
+    (
+        "kept",
+        "<div id=h></div><button id=t onclick='r.lastChild.remove()'>t</button><script>const r=h.attachShadow({mode:'open'});r.innerHTML='<input><br><input type=password>'</script>",
+    ),
+    // It turns up later, but the password field stays.
+    (
+        "joined",
+        "<div id=b><input id=a type=password></div><button id=t onclick=\"b.insertAdjacentHTML('beforeend','<br><input id=z>')\">t</button>",
+    ),
+    // The password field was here once, but had moved before it left.
+    (
+        "moved",
+        "<div id=n style='height:300px'></div><div id=b><input id=a type=password></div><div id=c></div>",
+    ),
     // One box for all dialogs of a page.
     (
         "reused",
         "<div id=m style='display:none'><div id=b><label>Password <input type=password></label></div></div><button id=t onclick=\"m.style.display='';b.innerHTML='<label>Project title <input id=z></label>'\">t</button>",
+    ),
+    // Many words of other scripts have two letters, or marks between them.
+    (
+        "scripts",
+        "<div id=m style='display:none'><div id=b><label>&#23494;&#30721; <input type=password></label></div></div><button id=t onclick=\"m.style.display='';b.innerHTML='<label>&#3594;&#3639;&#3656;&#3629; <input id=z></label>'\">t</button>",
     ),
     (
         "trap",
@@ -479,7 +548,7 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
         lab.closed(name)?;
     }
     for name in [
-        "words", "pair", "carousel", "modal", "shifted", "sunk", "greyed",
+        "words", "pair", "twice", "carousel", "modal", "shifted", "sunk", "greyed",
     ] {
         lab.open(&format!("show/{name}"))?;
         lab.check(long)?;
@@ -492,6 +561,15 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
     lab.page("z.focus(); t.click()")?;
     lab.enter("z", "made-up-word")?;
     lab.closed("a field that hid its text")?;
+    // No agent has looked at the page before.
+    lab.open("show/part")?;
+    lab.page("t.click(); field.focus()")?;
+    lab.enter("", "made-up-word")?;
+    lab.closed("a field in a part of its own")?;
+    lab.open("show/pressed")?;
+    lab.page("t.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true})); t.click()")?;
+    lab.enter("z", "made-up-word")?;
+    lab.closed("a box that opens as the button goes down")?;
     // What a box hides is measured again after it has changed.
     lab.open("show/unfolds")?;
     lab.check(long)?;
@@ -527,14 +605,19 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
         "sideways",
         "dialog",
         "stays",
+        "joined",
         "reused",
+        "scripts",
         "titled",
         "closed",
         "loading",
         "later",
         "cloak",
+        "started",
+        "early",
         "guest",
         "form",
+        "trapped",
         "section",
         "workspace",
         "generated",
@@ -545,6 +628,17 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
         lab.quiet(name)?;
         ensure!(!lab.check(long)?.password, "{name}");
     }
+    lab.open("show/kept")?;
+    lab.page("t.click(); r.firstChild.focus()")?;
+    lab.enter("", "Spring plan")?;
+    lab.quiet("a field that stays in a part of its own")?;
+    lab.open("show/moved")?;
+    lab.check(long)?;
+    lab.page("n.style.height = 0")?;
+    lab.check(long)?;
+    lab.page("n.style.height = '300px'; b.remove(); c.innerHTML = '<input id=z>'")?;
+    lab.enter("z", "Spring plan")?;
+    lab.quiet("a place that the password field had left")?;
     lab.open("show/trap")?;
     ensure!(
         lab.check(long)?
