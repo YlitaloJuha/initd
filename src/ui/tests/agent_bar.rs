@@ -164,6 +164,57 @@ fn a_page_with_a_lot_to_say_leaves_take_over_and_stop_in_sight() -> Result<()> {
     Ok(())
 }
 
+/// Claude and Codex next to each other, in a window of an ordinary size.
+#[test]
+fn a_question_shows_its_answers_and_a_part_of_the_page_in_two_panes() -> Result<()> {
+    use webview::Ask;
+    let site = "https://agent-bar.test";
+    let sign = Ask::SignIn {
+        secure: true,
+        again: false,
+    };
+    let prompt = Ask::Prompt {
+        default: String::new(),
+    };
+    for (size, ask, names) in [
+        ([1100, 720], Ask::Confirm, ["Cancel", "OK"]),
+        ([1100, 720], prompt.clone(), ["Cancel", "OK"]),
+        ([1440, 900], sign, ["Cancel", "Sign in"]),
+        ([1440, 900], prompt, ["Cancel", "OK"]),
+    ] {
+        let (_dir, mut app, ctx) = shared(size, Claude)?;
+        app.dock.beside("https://of-codex.test/");
+        app.dock.agent_clicked(Codex, "");
+        next(&mut app, &ctx, size);
+        app.dock.select_pane(0);
+        app.dock.agent_clicked(Claude, "");
+        next(&mut app, &ctx, size);
+        let event = webview::Event::Dialog(webview::Dialog {
+            id: 1,
+            ask,
+            text: "Replace the address?".into(),
+            from: site.into(),
+            again: false,
+        });
+        app.dock.browser_event(&ctx, event);
+        next(&mut app, &ctx, size);
+        let out = next(&mut app, &ctx, size);
+        let page = app.dock.page_area().context("no page")?;
+        for name in ["Take over", "Stop"].into_iter().chain(names) {
+            let seen = out.shapes.iter().any(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == name => {
+                    let drawn = t.visual_bounding_rect();
+                    s.clip_rect.contains_rect(drawn) && drawn.bottom() <= page.top()
+                }
+                _ => false,
+            });
+            assert!(seen, "{name} {size:?}");
+        }
+        assert!(app.dock.page_on_screen() && page.height() >= 24., "{page}");
+    }
+    Ok(())
+}
+
 type Draw<'a> = dyn FnMut(&mut App, &str, [u32; 2]) -> Result<()> + 'a;
 
 /// Offscreen pictures. The page comes from the check of the hidden web view,

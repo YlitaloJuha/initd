@@ -2343,11 +2343,15 @@ impl Browser {
             return None;
         }
         if !self.error.is_empty() || granted || self.waits() {
+            // The page has to stay on show, because the user may be typing in it.
+            // A question leaves it at least this much, so that its answers show too.
+            const PAGE: f32 = 32.;
+            let room = ui.available_height();
+            let most = if self.waits() { room - PAGE } else { 0. };
             ScrollArea::vertical()
                 .id_salt("browser notices")
                 .min_scrolled_height(0.)
-                // The page has to stay on show. The user may be typing in it.
-                .max_height(ui.available_height() / 2.)
+                .max_height(most.max(room / 2.))
                 .show(ui, |ui| {
                     // First, so that no page can push Take over and Stop out of sight.
                     if let Some(grant) = grant

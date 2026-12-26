@@ -583,6 +583,16 @@ fn nothing_an_agent_does_takes_the_page_out_of_sight() -> Result<()> {
         app.dock.browser_event(&ctx, Event::Stopped(elsewhere));
         settled(&mut app, &ctx, size, t + 0.2);
         assert!(app.dock.page_on_screen(), "{height}");
+        let event = Event::Dialog(webview::Dialog {
+            id: 1,
+            ask: webview::Ask::Confirm,
+            text: "many words ".repeat(180),
+            from: "https://out-of-sight.test".into(),
+            again: true,
+        });
+        app.dock.browser_event(&ctx, event);
+        settled(&mut app, &ctx, size, t + 0.4);
+        assert!(app.dock.page_on_screen(), "{height} with a question");
     }
     assert!((1..80).contains(&low), "{low} heights without a page");
     Ok(())
