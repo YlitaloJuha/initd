@@ -1134,7 +1134,7 @@ impl App {
                     ui.label(label(a.task.order.describe()));
                     if let Some((provider, instructions)) = a.task.macros().first() {
                         ui.collapsing(format!("Saved {} instructions", provider.name()), |ui| {
-                            ui.add(egui::Label::new(instructions).wrap().selectable(true));
+                            caret::wrapped(ui, instructions);
                         });
                     }
                     ui.separator();

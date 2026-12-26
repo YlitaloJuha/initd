@@ -59,7 +59,7 @@ fn recipient(
             });
             ui.data_mut(|d| d.insert_temp(key, selected));
             if let Some((_, text)) = selected.and_then(|i| parts.get(i)) {
-                ui.add(egui::Label::new(label(*text)).wrap().selectable(true));
+                caret::wrapped(ui, label(*text));
             }
         }
         ui.separator();
@@ -73,7 +73,7 @@ fn recipient(
                 "Image only"
             }));
         } else {
-            ui.add(egui::Label::new(draft.text).wrap().selectable(true));
+            caret::wrapped(ui, draft.text);
         }
         for image in draft.images {
             ui.label(label(format!("Image · {}", file_name(&image))))
@@ -82,13 +82,13 @@ fn recipient(
         if let Some(note) = model::folder_context(folders) {
             ui.add_space(5.);
             ui.collapsing("Session folders", |ui| {
-                ui.add(egui::Label::new(label(note)).wrap().selectable(true));
+                caret::wrapped(ui, label(note));
             });
         }
         if let Some(text) = profile.freehand_instructions() {
             ui.add_space(5.);
             ui.collapsing("FreeHand instructions", |ui| {
-                ui.add(egui::Label::new(label(text)).wrap().selectable(true));
+                caret::wrapped(ui, label(text));
             });
         }
     });

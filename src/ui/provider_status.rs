@@ -19,11 +19,7 @@ pub(super) fn details(ui: &mut Ui, output: &str) {
             ScrollArea::vertical()
                 .max_height(ui.ctx().content_rect().height() * 0.4)
                 .show(ui, |ui| {
-                    ui.add(
-                        egui::Label::new(RichText::new(output).monospace().size(12.))
-                            .selectable(true)
-                            .wrap(),
-                    );
+                    caret::wrapped(ui, RichText::new(output).monospace().size(12.));
                 });
         });
 }

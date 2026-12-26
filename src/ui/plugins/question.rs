@@ -214,7 +214,7 @@ impl View {
                     ui.set_width(ui.available_width());
                     if let Some((command, _)) = command {
                         let text = RichText::new(command).monospace().size(12.);
-                        ui.add(Label::new(text).selectable(true).wrap());
+                        caret::wrapped(ui, text);
                         return;
                     }
                     for (n, item) in items.iter().enumerate() {

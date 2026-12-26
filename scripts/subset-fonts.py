@@ -69,6 +69,23 @@ def one_glyph_per_character(font):
     key.coordinates.translate((-1840, 60))
     key.recalcBounds(glyphs)
     widths[cmap[KEYCAP]] = (key.xMax + 60, key.xMin)
+    # These are plain signs too, and no other bundled font has all of them. Their box goes.
+    for sign in map(ord, "ℹ↔↕↖↗↘↙↩↪⏫⏬⏯◀⤴⤵"):
+        glyph, start, contours = glyphs[cmap[sign]], 0, []
+        for end in glyph.endPtsOfContours:
+            contours.append((glyph.coordinates[start:end + 1], glyph.flags[start:end + 1]))
+            start = end + 1
+        # The box is the contour that reaches furthest.
+        contours.remove(max(contours, key=lambda c: max(x for x, _ in c[0]) - min(x for x, _ in c[0])))
+        glyph.coordinates = GlyphCoordinates([p for c, _ in contours for p in c])
+        glyph.flags = bytearray(f for _, flags in contours for f in flags)
+        glyph.endPtsOfContours, end = [], -1
+        for points, _ in contours:
+            end += len(points)
+            glyph.endPtsOfContours.append(end)
+        glyph.numberOfContours = len(contours)
+        glyph.recalcBounds(glyphs)
+        widths[cmap[sign]] = (widths[cmap[sign]][0], glyph.xMin)
     # A coarser grid of 512 steps to the em saves 45 KB. It moves no line by a visible amount.
     scale_upem(font, 512)
     return font

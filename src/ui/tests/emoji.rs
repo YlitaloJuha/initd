@@ -215,10 +215,16 @@ fn plain_signs_are_not_put_in_a_box() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     render(&mut app, &ctx, SIZE, 0.);
     for family in families() {
+        // From the icon font. The pictures of Noto Emoji are 1.27 as wide as the text is high.
         for sign in "⏺⏸⏹⏭♾☯▶➡".chars() {
-            // The pictures of Noto Emoji, box and all, are 1.27 as wide as the text is high.
             let width = laid_out(&ctx, &sign.to_string(), family.clone()).size().x;
             assert!(width < 24., "{sign} {width}");
+        }
+        // From Noto Emoji, whose boxes are drawn 17 wide and high.
+        for sign in "ℹ↔↕↖↗↘↙↩↪⏫⏬⏯◀⤴⤵".chars() {
+            let galley = laid_out(&ctx, &sign.to_string(), family.clone());
+            let drawn = galley.rows[0].glyphs[0].uv_rect.size;
+            assert!(drawn.min_elem() < 16., "{sign} {drawn}");
         }
     }
     Ok(())

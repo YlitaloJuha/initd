@@ -136,10 +136,7 @@ pub(super) fn result(ui: &mut Ui, input: &str, output: &str, failed: bool, runni
             if !output.is_empty() {
                 ui.horizontal_wrapped(|ui| {
                     if inline && !input.is_empty() {
-                        ui.add(
-                            egui::Label::new(RichText::new(input).monospace().color(colors().fg))
-                                .selectable(true),
-                        );
+                        caret::wrapped(ui, RichText::new(input).monospace().color(colors().fg));
                     }
                     if pages > 1 {
                         if ui.add_enabled(page > 0, Button::new("Previous")).clicked() {

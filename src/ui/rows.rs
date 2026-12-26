@@ -274,7 +274,7 @@ pub(super) fn contents(ui: &mut Ui, lines: &[String], left: f32, code: bool) {
             if code {
                 text = text.monospace();
             }
-            ui.add(egui::Label::new(text).selectable(true).wrap());
+            caret::wrapped(ui, text);
         }
     });
 }

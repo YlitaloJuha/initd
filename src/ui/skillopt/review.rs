@@ -98,7 +98,7 @@ fn rules_card(ui: &mut Ui, rules: &Rules, shared: bool) -> Option<Action> {
                         .id_salt("proposal evidence")
                         .max_height(96.)
                         .show(ui, |ui| {
-                            ui.add(egui::Label::new(&change.evidence).wrap().selectable(true));
+                            caret::wrapped(ui, &change.evidence);
                         });
                 }
                 ui.horizontal_wrapped(|ui| {
@@ -126,7 +126,7 @@ fn rules_card(ui: &mut Ui, rules: &Rules, shared: bool) -> Option<Action> {
             } else if rules.text.is_empty() {
                 ui.label(label("No approved instructions."));
             } else {
-                ui.add(egui::Label::new(&rules.text).wrap().selectable(true));
+                caret::wrapped(ui, &rules.text);
                 if let Some((version, previous)) = rules.earlier.last() {
                     ui.collapsing(format!("Review rollback to v{version}"), |ui| {
                         section(ui, &format!("Roll back from v{} to v{version}", rules.version));
@@ -157,15 +157,8 @@ fn diff(ui: &mut Ui, current: &str, next: &str) {
             ChangeTag::Insert => ("+", colors().good),
             ChangeTag::Equal => (" ", colors().muted),
         };
-        ui.add(
-            egui::Label::new(
-                RichText::new(format!("{mark} {}", line.value().trim_end_matches('\n')))
-                    .monospace()
-                    .color(color),
-            )
-            .wrap()
-            .selectable(true),
-        );
+        let text = format!("{mark} {}", line.value().trim_end_matches('\n'));
+        caret::wrapped(ui, RichText::new(text).monospace().color(color));
     }
 }
 

@@ -634,9 +634,9 @@ impl App {
                                 );
                             });
                             if form.inspecting.as_ref() == Some(&pair.id) {
-                                ui.add(egui::Label::new(&pair.user.body).wrap().selectable(true));
+                                caret::wrapped(ui, &pair.user.body);
                                 ui.separator();
-                                ui.add(egui::Label::new(&pair.reply.body).wrap().selectable(true));
+                                caret::wrapped(ui, &pair.reply.body);
                                 ui.separator();
                             }
                         });

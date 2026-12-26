@@ -438,7 +438,7 @@ pub(super) fn report(ui: &mut Ui, id: (&str, &Path), text: &str, most: f32) {
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 let text = RichText::new(text).monospace().size(12.);
-                ui.add(egui::Label::new(text).wrap().selectable(true));
+                caret::wrapped(ui, text);
             });
     });
 }

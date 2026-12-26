@@ -479,14 +479,11 @@ impl Page {
                                 },
                             );
                             ui.add_space(6.);
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(line.job.text.trim_end_matches('\n'))
-                                        .monospace()
-                                        .color(colors().fg),
-                                )
-                                .wrap()
-                                .selectable(true),
+                            caret::wrapped(
+                                ui,
+                                RichText::new(line.job.text.trim_end_matches('\n'))
+                                    .monospace()
+                                    .color(colors().fg),
                             );
                         });
                 } else {
@@ -698,6 +695,49 @@ mod tests {
         frame(&ctx, &mut app, vec![egui::Event::Text("!".into())]);
         let text = app.explorer[&0].docs[0].text();
         assert_eq!(text, "# Intro\n\n**Hél!lo**");
+        Ok(())
+    }
+
+    #[test]
+    fn a_selection_in_a_code_block_has_all_of_an_emoji() -> Result<()> {
+        for emoji in ["👍🏽", "⚠️", "🏴󠁧󠁢󠁥󠁮󠁧󠁿"] {
+            let line = format!("Ship {emoji} now");
+            let (_dir, _, mut app, ctx) = setup(&format!("```\n{line}\n```"))?;
+            frame(&ctx, &mut app, vec![]);
+            let out = frame(&ctx, &mut app, vec![]);
+            let text = out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == line => Some(t),
+                _ => None,
+            });
+            let text = text.context("no code")?;
+            let edge = |chars| {
+                let caret = egui::text::CCursor::new(chars);
+                text.pos + text.galley.pos_from_cursor(caret).center().to_vec2()
+            };
+            let start = edge(0) + vec2(0.5, 0.);
+            let end = edge(5).lerp(edge(5 + emoji.chars().count()), 0.9);
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            for events in [
+                vec![egui::Event::PointerMoved(start)],
+                vec![button(start, true)],
+                vec![egui::Event::PointerMoved(start.lerp(end, 0.5))],
+                vec![egui::Event::PointerMoved(end)],
+                vec![button(end, false)],
+            ] {
+                frame(&ctx, &mut app, events);
+            }
+            let out = frame(&ctx, &mut app, vec![egui::Event::Copy]);
+            let copied = out.platform_output.commands.iter().find_map(|c| match c {
+                egui::OutputCommand::CopyText(text) => Some(text.as_str()),
+                _ => None,
+            });
+            assert_eq!(copied, Some(&*format!("Ship {emoji}")));
+        }
         Ok(())
     }
 

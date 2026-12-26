@@ -569,7 +569,7 @@ fn release(ui: &mut Ui, item: &mut news::Item) -> bool {
         } else {
             &item.summary
         };
-        ui.add(egui::Label::new(label(text)).wrap().selectable(true));
+        caret::wrapped(ui, label(text));
         ui.hyperlink_to(RichText::new("Open release notes").size(13.), &item.url)
             .on_hover_text(&item.url);
         if item.pinned {

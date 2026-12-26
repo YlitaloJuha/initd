@@ -15,6 +15,7 @@ egui draws one glyph for each character and never joins a sequence into one pict
 - Variation selectors, skin tones and the tags of regional flags have no picture and no width. A joiner is hidden by egui.
 - The letters of a flag stand close together, so 🇫🇮 reads as FI.
 - The frame of a key goes around the digit before it, as in 1️⃣.
+- Plain signs that no other bundled font has, such as ℹ ↩ ⏯, lose the black box around them.
 
 The emoji icon font keeps the signs that Noto Emoji puts in a black box, such as ⏺ ⏸ ▶ ➡ ♾ ☯, as programs use them as plain signs. The script lists them. The same input files always give the same fonts, byte for byte.
 

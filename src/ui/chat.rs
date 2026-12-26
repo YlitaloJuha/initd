@@ -120,11 +120,7 @@ fn provider_request(
             if !request.detail.is_empty() {
                 inset().show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.add(
-                        egui::Label::new(RichText::new(&request.detail).monospace())
-                            .wrap()
-                            .selectable(true),
-                    );
+                    caret::wrapped(ui, RichText::new(&request.detail).monospace());
                 });
             }
             if let Some(plan) = &request.plan {

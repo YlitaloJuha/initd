@@ -277,7 +277,9 @@ impl Draft {
                     ScrollArea::vertical()
                         .id_salt(("commit error", &repo.root))
                         .auto_shrink([false, true])
-                        .show(ui, |ui| ui.add(egui::Label::new(galley).selectable(true)));
+                        .show(ui, |ui| {
+                            ui.add(egui::Label::new(caret::selectable(ui, galley)).selectable(true))
+                        });
                 });
             });
         }
