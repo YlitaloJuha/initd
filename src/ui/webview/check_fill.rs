@@ -116,8 +116,11 @@ fn command(key: &str, code: u16, window: isize) -> Result<Retained<NSEvent>> {
     event.context("No event")
 }
 
+pub(super) const LEFT_DOWN: usize = 1;
+pub(super) const LEFT_UP: usize = 2;
+
 /// A press on a point of the page.
-fn press(view: &WKWebView, kind: usize, x: f64, y: f64) -> Result<Retained<NSEvent>> {
+pub(super) fn press(view: &WKWebView, kind: usize, x: f64, y: f64) -> Result<Retained<NSEvent>> {
     let window = view.window().context("No window")?;
     let height = view.bounds().size.height;
     let y = if view.isFlipped() { y } else { height - y };
@@ -351,7 +354,6 @@ pub(super) fn run(lab: &mut Lab, dir: &Path, view: WebView) -> Result<()> {
     let ctx = lab.view.delegate.ivars().ctx.clone();
     // A window that is not on show passes no press on, so its part is played here.
     let click = |lab: &mut Lab| -> Result<()> {
-        const LEFT_DOWN: usize = 1;
         let event = press(&lab.view.view, LEFT_DOWN, 300., 300.)?;
         app.sendEvent(&event);
         hand(&lab.view);
@@ -555,7 +557,6 @@ pub(super) fn run(lab: &mut Lab, dir: &Path, view: WebView) -> Result<()> {
 
 /// The user presses something else in the window.
 pub(super) fn press_beside(view: &WebView) -> Result<()> {
-    const LEFT_DOWN: usize = 1;
     let right = view.view.bounds().size.width + 5.;
     let event = press(&view.view, LEFT_DOWN, right, 5.)?;
     heard(&view.view, view.delegate.ivars(), &event);

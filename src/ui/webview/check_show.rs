@@ -3,6 +3,7 @@
 //! check got past the lock with the pages from `s1` to `r2`.
 use super::*;
 use crate::browser_tools::Action;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 /// `t` shows the password and `z` is where it is typed then.
 const SWAPS: [(&str, &str); 23] = [
@@ -199,6 +200,18 @@ pub(super) fn page(path: &str) -> Option<String> {
     Some(format!("<!doctype html><title>{name}</title>{body}"))
 }
 
+/// Ten seconds without a sound. The page notes what the player reports.
+pub(super) fn player() -> String {
+    let mut sound = b"RIFF\xa4\x38\x01\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
+    sound.extend(b"\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0data\x80\x38\x01\0");
+    sound.resize(44 + 80_000, 0x80);
+    let sound = STANDARD.encode(sound);
+    format!(
+        "<!doctype html><script>addEventListener('input', e => document.title += e.target.id + e.isTrusted)</script>\
+         <audio id=a controls style='display:block;width:500px;height:60px' src='data:audio/wav;base64,{sound}'></audio>"
+    )
+}
+
 impl Lab {
     /// What an agent gets for a click that the user has allowed.
     fn agent_click(&mut self, selector: &str) -> Result<Option<String>> {
@@ -338,6 +351,26 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
             .is_none(),
         "a hidden trap"
     );
+
+    // The slider of a player is a field too, but nobody types there.
+    lab.open("player")?;
+    for _ in 0..200 {
+        if lab.page("return a.readyState")? == "4" {
+            break;
+        }
+        lab.rest(Duration::from_millis(50));
+    }
+    let view = lab.view.view.clone();
+    view.setHidden(false);
+    for x in [200., 300.] {
+        view.mouseDown(&*fill::press(&view, fill::LEFT_DOWN, x, 40.)?);
+        lab.rest(Duration::from_millis(100));
+        view.mouseUp(&*fill::press(&view, fill::LEFT_UP, x, 40.)?);
+        lab.rest(Duration::from_millis(100));
+    }
+    let heard = lab.page("return document.title")?;
+    ensure!(heard.starts_with("\"atrue"), "no slider: {heard}");
+    lab.quiet("a player")?;
 
     // The same word in the user's name does not make it the user's password.
     lab.open("show/same")?;

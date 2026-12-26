@@ -88,6 +88,7 @@ fn serve() -> Result<u16> {
                     "/filled" => FILLED.to_owned(),
                     "/fields" => FIELDS.to_owned(),
                     "/demo" => DEMO.to_owned(),
+                    "/player" => show::player(),
                     "/greedy" => fill::GREEDY.to_owned(),
                     "/slow" => {
                         thread::sleep(Duration::from_millis(700));
@@ -790,7 +791,6 @@ pub(crate) fn run() -> Result<()> {
         framed: vec![],
     };
     let long = Duration::from_secs(20);
-
     moves(&mut lab)?;
     keyboard(&mut lab)?;
     opened_page(&mut lab)?;

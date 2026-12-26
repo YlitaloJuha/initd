@@ -191,8 +191,9 @@ say => {
             typed.set(el, el.value);
             if (typed.size > 50) typed.delete(typed.keys().next().value);
         } else if (event.isTrusted && el.nodeType === 1 && (masked(el) || !el.isContentEditable &&
-            // The event of a closed shadow root names only its host.
-            !["textarea", "select"].includes(el.localName) && el.ownerDocument.designMode !== "on")) found();
+            // The event of a closed shadow root names only its host. So does that
+            // of a player, whose controls are fields as well.
+            !["textarea", "select", "audio", "video"].includes(el.localName) && el.ownerDocument.designMode !== "on")) found();
     };
     // A page can take the keys itself, or show keys of its own. Then its code
     // fills the field, but the text is the user's: after a key pressed in the
