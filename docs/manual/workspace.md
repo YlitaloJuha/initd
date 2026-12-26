@@ -6,9 +6,9 @@
 
 ## The workspace
 
-Flick, the fox on the app icon, waves when you open a new chat. Flick types beside the current step while an agent works and curls up below short replies when all agents are idle. Turn on **Reduce motion** in **Settings → Appearance** to keep Flick still. The fox on the left opens Agents, the terminal icon opens a shell, and the blinking cursor indicates work in progress.
+Flick, the fox on the app icon, waves when you open a new chat. Flick sits beside the current step while an agent works and curls up below short replies when all agents are idle. Turn on **Reduce motion** in **Settings → Appearance** to keep Flick still. The fox on the left opens Agents, the terminal icon opens a shell, and a small grid of moving dots shows that something runs: a wave while an agent thinks or writes, a circle while a command runs or something changes, and a diagonal while something is read, searched or checked. The dots go when an agent waits for you, stops or has been silent for two minutes.
 
-Each top tab has its own draft, folder list and side panel. Tabs pointing to the same folder edit the same files. Manage folders in the **Files** sidebar. Use the folder-plus icon to add folders or **×** beside a folder to detach it from the session. Detaching leaves files on disk. A session with previous turns, queued work or schedules keeps its original folders. Selecting new folders then starts another session.
+Each top tab has its own draft, folder list and side panel. Drag a tab to change the order, or right-click it and choose **Move left** or **Move right**. From the keyboard, press **Tab** until a session tab has the focus and open its menu with **Shift+F10**. Tabs pointing to the same folder edit the same files. Manage folders in the **Files** sidebar. Use the folder-plus icon to add folders or **×** beside a folder to detach it from the session. Detaching leaves files on disk. A session with previous turns, queued work or schedules keeps its original folders. Selecting new folders then starts another session.
 
 The folder list grows to fit your projects while leaving space for the file tree. Drag the divider below the list to adjust how many folders are visible. Double-click the divider to restore automatic sizing. Files and Git changes remember separate adjustments for each session while initd is open.
 
@@ -37,7 +37,7 @@ Files and Git open on the left. Use **Add file** in the Files header to create a
 
 Open **Agents** to see background work across sessions. Use the chevron to collapse a session or select its name to switch to it. Each running agent shows elapsed time. The stop icon beside a task stops that agent when supported. **Stop all Codex work in this session** or **Stop all Claude work in this session** stops all background work for that provider in that session.
 
-The [thumbnail stack and agent list](../chat-thumbnail-stack.md) sit inside chat. Thumbnails appear on the right when there’s space and form a compact row on narrow screens. Select one to preview the image or return to its message. The running turn’s status, with a spinner, sits directly above the composer, and the send button becomes **Stop** until the turn ends. The agent list shows each agent’s running time and a Stop control, and finished agents fold into one row. It sits in the right margin above the thumbnails, or above the composer when the chat is too narrow for a margin. Notices float just above the composer until you dismiss them, so nothing moves when one appears. Select an agent to see its status and recent steps. **Settings → Appearance** shows or hides each one. Click the magnifying glass on the left or use **Ctrl+K** (**⌘K** on macOS) for search.
+The [thumbnail stack and agent list](../chat-thumbnail-stack.md) sit inside chat. Thumbnails appear on the right when there’s space and form a compact row on narrow screens. Select one to preview the image or return to its message. The running turn’s status sits directly above the composer. A small grid of dots shows that something runs, with the same meaning everywhere: a wave when an agent thinks or writes, a circle when a command runs or something changes, and a diagonal when data loads. During a turn, the send button becomes **Stop**. The agent list shows each agent’s running time and a Stop control, and finished agents fold into one row. It sits in the right margin above the thumbnails, or above the composer when the chat is too narrow for a margin. Notices float just above the composer until you dismiss them, so nothing moves when one appears. Select an agent to see its status and recent steps. **Settings → Chat** shows or hides each one. Click the magnifying glass on the left or use **Ctrl+K** (**⌘K** on macOS) for search.
 
 Search, `@` in the composer and the side panel list the closest file name first. An exact name leads, with or without its extension. Then come names that start with your text, names with a word that does, and names that contain it. Files that only match by folder come last, and shorter paths go before longer ones. Type a slash, as in `ui/chat`, to match the whole path. In search, an action goes first once you type a word of its name.
 
@@ -52,7 +52,15 @@ Open the gear at the bottom right or type `/settings`. Select a section in the l
 - **Appearance** lets you follow the system, select Light or Dark, pick a theme, adjust the frame glow and reduce motion. The default is **Neutral** in Dark mode. Light and Dark both use white highlights. Try **JetBrains Grey** in either mode. Colored themes tint the frame glow, Flick’s tail, the main Git branch, sliders and switches. Neutral keeps the tail and branch blue.
 - **Interface scale** enlarges or shrinks everything from 80% to 150% of the default interface size, on top of the display’s own scaling. The new 100% matches the previous 110%. Use **Ctrl +** and **Ctrl −** (**⌘** on macOS), or **Ctrl 0** for 100%. The smallest window grows with the scale so layouts keep their room.
 - **Scroll speed** sets how far the mouse wheel and trackpad move everything in initd, from 25% to 300% of the system speed. Ctrl or ⌘ with the wheel still zooms at its usual speed.
-- **Typography and layout** starts with 15 px Inter for chat, 13 px [JetBrains Mono](../../assets/fonts/OFL.txt) for code and an 840 px maximum chat width. Existing settings keep their saved sizes. Both stacks can be hidden. Restore defaults keeps your custom themes.
+- **Chat** has the switches for image thumbnails, the agent list, [suggested replies](chat.md), saved tool output and staying awake. They were under **Appearance → In chat** before.
+- **Notifications** chooses when macOS or Windows tells you about a [finished or waiting chat](chat.md), with or without its name and a sound.
+- **Typography and layout** starts with 15 px Inter for chat, 13 px [JetBrains Mono](../../assets/fonts/OFL.txt) for code and an 840 px maximum chat width. Existing settings keep their saved sizes. **Restore defaults** resets looks and sizes and keeps your custom themes.
+- **Providers** shows the status of [Claude and Codex](chat.md#keeping-up-with-providers), with a page for each and one for release notes.
+- **Plugins** finds, installs, updates and turns off [plugins of Claude and Codex](chat.md#plugins) and offers their sign-in.
+- **Learning** has [project rules and suggestions](workflows.md#project-rules-and-suggestions), called SkillOpt and Sleep before.
+- **About** has the version, the update check and the licenses.
+
+A line with an arrow opens a page over the settings. Press **Esc** or **×** to go back.
 
 ### Shortcuts
 
@@ -65,7 +73,7 @@ Use the same modifier with the keys below.
 | Key | Action |
 | --- | --- |
 | K | Search files, sessions, messages and actions |
-| Enter | Queue the current prompt in the composer |
+| Enter | Queue the current prompt in the composer. In a diff, send the [comments](#comments-on-changes) |
 | F | Find in the open file, in the terminal when it has focus, or in the chat when no file is showing |
 | L | Focus the active browser address bar or the main prompt |
 | J | Go to the question or approval waiting in this chat. [Answer it from the keyboard](chat.md) |
@@ -119,7 +127,7 @@ Open **Index activity** for this tab's search and tool usage. **Last checked** s
 - **Agents** counts valid `explore_code` requests from Claude and Codex, including those marked **Unavailable** during indexing. Enabling sharing alone adds no calls. Match counts describe what the index found, before the tool shortens its reply.
 - These recent totals cover the current tab since indexing was enabled. Only the last 32 lookups stay in memory, with the caller, mode, symbol, time, duration and outcome. File impact entries omit paths. The activity list stores no source text or prompts. Turning off indexing clears this list. The daily totals in Usage remain available.
 
-**Share with Claude and Codex** lets new regular chat turns query this tab's index with the read-only `explore_code` tool. Tool results contain symbol names and relative locations and can go to the selected provider and into chat history. Sharing adds no source text to prompts automatically. Existing provider tools and their own permissions still apply. FreeHand and Sleep do not receive this tool.
+**Share with Claude and Codex** lets new regular chat turns query this tab's index with the read-only `explore_code` tool. Tool results contain symbol names and relative locations and can go to the selected provider and into chat history. Sharing adds no source text to prompts automatically. Existing provider tools and their own permissions still apply. FreeHand and rule suggestions do not receive this tool.
 
 Uncheck sharing to revoke new lookups, including from running turns. **Turn off**, closing the tab, changing its folders or quitting initd clears the index and its grant. Already shared results remain in drafts or conversations.
 
@@ -129,13 +137,89 @@ Install Git for **Git** status. **Files** and **Git** have separate trees for re
 
 The status bar shows the current branch beside the Git status. Right-click the branch to copy its name.
 
-Right-click a changed file in **Files** or **Git changes** and choose **Review changes** to read what was added and removed since the last commit, with staged and unstaged changes together. Select another file on the left to step through the rest. You can also click a deleted file, or the **+** and **−** count above an open file. New files show every line as added. Binary files and changes over 2 MiB show a short message instead. The text is read-only and leaves out unsaved edits. It follows the folder as agents finish and you save files, and keeps your place. Choose **Refresh** in the view to check sooner.
+Right-click a changed file in **Files** or **Git changes** and choose **Review changes** to read what was added and removed since the last commit, with staged and unstaged changes together. Select another file on the left to step through the rest. You can also click a deleted file, or the **+** and **−** count above an open file. New files show every line as added. Binary files and changes over 2 MiB show a short message instead. Each line has its number before and after the change. The text is read-only and leaves out unsaved edits. It follows the folder as agents finish and you save files, and keeps your place. Choose **Refresh** in the view to check sooner.
 
-To commit, choose **Review and commit…** above the changed files. Tick the files, write a message and press **Commit 2 files**. The line beside the button names the branch and repository. initd commits exactly the ticked files as they are on disk, and leaves what you staged for other files as it is. It never pushes or amends. If you staged only part of a ticked file, the whole file is committed. When a file changed after you read its changes, initd shows it again and waits for another press. The button is off while an agent works in that folder or files are [put back](chat.md#sending-and-reviewing) there, and messages you send there wait until the commit ends.
+To commit, choose **Review and commit…** above the changed files. Tick the files, write a message and press **Commit 2 files**. The line beside the button names the branch and repository. initd commits exactly the ticked files as they are on disk, and leaves what you staged for other files as it is. It never amends, and a commit never pushes by itself. If you staged only part of a ticked file, the whole file is committed. When a file changed after you read its changes, initd shows it again and waits for another press. The button is off while an agent works in that folder or files are [put back](chat.md#sending-and-reviewing) there, and messages you send there wait until the commit ends.
 
 Your Git hooks and signing run as they do in a terminal, except that nothing can ask a question there. Use a graphical prompt for your signing key. You can close the view while the commit runs, or choose **Stop**. If it fails, the message stays and the view shows what Git or the hook reported, or the end of a very long report. The message and the ticks are kept until you quit initd.
 
+### Keys and passwords
+
+Before a commit, a push or a pull request, initd looks for keys and passwords in what is about to go out. If it finds something, nothing is committed, pushed or created yet. You see the file, the line and the kind, such as **GitHub token**. For a push you also see the commit, and for a pull request whether it is in the title or the description.
+
+- Take the value out of the file and commit again. For a push, change the commit that added it, because a later commit that removes it does not take it out of the history.
+- **Not a secret** is for a value that is only an example. initd does not ask about that value again, in any project. For a file that counts by its name, it means the file with that path and content.
+- **Commit anyway**, **Push anyway** or **Create anyway** goes on with what is on the list. If something new turns up, it asks again. The list ends after 1,000 finds. Then, and when initd could not check the files, **Commit anyway** counts only while they stay as they are.
+
+A Git hook can add something while the commit is made, or make more commits. Then the commit exists, and a warning stays in the view so that you can take it out before you push.
+
+If a key was pushed before, replace it where it was made. Taking it out of the files is not enough.
+
+This is a help and not a guarantee:
+
+- initd knows the usual formats of 29 kinds of keys, passwords in web addresses, and tokens in an `Authorization` header.
+- It also finds values that look random beside a word such as `password` or `token`. In code they need quotes and 16 characters. On a line of its own in scripts and settings, such as `.sh`, `.yml`, `.ini` or a `Dockerfile`, 12 characters without quotes are enough. The same goes for commit messages and pull requests. In a file such as `.env` any value beside such a word counts, except placeholders. Paths, `arn:` names and values such as `steps.auth.outputs.token` only say where a secret is and do not count. In a file such as `.env` only paths and `arn:` names are left out. A name with the word `public`, such as `publicKeyToken`, does not count either, unless it also says `secret`, `password` or `private`.
+- It does not find a password made of words, a value without a digit or without a letter, or a key of an unknown kind that stands alone. When the name and the value are on two lines, such as `name: API_TOKEN` and `value: …` in a Kubernetes file, it finds the value only if it is one of the known kinds. A few random values also look like words, about 6 in 100 of those with 16 characters.
+- A file such as `.env`, `.netrc`, `id_rsa` or `*.p12` counts by its name when it is new or gets that name. All but `.env` files also count when they change.
+- Only added lines, the names of new files and the commit message are read, not the names of authors. A merge counts only for what is in none of the branches it joins.
+- Files in Git LFS and in submodules are not read, and neither are archives.
+- **Not checked for keys and passwords** means that Git could not show initd everything. Nothing is committed or pushed until you agree to that. Git does not show a picture or another binary file that a merge changed. A partial clone may not have a file, and initd does not download it. In that case run `git show` with the ID of the commit in a terminal, then press **Ask the server again** and push. You can also push anyway.
+- What an agent commits is checked when you push it with initd. What an agent or a terminal pushes is not checked.
+
+### Push
+
+Choose **Push…** under **Git changes**, or after a commit in **Review changes**. initd asks the server what it has and lists the commits that are new there. **Push 3 commits** sends exactly those to the branch in the heading, with your own Git, so it works with GitHub, GitLab, Bitbucket, Gitea, Forgejo, Azure DevOps and any other Git server. It never sends tags, never replaces commits on the server and never creates a pull request by itself. The new commits are [checked for keys and passwords](#keys-and-passwords) first. If something is new since you looked, you see it and press again.
+
+- Git's settings say which remote is used. When they do not, or when the branch follows one of another name, you choose. The choice is for that branch only.
+- The server's default branch needs a tick at **Push straight to main** first, again for every push.
+- When the server has commits that you do not have, push is off. Pull or merge in a terminal, or ask an agent.
+- Your `pre-push` hooks run. They get the commit's ID where a push in a terminal gives the local branch name. A hook that looks only at that name may skip its check.
+- Nothing can ask a question there. SSH keys must be in an agent, and passwords in a credential helper. If the sign-in fails, `git push` in a terminal shows what it asks.
+- Push is off while an agent works in that folder, and messages you send there wait until it ends.
+- After **Stop** or a broken connection, the server can still have taken the push. initd asks it again and says what it found. If the server does not answer or someone else changed the branch meanwhile, it says that it does not know.
+- Some servers print the address of a page to open a pull or merge request. It is shown in full and opens when you click it.
+
+### Pull and merge requests
+
+When a branch is on the server, the view **Push** asks the Git host whether there is a pull request for it. An open one is shown with **Open #42**. Otherwise there is a form with the target, title and description. They start with your commits, or with the template of the project. Nothing is sent before you press the button.
+
+| Host | What the button does |
+| --- | --- |
+| GitHub and GitLab, with their tool `gh` or `glab` installed and signed in | **Create pull request** or **Create merge request** creates it from initd |
+| GitHub, GitLab and Gitea without a tool | **Open on …** opens the form in your browser with branches, title and description |
+| Forgejo, Codeberg, Azure DevOps, Bitbucket | The same with the branches only |
+| Any other server | Opens the page of the repository when initd knows it. A link that the server prints after a push is shown too. |
+
+- initd uses the sign-in of `gh` or `glab` and never sees it. It installs neither, and shows the commands to do it yourself. A token that is only set as a variable in a terminal may not count as signed in.
+- For your own server initd asks **What runs on git.example.com?** once, unless a signed-in tool knows it. With an SSH address it may also ask where the web pages are. **Change** corrects both.
+- From a fork you choose the original or the fork as the target. On GitHub a tick lets the maintainers of the original push to your branch. Through the workflows of the fork they may then also reach its secrets. Without `gh`, add the original as a remote named `upstream`. On GitLab, Azure DevOps and Bitbucket you choose the original in the browser.
+- When the host is slow, the button stays off until `gh` or `glab` ends, at most ten minutes. initd also waits with closing until then.
+- GitLab runs description lines that start with a command such as `/label`. The view names them.
+- The title and description are [checked for keys and passwords](#keys-and-passwords) before they go to the host or into the address for your browser. A find stops that, with **Create anyway** or **Open anyway**. What you paste with **Copy description** is not checked.
+- Checks, comments, merging and closing are on the page of the host.
+
+initd gives agents no tool to push or to create a pull request. An agent can still run `git push` or `gh` in its own shell when its permissions allow that.
+
 Select a repository in the vertical list under **Git changes**. The **Commit tree** below the working files shows branches, merges and the current checkout. Drag its upper divider to resize it, click its heading to collapse it, or switch between all locally known branches and the current branch. Select a commit to inspect its message and individual file diffs, or copy its SHA. Merge diffs use the first parent. History reads local objects only. Use **Refresh** to pick up new commits.
+
+### Comments on changes
+
+Write what you think about lines of a diff, then send all comments together to Claude, Codex or both. This works in **Review changes**, in the [changes of a reply](chat.md#sending-and-reviewing) and in a commit.
+
+1. Point at a line and click the **+** beside its number. For several lines, drag over the numbers or click the first one and **Shift**-click the last. They have to be in the same block of changes. Dragging over the text still selects it.
+2. Write in the box under the lines. **Enter** closes it, **Shift+Enter** adds a line and **Esc** goes back to the lines. The text is kept each time, and a box without text goes away.
+3. Choose who gets the comments beside **Add to draft**, and press **Send 3 comments**. The line below shows the model and permissions. They are the ones of this chat, and an agent that may not edit files can only answer.
+
+**3 comments** lists all of them, also those on other files, replies and commits. Select one to go there, or delete it with **×**. The comments belong to the chat and stay until you send or delete them, also after a restart. Without the view open, a line above the message box says **3 comments not sent**.
+
+- **Who gets them:** the chat keeps its own provider, and your draft stays as it is. With **Claude, then Codex checks**, Claude acts on the comments first. Then Codex gets the same comments and Claude's answer in a second turn, and says for each comment whether it is done. It is told not to edit files, but its permissions stay the same. This takes two turns. If the first one fails or you stop it, the second waits in the queue. If you remove the first from the queue, the second goes with it. Both choices of this kind need both providers signed in and FreeHand off. When you send to one provider, a comment that mentions the other, such as `@Codex`, invites it as in [group chat](workflows.md#group-chat), and the button names both.
+- **While a turn runs** or prompts wait, the button says **Queue 3 comments**, and they wait in the queue like any other message. On a queue that is on hold they wait until you continue it.
+- **Add to draft** puts the comments after what is in the message box instead, so you can add to them before you send.
+- **When the file changes** after you wrote a comment, the comment moves with its lines. It says so when they were committed or are no longer part of a change. When the lines themselves have changed, or when it is not clear which of several similar places they are, initd shows the comment above the diff with the lines as they were. It looks once more when you press the button. If lines changed since you last saw them, or a repository cannot be read, nothing is sent and you see the comment first. Press again to send it anyway. Comments on a reply or a commit stay where they are.
+- **What is sent:** the file, the line numbers, the lines you chose, and your text. Long ranges are cut after 2 KB. Characters that do not show are written out, such as `<U+202E>`. A chat holds up to 50 comments of 4 KB each.
+- **Not everything takes comments:** binary files, files that are too large and the changes shown for a worktree have none.
+
+From the keyboard, press **Tab** until the lines have the focus. **↑** and **↓** move, and with **Shift** they choose several lines. **Enter** or **Space** opens the box. **Alt+↑** and **Alt+↓** (**Option** on macOS) go to the previous and next comment. **⌘Enter** on macOS or **Ctrl+Enter** on Windows does what the button says. In the message box the same keys always add to the queue.
 
 For HTML files, choose **Show as web page** to open a snapshot in the built-in Browser, including unsaved edits. Scripts and external assets are blocked. Open it again after editing to see the latest version.
 
@@ -224,6 +308,7 @@ Drag the left edge to resize. **Split below** opens a second launcher with its o
 
 - **Browser** uses Microsoft Edge WebView2 on Windows and Apple WebKit on macOS. Back, Forward, Reload, **Annotate**, the address bar (**Ctrl+L** or **⌘L**), **Copy link** and **Browser settings** share one row above the page. The address bar names the site. Select it to see and edit the whole address. Enter search terms or a web address. While a page loads, Reload stops it. In a narrow panel the buttons on the left make room while you type. Open **Browser settings** to choose the search engine for all browser tabs. **System default** uses the macOS web search preference when supported, otherwise Google on macOS and Bing on Windows. Use an explicit URL such as `https://intranet` for a single-word host. **Copy link** copies the loaded URL, including its query and fragment, even if you have started typing another address. HTTP and HTTPS links in replies open in a new tab when selected. By default, tabs share a persistent browser profile on this device. A site's pop-up links open in the current tab.
 - **Browser settings → Session-only cookies** applies to new tabs. Existing tabs keep their current setting. Check **This tab** to see which mode is active. Temporary browser data clears when the last session-only tab closes. Switching modes leaves the persistent profile intact.
+- **Browser settings → Clear browser data** (macOS) removes cookies and website data of all sites. Close your other browser tabs first.
 - **Annotate** with the pen. Click an element or drag a rectangle on the captured viewport, add a comment, then select **Add to chat**. The main draft gets the marked screenshot, page address without the query or fragment, bounds, and a CSS selector when available. Review the full screenshot for private content before sending. Cancel leaves the draft unchanged.
 - The **Agent** switch in **Browser settings** is off by default. Turn it on before you send a prompt in the main chat to share that browser tab. Then ask Claude or Codex to open, read, capture, scroll, click or fill in a page. Their questions [appear in the chat](#what-agents-may-do-in-your-browser). Handle sign-in and secrets yourself. Entering a password [closes the site to agents](#passwords-and-agents). FreeHand and scheduled prompts have no access to the browser. Finish any running background work before you turn the switch on. The next provider process receives the new connection.
 - **Terminal** opens Windows PowerShell or your macOS shell in the first working folder, or your home directory when no folder is open. Use the toolbar to search, copy output or interrupt a running command. Choose **Restart** after the shell exits. The shell runs locally. Hiding or changing tabs keeps it alive. Closing its tab stops the shell and its child processes. Drag across text to copy it on release. Double-click to copy a single visible row. The selection stays highlighted for **Add to chat**. A blank selection leaves the clipboard unchanged. Hold **⌘** on macOS or **Ctrl** on Windows and point at a web address or a file with a line, such as `src/cart.ts:42`. If it is underlined, a click opens it. The full path or address shows first. Only files in the session folders are links, and only when the path can mean just one of them. Text that ends right at the edge of the panel may be cut off, so it stays plain. An address over several rows may also turn plain when the panel changes size. Press **⌘F** on macOS or **Ctrl+F** on Windows to search terminal output, including up to 2,000 rows of scrollback. **Enter** goes to the next match, **Shift+Enter** goes back, and **Esc** returns to the shell. After a failed command in zsh or a supported PowerShell session, **Add to chat** appends the command, exit code and recent output to your current draft. Starting another command clears the offer. Check for credentials before sending.
@@ -301,7 +386,7 @@ To give access back, leave the page where the password was entered, open **Brows
 - A site is its registered name with everything below it, on every port. `login.example.org` also closes `app.example.org`, but `news.co.uk` and `bank.co.uk` are two sites. initd knows such endings from the [public suffix list](https://publicsuffix.org/). For `localhost` and numeric addresses it is the whole host. A password in a frame from another site closes both sites.
 - The page that holds the password stays closed for as long as it lives, also when you return to it with Back. **Annotate** is off there too.
 - Agents cannot click or type on a page once a password field is on show there, even while it is empty. A click could show the password before you type it, and typing would move your keyboard to another field. They can still read the page, scroll and open other pages. A login box that is still closed does not count if the page has taken it out of view completely. One that is only transparent, off the screen or folded away in a closed section still counts.
-- Before an agent clicks, types or opens a page, initd takes your keyboard out of the shared page, so that nothing you type lands there. This also covers the next page that opens. Click in the page to go on typing.
+- Before an agent clicks, types or opens a page, initd takes your keyboard out of the shared page, so that nothing you type lands there. On macOS, the page cannot take it back by itself. The same goes for a page that opens within about ten seconds, or that the action started to load. To go on typing, click in the page or reach it with **Tab** or VoiceOver. A page that you open from the address bar gets the keyboard as usual. On Windows, a page may take the keyboard back, and none of this has been tried there yet. Look where you are typing before you enter anything secret beside a shared page.
 - A password that the page filled in by itself, such as the details of a demo login, closes only that page, and only while it is there. The rest of the site stays open to agents.
 - The site stays closed after a restart, because you may still be signed in. initd saves the names of closed sites and nothing else about them. Names from tabs with **Session-only cookies** are never saved, and those sites are open again after a restart. If it cannot read that list, every site is closed until you choose **Let agents in again** there.
 - Before each action, initd checks the page for a password. It checks again before an agent gets text or a screenshot. If a page does not answer within a second, the action is refused.
@@ -310,7 +395,7 @@ To give access back, leave the page where the password was entered, open **Brows
 This does not cover everything:
 
 - The site itself receives the password. An agent that controls the site, such as a local server it wrote, can read it.
-- initd knows a password field by its type, by names, labels and hints such as “Password”, and by a **Show password** button that puts a plain one in its place or gives it the same name. A plain text field without any such sign looks like any other field. That also goes for one that a **Show password** button puts somewhere else on the page.
+- initd knows a password field by its type, by names, labels and hints such as “Password”, and by a **Show password** button that puts a plain one in its place or gives it the same name. A plain text field without any such sign looks like any other field. So initd misses two kinds of **Show password**: a new field with its own, different words, such as “Visible” instead of “Password”, and a new field without any words that sits somewhere else on the page. Both are noticed if they keep the name of the password field.
 - A page may fill its password field by its own code while you type. If that takes longer than half a second, the password is noticed only when an agent next tries to use the page.
 - An agent's click on a page where the password field is still hidden is allowed. If that click makes the page draw the whole login box again with a plain field, initd may not notice.
 - On a page that may not run scripts, a typed password is noticed only when an agent next tries to use that page.

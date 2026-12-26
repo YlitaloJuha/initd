@@ -20,7 +20,7 @@ use objc2::{
 use objc2_app_kit::{
     NSBitmapImageFileType, NSBitmapImageRep, NSEvent, NSEventMask, NSEventModifierFlags,
     NSEventType, NSImage, NSMenuDidBeginTrackingNotification, NSMenuDidEndTrackingNotification,
-    NSView,
+    NSSelectionDirection, NSView,
 };
 use objc2_foundation::{
     MainThreadMarker, NSDictionary, NSError, NSKeyValueObservingOptions, NSNotification,
@@ -40,7 +40,7 @@ use std::{
     path::Path,
     ptr::{self, NonNull},
     rc::Rc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use super::{
@@ -78,11 +78,32 @@ struct State {
     /// From the key button, or any menu on a login field, until the user goes
     /// on in the page.
     choosing: Cell<bool>,
-    /// An agent has acted, and the next page may be its doing.
-    agent: Cell<bool>,
-    /// The page gets no keyboard until the user clicks in it. Without this, a
-    /// page takes it back by selecting one of its fields.
+    agent: Cell<Agent>,
+    /// The page gets no keyboard until the user goes there or opens another
+    /// one. Without this, a page takes it back by selecting one of its fields.
     held: Cell<bool>,
+    /// The next address comes from the user, and the page on its way that did.
+    by_user: Cell<bool>,
+    users: RefCell<Option<Retained<WKNavigation>>>,
+}
+
+/// Whether the next page may be the doing of an agent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Agent {
+    Idle,
+    /// Its action runs, or a page has started to load since.
+    Acts,
+    Acted(Instant),
+}
+impl Agent {
+    fn recent(self) -> bool {
+        const PAGE_WAIT: Duration = Duration::from_secs(10);
+        match self {
+            Self::Idle => false,
+            Self::Acts => true,
+            Self::Acted(at) => at.elapsed() < PAGE_WAIT,
+        }
+    }
 }
 
 type Frame = (String, Retained<WKFrameInfo>);
@@ -135,6 +156,13 @@ impl State {
         {
             window.makeFirstResponder(unsafe { view.superview() }.as_deref().map(|v| &**v));
             forget_focus(&self.ctx);
+        }
+    }
+
+    /// The action has ended. A page that it loads still counts, however slow.
+    fn acted(&self, view: &WKWebView) {
+        if self.agent.get() == Agent::Acts && !unsafe { view.isLoading() } {
+            self.agent.set(Agent::Acted(Instant::now()));
         }
     }
 
@@ -207,8 +235,18 @@ define_class!(
     impl PageView {
         #[unsafe(method(becomeFirstResponder))]
         fn become_first_responder(&self) -> bool {
-            if !self.ivars().held.get() {
-                return unsafe { msg_send![super(self), becomeFirstResponder] };
+            let state = self.ivars();
+            // The user goes from one view to the next with the keyboard.
+            if self.window().is_some_and(|w| w.keyViewSelectionDirection() != NSSelectionDirection::DirectSelection) {
+                state.held.set(false);
+            }
+            if !state.held.get() {
+                let done: bool = unsafe { msg_send![super(self), becomeFirstResponder] };
+                if done {
+                    // Otherwise the rest goes to the chat field once this is hidden.
+                    forget_focus(&state.ctx);
+                }
+                return done.into();
             }
             // Then the window has the keyboard itself. Give it back to the one
             // before, which may be a page in the other pane.
@@ -233,8 +271,29 @@ define_class!(
             }
             done
         }
+
+        /// Only VoiceOver and the like call this, never the page.
+        #[unsafe(method(setAccessibilityFocused:))]
+        fn set_accessibility_focused(&self, on: bool) {
+            if on {
+                enter(self, self.ivars());
+            } else {
+                unsafe { msg_send![super(self), setAccessibilityFocused: false] }
+            }
+        }
     }
 );
+
+/// Hands the page the keyboard, for the user only.
+fn enter(view: &WKWebView, state: &State) {
+    if !view.isHidden()
+        && let Some(window) = view.window()
+    {
+        state.lead.end();
+        state.held.set(false);
+        window.makeFirstResponder(Some(view));
+    }
+}
 
 thread_local! {
     /// The page that gives up the keyboard right now.
@@ -286,7 +345,10 @@ define_class!(
                     Some(k) if k == ns_string!("title") => {
                         state.send(Event::Title(view.title().map(|t| t.to_string()).unwrap_or_default()));
                     }
-                    Some(k) if k == ns_string!("loading") => state.send(Event::Loading(view.isLoading())),
+                    Some(k) if k == ns_string!("loading") => {
+                        state.acted(view);
+                        state.send(Event::Loading(view.isLoading()));
+                    }
                     _ => {}
                 }
             }
@@ -333,8 +395,16 @@ define_class!(
             }
         }
 
+        #[unsafe(method(webView:didStartProvisionalNavigation:))]
+        fn started(&self, _view: &WKWebView, _navigation: Option<&WKNavigation>) {
+            let agent = &self.ivars().agent;
+            if agent.get().recent() {
+                agent.set(Agent::Acts);
+            }
+        }
+
         #[unsafe(method(webView:didCommitNavigation:))]
-        fn committed(&self, view: &WKWebView, _navigation: Option<&WKNavigation>) {
+        fn committed(&self, view: &WKWebView, navigation: Option<&WKNavigation>) {
             let state = self.ivars();
             state.committed.set(true);
             state.frames.borrow_mut().clear();
@@ -348,7 +418,10 @@ define_class!(
             // A page that crashed never says that it is gone.
             state.login(None);
             // What the user is choosing or typing was meant for the page before.
-            if state.agent.take() || state.choosing.get() {
+            let agent = state.agent.replace(Agent::Idle).recent();
+            if navigation.is_some_and(|n| state.users.borrow().as_deref().is_some_and(|u| ptr::eq(u, n))) {
+                state.held.set(false);
+            } else if agent || state.choosing.get() {
                 state.take_keyboard(view);
             }
             state.choosing(false);
@@ -558,6 +631,26 @@ pub(crate) fn deliver_control_tab() {
     };
 }
 
+/// Whether the main mouse button is down, wherever the pointer is.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn button_down() -> bool {
+    NSEvent::pressedMouseButtons() & 1 != 0
+}
+
+/// Whether a drag in the title area may move the window. AppKit does that by itself
+/// for whatever is drawn there, beside the events it sends.
+pub(crate) fn window_moves(view: isize, moves: bool) {
+    // SAFETY: the view belongs to the open window, which outlives this frame.
+    let Some(view) = (unsafe { (view as *const NSView).as_ref() }) else {
+        return;
+    };
+    if let Some(window) = view.window()
+        && window.isMovable() != moves
+    {
+        window.setMovable(moves);
+    }
+}
+
 fn monitor(view: &Retained<WKWebView>, state: &Rc<State>) -> Option<Retained<AnyObject>> {
     let weak = Rc::downgrade(state);
     let view = view.clone();
@@ -743,8 +836,10 @@ impl WebView {
             login: RefCell::default(),
             menu: Cell::new(false),
             choosing: Cell::new(false),
-            agent: Cell::new(false),
+            agent: Cell::new(Agent::Idle),
             held: Cell::new(false),
+            by_user: Cell::new(false),
+            users: RefCell::default(),
         });
         let this = Delegate::alloc(mtm).set_ivars(state.clone());
         let delegate: Retained<Delegate> = unsafe { msg_send![super(this), init] };
@@ -874,7 +969,20 @@ impl WebView {
     pub(in crate::ui) fn before_agent(&self) {
         let state = self.delegate.ivars();
         state.take_keyboard(&self.view);
-        state.agent.set(true);
+        state.agent.set(Agent::Acts);
+        state.by_user.set(false);
+        state.users.take();
+    }
+
+    /// The user opens the next address. The page on show gets no keyboard for
+    /// that, because an agent may have opened it.
+    pub(in crate::ui) fn user_opens(&self) {
+        self.delegate.ivars().by_user.set(true);
+    }
+
+    /// The user goes into the page without a click.
+    pub(in crate::ui) fn enter(&self) {
+        enter(&self.view, self.delegate.ivars());
     }
 
     /// Whether macOS has a list of logins to choose from.
@@ -942,9 +1050,9 @@ impl WebView {
             && let Some(address) = NSURL::URLWithString(&NSString::from_str(url))
         {
             let request = NSURLRequest::requestWithURL(&address);
-            unsafe {
-                self.view.loadRequest(&request);
-            }
+            let page = unsafe { self.view.loadRequest(&request) };
+            let state = self.delegate.ivars();
+            state.users.replace(page.filter(|_| state.by_user.take()));
         } else {
             self.delegate.ivars().send(Event::Error(
                 "Enter an HTTP or HTTPS address without embedded credentials.".into(),
@@ -1018,9 +1126,10 @@ impl WebView {
     }
 
     fn script(&self, id: u64) -> RcBlock<dyn Fn(*mut AnyObject, *mut NSError)> {
-        let weak = Rc::downgrade(self.delegate.ivars());
+        let (view, weak) = (self.view.clone(), Rc::downgrade(self.delegate.ivars()));
         RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
             let Some(state) = weak.upgrade() else { return };
+            state.acted(&view);
             let result = if let Some(error) = unsafe { error.as_ref() } {
                 Err(error.localizedDescription().to_string())
             } else if let Some(text) =
@@ -1150,6 +1259,13 @@ fn appkit_frame([l, t, r, b]: [i32; 4], bounds: NSRect, flipped: bool, scale: f6
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agent_counts_for_the_next_page_until_some_time_after_its_action() {
+        let ago = |secs| Agent::Acted(Instant::now() - Duration::from_secs(secs));
+        assert!(Agent::Acts.recent() && ago(1).recent());
+        assert!(!Agent::Idle.recent() && !ago(11).recent());
+    }
 
     #[test]
     fn retina_bounds_follow_the_parent_coordinate_system() {

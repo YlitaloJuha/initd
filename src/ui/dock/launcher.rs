@@ -456,8 +456,7 @@ pub(super) fn notes(ui: &mut Ui, id: u64, text: &mut String, app: &mut App) {
                         ui.fonts_mut(|f| f.layout_job(job))
                     };
                     let edit = ui.add(
-                        TextEdit::multiline(text)
-                            .id(edit_id(id))
+                        caret::multiline(ui, edit_id(id), text)
                             .font(font.clone())
                             .hint_text(RichText::new("Write a note…").line_height(Some(step)))
                             .margin(pad)

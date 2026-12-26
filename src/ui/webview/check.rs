@@ -88,6 +88,11 @@ fn serve() -> Result<u16> {
                     "/filled" => FILLED.to_owned(),
                     "/fields" => FIELDS.to_owned(),
                     "/demo" => DEMO.to_owned(),
+                    "/greedy" => fill::GREEDY.to_owned(),
+                    "/slow" => {
+                        thread::sleep(Duration::from_millis(700));
+                        fill::GREEDY.to_owned()
+                    }
                     "/hides" => HIDES.to_owned(),
                     "/inner" => INNER.to_owned(),
                     "/asks" => format!(
@@ -613,7 +618,8 @@ fn opened_page(lab: &mut Lab) -> Result<()> {
     }
     let address = format!("http://127.0.0.1:{}/grabs", lab.port);
     lab.view.before_agent();
-    lab.view.open_for(agent, Arc::downgrade(&process), &address);
+    lab.view
+        .open_for(agent.clone(), Arc::downgrade(&process), &address);
     lab.loaded()?;
     // SAFETY: as in `keyboard`.
     let chat = |lab: &Lab| unsafe {
@@ -633,6 +639,16 @@ fn opened_page(lab: &mut Lab) -> Result<()> {
     lab.view.lead().end();
     grabs(lab)?;
     ensure!(!lab.key()? && chat(lab), "a key went to the opened page");
+    // Tab and VoiceOver get the user into the page as well, and it goes anywhere again.
+    lab.view.lead().take(agent, Arc::downgrade(&process), None);
+    let stops = |lab: &Lab| lab.view.lead().stops(&address, "https://elsewhere.test/");
+    ensure!(stops(lab), "an agent's page went elsewhere");
+    lab.view.view.setHidden(false);
+    lab.view.enter();
+    ensure!(!chat(lab) && !stops(lab), "the user did not take over");
+    lab.view.before_agent();
+    grabs(lab)?;
+    ensure!(!lab.key()? && chat(lab), "the page kept the keyboard");
     // The user goes on in the page. A real click also gives it the keyboard.
     lab.press_mouse()?;
     // SAFETY: as in `keyboard`.
@@ -641,6 +657,9 @@ fn opened_page(lab: &mut Lab) -> Result<()> {
     }
     ensure!(!lab.key()? && !chat(lab), "the user's own page lost a key");
     lab.view.lead().end();
+    // The next page still counts as the agent's. The other checks start afresh.
+    lab.open("second")?;
+    lab.press_mouse()?;
     Ok(())
 }
 

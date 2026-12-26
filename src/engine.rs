@@ -5,6 +5,7 @@ use crate::{
     workspace::turns,
 };
 mod background;
+mod doing;
 use anyhow::{Context, Result, ensure};
 use background::{Binding, Phase};
 use eframe::egui;
@@ -23,6 +24,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub use doing::Doing;
+
 // One tool call or command of the running turn.
 pub struct Step {
     id: String,
@@ -30,6 +33,8 @@ pub struct Step {
     pub done: String,
     pub detail: String,
     pub output: String,
+    // It only reads, lists, searches or fetches.
+    reads: bool,
     pub failed: bool,
     // Whether the transcript shows its detail and output.
     pub shown: bool,
@@ -66,6 +71,8 @@ pub struct Live {
     pub todos: Vec<model::Todo>,
     // When the provider last said anything at all.
     pub heard: Option<Instant>,
+    // What the sign beside it says, and since when.
+    shown: std::cell::Cell<Option<(Doing, Instant)>>,
     pub activity: String,
     pub agents: BTreeMap<String, (String, String)>,
     // When each agent was first reported, for the running time in the chat.
@@ -204,7 +211,7 @@ impl Prepared {
         );
         ensure!(
             installation.signed_in,
-            "Check {} sign-in under Providers, then choose Check again.",
+            "Check {} sign-in under Providers, then choose Check now.",
             p.name()
         );
         let mut profile = pending.order.profiles[i].clone();
@@ -724,6 +731,10 @@ impl Job {
                             if !names.is_empty() {
                                 s.note(format!("{state} · {}{advice}", names.join(", ")), false);
                             }
+                        }
+                        Signal::Connectors(mut list) => {
+                            list.retain(|(name, _)| !name.starts_with("initd_"));
+                            s.connectors[i] = Some(list);
                         }
                         Signal::Delta(text) => {
                             live.activity = "Responding".into();

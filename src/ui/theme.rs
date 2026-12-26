@@ -201,7 +201,9 @@ fn fonts(ctx: &Context) {
         FontTweak,
     };
     let mut defs = FontDefinitions::default();
-    // egui's fallbacks, less the characters that a font before them always has.
+    // egui's fallbacks with a newer Noto Emoji, less the characters that a font before
+    // them always has. egui draws each character by itself, so in this Noto Emoji what
+    // only changes an emoji, as a skin tone does, has no width and no picture.
     let both = [Monospace, Proportional];
     for (name, data, scale, families) in [
         (
@@ -218,7 +220,7 @@ fn fonts(ctx: &Context) {
         ),
         (
             "NotoEmoji-Regular",
-            epaint_default_fonts::NOTO_EMOJI_REGULAR,
+            include_bytes!("../../assets/fonts/NotoEmoji-Regular.ttf").as_slice(),
             0.81,
             &both,
         ),
@@ -703,9 +705,9 @@ pub(super) fn checkbox<'a>(
             w.corner_radius = egui::CornerRadius::same(4);
             w.bg_fill = if *checked { c.select } else { c.bar };
             w.fg_stroke.width = 1.6;
-            if *checked {
-                w.bg_stroke = Stroke::new(1_f32, c.accent);
-            }
+            // An empty box needs an edge that stands out from what is behind it.
+            let edge = if *checked { c.accent } else { c.muted };
+            w.bg_stroke = Stroke::new(1_f32, edge);
         }
         ui.checkbox(checked, text)
     })

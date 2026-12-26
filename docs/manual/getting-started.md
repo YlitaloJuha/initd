@@ -23,7 +23,7 @@ If the browser doesn’t open, choose **Open sign-in page** when the CLI supplie
 
 Automatic setup checks the installer script against a SHA-256 digest included with this release. If the vendor changes the script, setup stops before running it. Use a newer verified initd release or install manually.
 
-For a manual installation, expand **Set up manually**. Follow the vendor instructions, run `claude auth login` or `codex login` in a terminal, then use **Providers → Check again**.
+For a manual installation, expand **Set up manually**. Follow the vendor instructions, run `claude auth login` or `codex login` in a terminal, then select the provider under **Settings → Providers** and choose **Check now**.
 
 ## Update, repair or uninstall
 

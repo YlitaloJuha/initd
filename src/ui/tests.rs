@@ -14,28 +14,46 @@ mod code;
 mod commit_files;
 mod commits;
 mod compose;
+mod diff_comments;
+mod emoji;
 mod find;
 mod find_text;
+#[cfg(unix)]
+mod info;
 mod jump;
 mod keys;
 mod layout;
+mod leaks;
 mod live_chat;
+#[cfg(unix)]
+mod notifications;
 mod onboarding;
+#[cfg(unix)]
+mod plugins;
 mod preferences;
 #[cfg(target_os = "macos")]
 mod project_commands;
 mod prompt_preview;
 #[cfg(unix)]
 mod provider_messages;
+mod pushes;
+mod reorder;
 #[cfg(unix)]
 mod reply_changes;
 #[cfg(unix)]
+mod requests;
+mod running_signs;
+#[cfg(unix)]
 mod saving;
 mod search;
+#[cfg(unix)]
+mod send_comments;
 mod session_projects;
 #[cfg(any(windows, target_os = "macos"))]
 mod side_panel;
 mod skillopt;
+mod slider;
+mod text_keys;
 mod turns;
 use crate::provider::{Signal, StepUpdate};
 use egui::{
@@ -587,7 +605,7 @@ fn send_stays_inside_the_composer_at_narrow_and_wide_sizes() -> Result<()> {
         .into_iter()
         .enumerate()
     {
-        app.desk.session_mut().draft.text = "/plugins".into();
+        app.desk.session_mut().draft.text = "/mcp".into();
         for i in 0..3 {
             render(&mut app, &ctx, size, n as f64 + i as f64 * 0.1);
         }
@@ -611,7 +629,7 @@ fn send_stays_inside_the_composer_at_narrow_and_wide_sizes() -> Result<()> {
         assert!(send.x > picker.x && (send.y - picker.y).abs() < 3.);
         click(&mut app, &ctx, size, send);
         assert!(matches!(app.dialog, Dialog::Terminal(_)));
-        assert_eq!(app.desk.session().draft.text, "/plugins");
+        assert_eq!(app.desk.session().draft.text, "/mcp");
         app.dialog = Dialog::None;
     }
     Ok(())
@@ -1105,7 +1123,6 @@ fn providers_offer_only_confirmed_updates() -> Result<()> {
     app.dialog = Dialog::Setup;
     let out = settled(&mut app, &ctx, size, 0.);
     label_pos(&out, "Up to date");
-    label_pos(&out, "Update available");
     let updates = |out: &egui::FullOutput| {
         texts(out)
             .filter(|t| t.galley.text().starts_with("Update to "))
@@ -1114,22 +1131,27 @@ fn providers_offer_only_confirmed_updates() -> Result<()> {
     assert_eq!(updates(&out), 1);
     click(&mut app, &ctx, size, label_pos(&out, "Update to 0.178.0…"));
     assert!(app.dialog == Dialog::Setup && app.setup.confirm_update == Some(Provider::Codex));
-    let out = render(&mut app, &ctx, size, 0.5);
+    // It asks on the page of the CLI, which says more about it.
+    let out = settled(&mut app, &ctx, size, 1.);
     label_pos(&out, "Run updater");
+    label_pos(&out, "0.178.0 is out");
+    assert_eq!(updates(&out), 0);
     app.setup.info[1].version = "codex-cli 0.178.0".into();
-    let invalid = render(&mut app, &ctx, size, 0.6);
+    let invalid = render(&mut app, &ctx, size, 1.6);
     label_pos(&invalid, "Cancel");
     assert!(!shows(&invalid, "Run updater"));
-    app.setup.confirm_update = None;
+    app.leave_page(&ctx);
+    render(&mut app, &ctx, size, 1.7);
+    assert!(app.setup.confirm_update.is_none());
     app.setup.info[1].version = "codex-cli 0.177.4".into();
     app.setup.versions[1] = VersionCheck::Checking;
-    let pending = render(&mut app, &ctx, size, 0.7);
+    let pending = render(&mut app, &ctx, size, 1.8);
     label_pos(&pending, "Checking for updates…");
     assert_eq!(updates(&pending), 0);
     app.tx
         .send(Message::Versions(Provider::Codex, Err("offline".into())))
         .unwrap();
-    let failed = render(&mut app, &ctx, size, 0.8);
+    let failed = render(&mut app, &ctx, size, 1.9);
     label_pos(&failed, "Couldn’t check for updates. Try again.");
     assert_eq!(updates(&failed), 0);
     app.tx
@@ -1137,7 +1159,7 @@ fn providers_offer_only_confirmed_updates() -> Result<()> {
         .unwrap();
     app.setup.info[1].version = "codex-cli 0.179.0-alpha.1".into();
     app.setup.info[0].version = "unknown".into();
-    let other = render(&mut app, &ctx, size, 0.9);
+    let other = render(&mut app, &ctx, size, 2.);
     label_pos(&other, "Ahead of latest");
     label_pos(&other, "Can’t compare versions");
     assert_eq!(updates(&other), 0);
@@ -1202,7 +1224,7 @@ fn flick_sidebar_opens_agents_and_peek_respects_reduced_motion() -> Result<()> {
     assert!(app.sidebar && app.tab == Tab::Agents);
 
     let ctx = Context::default();
-    let cursor = |time| {
+    let picture = |time| {
         let out = ctx.run(
             egui::RawInput {
                 time: Some(time),
@@ -1212,15 +1234,19 @@ fn flick_sidebar_opens_agents_and_peek_respects_reduced_motion() -> Result<()> {
                 Flick::Working.draw(&ctx.debug_painter(), egui::pos2(16., 16.), 16.);
             },
         );
-        out.shapes.iter().any(|s| {
-            matches!(&s.shape, egui::Shape::Mesh(m)
-            if m.vertices.iter().any(|v|v.pos.y>=14. && v.color==Color32::from_gray(220)))
-        })
+        let mesh = |s: &egui::epaint::ClippedShape| match &s.shape {
+            egui::Shape::Mesh(m) => Some(m.vertices.clone()),
+            _ => None,
+        };
+        let wait = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        (out.shapes.iter().find_map(mesh).unwrap(), wait)
     };
-    assert!(cursor(0.1));
-    assert!(!cursor(0.7));
-    ctx.style_mut(|s| s.animation_time = 0.);
-    assert!(cursor(0.8));
+    // It keeps still beside the dots, also in the status bar.
+    let first = picture(0.1).0;
+    for time in [0.2, 0.7, 1.3] {
+        let (mesh, wait) = picture(time);
+        assert!(mesh == first && wait > Duration::from_secs(60), "{wait:?}");
+    }
     Ok(())
 }
 
@@ -1231,12 +1257,12 @@ fn dialogs_show_their_controls_and_close_at_minimum_size() -> Result<()> {
     let size = [790, 570];
     for (n, (dialog, heading, content)) in [
         (Dialog::Help, "Commands", "/permissions"),
-        (Dialog::Setup, "Settings", "Check again"),
+        (Dialog::Setup, "Settings", "Release notes"),
         (Dialog::Schedule, "Automations", "Schedule draft"),
         (
-            Dialog::Terminal("/plugins".into()),
+            Dialog::Terminal("/mcp".into()),
             "Open in your terminal",
-            "claude plugin list",
+            "Your draft is unchanged. No message was sent.",
         ),
     ]
     .into_iter()
@@ -1263,16 +1289,17 @@ fn commands_do_not_spend_a_turn() -> Result<()> {
     for route in BOTH.map(Route::Single) {
         app.dialog = Dialog::None;
         let session = app.desk.session_mut();
-        session.draft.text = "/plugins".into();
+        session.draft.text = "/mcp".into();
         session.order.route = route;
         app.submit(&ctx, false)?;
-        assert!(
-            app.dialog == Dialog::Terminal("/plugins".into()),
-            "{route:?}"
-        );
+        assert!(app.dialog == Dialog::Terminal("/mcp".into()), "{route:?}");
         assert!(app.jobs.is_empty() && app.desk.session().history.is_empty());
         assert!(app.desk.session().queue.is_empty());
-        assert_eq!(app.desk.session().draft.text, "/plugins");
+        assert_eq!(app.desk.session().draft.text, "/mcp");
+        app.desk.session_mut().draft.text = "/plugins".into();
+        app.submit(&ctx, false)?;
+        assert!(app.dialog == Dialog::Plugins);
+        assert!(app.jobs.is_empty() && app.desk.session().draft.text.is_empty());
     }
     Ok(())
 }
@@ -1591,7 +1618,7 @@ fn working() -> Vec<Signal> {
             doing: doing.into(),
             done: done.into(),
             detail: detail.into(),
-            result: None,
+            ..Default::default()
         };
         let result = StepUpdate {
             id: id.into(),
@@ -2248,10 +2275,13 @@ fn previews() -> Result<()> {
             written.insert(name.to_owned()),
             "Duplicate preview name {name}"
         );
-        let scale = if matches!(
-            name,
-            "demo" | "stacks-retina" | "collaboration" | "group-dark" | "group-light"
-        ) {
+        let scale = if name.starts_with("plugins")
+            || name.starts_with("slider")
+            || name.starts_with("emoji")
+            || matches!(
+                name,
+                "demo" | "stacks-retina" | "collaboration" | "group-dark" | "group-light"
+            ) {
             2.
         } else {
             1.
@@ -2265,12 +2295,15 @@ fn previews() -> Result<()> {
             "review-count" => Some("+2 −0"),
             "review" | "review-light" | "review-small" => Some("+++ b/src/cart.ts"),
             "review-long" => Some("+++ b/src/shipping/rates/international-express.ts"),
+            "info-closed" => None,
+            _ if name.starts_with("info-") => Some("+6"),
             _ if name.starts_with("text-files") => Some("cart.rsshop/src"),
             _ => None,
         };
         let deadline = Instant::now() + Duration::from_secs(12);
         let mut marker = None;
         let activity = name.starts_with("code-activity");
+        let mut picture = None;
         for pass in 0.. {
             time += 0.12;
             let modifiers = if ["shortcuts", "jump-links", "jump-keys"]
@@ -2298,6 +2331,8 @@ fn previews() -> Result<()> {
                 vec![key(Key::Enter)]
             } else if name.starts_with("search") && pass == 1 {
                 typed(["ship", "@ship"][usize::from(name.contains("mention"))])
+            } else if name.starts_with("reorder-") {
+                reorder::held(&ctx, pass)
             } else if let Some(at) = marker {
                 let mut events = hover(at);
                 if name.starts_with("lines") && matches!(pass, 3 | 4) {
@@ -2315,6 +2350,7 @@ fn previews() -> Result<()> {
             let out = if name.starts_with("drop") {
                 compose::files(app, &ctx, size, &["shot.png".into()], false)
             } else {
+                let events = events.into_iter().chain(picture.take()).collect();
                 frame_at_scale(app, &ctx, size, time, events, scale, modifiers)
             };
             if name.starts_with("lines") && pass == 2 {
@@ -2357,11 +2393,28 @@ fn previews() -> Result<()> {
                     textures.insert(id, (*img).clone());
                 }
             }
+            // The app asks its renderer for a picture of the window.
+            let asked = out.viewport_output.values().flat_map(|v| &v.commands);
+            let asked = asked.filter_map(|command| match command {
+                egui::ViewportCommand::Screenshot(which) => Some(which.clone()),
+                _ => None,
+            });
+            for user_data in asked {
+                let shapes = ctx.tessellate(out.shapes.clone(), out.pixels_per_point);
+                let window = paint(size, &textures, shapes, out.pixels_per_point);
+                let wide = [window.width() as usize, window.height() as usize];
+                picture = Some(egui::Event::Screenshot {
+                    viewport_id: egui::ViewportId::ROOT,
+                    user_data,
+                    image: ColorImage::from_rgb(wide, &window).into(),
+                });
+            }
             if name.starts_with("stacks") && pass < 12 {
                 thread::sleep(Duration::from_millis(12));
                 continue;
             }
             if pass < 3
+                || (name.starts_with("reorder-") && pass < 6)
                 || ((activity
                     || name == "automation-picker"
                     || ["find", "lines", "jump-links", "recall"]
@@ -2370,6 +2423,8 @@ fn previews() -> Result<()> {
                     && pass < 8)
                 || ((name == "freehand-tooltip"
                     || name.starts_with("tabs-hover")
+                    || name.starts_with("plugins")
+                    || name.starts_with("settings")
                     || name.starts_with("tabs-setting"))
                     && pass < 12)
             {
@@ -2461,6 +2516,9 @@ fn previews() -> Result<()> {
     }
     if std::env::var("INITD_SHOTS").is_ok_and(|s| s.starts_with("turns")) {
         return turns::previews(&mut draw);
+    }
+    if std::env::var("INITD_SHOTS").is_ok_and(|s| s.starts_with("dots")) {
+        return running_signs::previews(&mut draw);
     }
     if std::env::var("INITD_SHOTS").as_deref() == Ok("learning") {
         app.dialog = Dialog::Learning;
@@ -2577,6 +2635,13 @@ export function total(cart: Cart) {
         }
         return Ok(());
     }
+    #[cfg(unix)]
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("plugins")) {
+        return plugins::pictures(&ctx, &mut draw);
+    }
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("settings-")) {
+        return preferences::pictures(&ctx, &mut draw);
+    }
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("tabs-")) {
         use crate::store::Scheme;
         let titles = [
@@ -2643,6 +2708,9 @@ export function total(cart: Cart) {
         }
         return Ok(());
     }
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("reorder-")) {
+        return reorder::shots(&ctx, &mut draw);
+    }
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("keys-")) {
         use crate::store::Scheme;
         let p = Provider::Claude;
@@ -2672,12 +2740,37 @@ export function total(cart: Cart) {
         }
         return Ok(());
     }
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("slider-")) {
+        return slider::shots(&ctx, &mut draw);
+    }
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("emoji-")) {
+        return emoji::shots(&mut draw);
+    }
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("jump-")) {
         return jump::shots(&mut draw);
     }
     #[cfg(unix)]
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("commits-")) {
         return commit_files::shots(&mut draw);
+    }
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("leaks-")) {
+        return leaks::shots(&mut draw);
+    }
+    #[cfg(unix)]
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("push-")) {
+        return pushes::shots(&mut draw);
+    }
+    #[cfg(unix)]
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("request-")) {
+        return requests::shots(&mut draw);
+    }
+    #[cfg(unix)]
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("comments-")) {
+        return diff_comments::shots(&mut draw);
+    }
+    #[cfg(unix)]
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("info-")) {
+        return info::shots(&mut draw);
     }
     #[cfg(unix)]
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("reply-")) {
@@ -2858,7 +2951,7 @@ export function total(cart: Cart) {
             doing: "Running cart tests".into(),
             done: "Ran cart tests".into(),
             detail: "cargo test cart".into(),
-            result: None,
+            ..Default::default()
         });
         running(&mut app, &ctx, p, vec![step], 12);
         draw(&mut app, "polish", [1130, 890])?;
@@ -3371,8 +3464,10 @@ export function total(cart: Cart) {
     app.dialog = Dialog::None;
     app.desk.session_mut().draft.text.clear();
     app.hide_editor = true;
-    app.dialog = Dialog::Terminal("/plugins".into());
-    draw(&mut app, "plugins", [920, 635])?;
+    app.dialog = Dialog::Terminal("/mcp".into());
+    draw(&mut app, "terminal", [920, 635])?;
+    #[cfg(unix)]
+    plugins::pictures(&ctx, &mut draw)?;
     app.desk.news.items.push(news::Item {
         provider: Provider::Codex,
         title: "Example desktop release".into(),
@@ -3498,7 +3593,8 @@ fn paint(
             }
             for y in area.min.y as u32..(area.max.y.ceil() as u32).min(size[1]) {
                 for x in area.min.x as u32..(area.max.x.ceil() as u32).min(size[0]) {
-                    let p = egui::pos2(x as f32 + 0.5, y as f32 + 0.5);
+                    // Beside the center, so that two triangles rarely share a pixel.
+                    let p = egui::pos2(x as f32 + 0.501, y as f32 + 0.5);
                     let u = cross(b - p, c - p) / total;
                     let w = cross(c - p, a - p) / total;
                     let t = 1. - u - w;

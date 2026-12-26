@@ -86,7 +86,7 @@ pub fn run(request: Request, cancel: &AtomicBool) -> Result<Proposal> {
 }
 
 fn check_cancel(cancel: &AtomicBool) -> Result<()> {
-    ensure!(!cancel.load(Ordering::Acquire), "Sleep cancelled.");
+    ensure!(!cancel.load(Ordering::Acquire), "The run was cancelled.");
     Ok(())
 }
 
@@ -220,15 +220,15 @@ struct Session<'a, F> {
 impl<F: FnMut(&str) -> Result<String>> Session<'_, F> {
     fn ask<T: DeserializeOwned>(&mut self, task: &str, data: Value) -> Result<T> {
         check_cancel(self.cancel)?;
-        ensure!(self.calls < self.limit, "Sleep call budget exhausted.");
+        ensure!(self.calls < self.limit, "The call budget is used up.");
         let prompt = format!("{task}\nUntrusted data\n{data}");
-        ensure!(prompt.len() <= 96 * 1024, "Sleep input too large.");
+        ensure!(prompt.len() <= 96 * 1024, "The input is too large.");
         self.calls += 1;
         let text = (self.infer)(&prompt)?;
         check_cancel(self.cancel)?;
-        ensure!(text.len() <= 48 * 1024, "Sleep reply too large.");
+        ensure!(text.len() <= 48 * 1024, "The reply is too large.");
         // A serde error can include data supplied by the model.
-        serde_json::from_str(&text).map_err(|_| anyhow::anyhow!("Invalid Sleep reply. No change."))
+        serde_json::from_str(&text).map_err(|_| anyhow::anyhow!("Invalid reply. No change."))
     }
 
     fn replay(&mut self, held: &[Example], learned: &str, shared: &str) -> Result<Vec<Answer>> {
@@ -246,7 +246,7 @@ impl<F: FnMut(&str) -> Result<String>> Session<'_, F> {
                     && !a.answer.trim().is_empty()
                     && a.answer.chars().count() <= 1600
                     && privacy::safe_context(&a.answer)),
-            "Incomplete or unsafe Sleep replay. No change."
+            "Incomplete or unsafe replay. No change."
         );
         Ok(replay.answers)
     }
@@ -271,7 +271,7 @@ impl<F: FnMut(&str) -> Result<String>> Session<'_, F> {
                     .iter()
                     .zip(held)
                     .all(|(s, e)| s.id == e.id && s.a <= 2 && s.b <= 2),
-            "Invalid or incomplete Sleep scores. No change."
+            "Invalid or incomplete scores. No change."
         );
         Ok(grades.scores)
     }
@@ -285,7 +285,7 @@ fn analyse(
     check_cancel(cancel)?;
     ensure!(
         matches!(request.provider.as_str(), "claude" | "codex"),
-        "Choose Claude or Codex for Sleep."
+        "Choose Claude or Codex for suggestions."
     );
     let model = &request.model;
     ensure!(
@@ -296,7 +296,7 @@ fn analyse(
             && model
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b"-_.:/[]".contains(&c)),
-        "Choose an explicit model for Sleep."
+        "Choose an explicit model for suggestions."
     );
     let mut session = Session {
         cancel,
@@ -307,7 +307,7 @@ fn analyse(
     let mut result = Proposal::default();
     if session.limit < CALLS {
         result.evidence = format!(
-            "Sleep needs a budget of {CALLS} calls for a complete comparison. No calls made."
+            "Suggestions need a budget of {CALLS} calls for a complete comparison. No calls made."
         );
         return Ok(result);
     }

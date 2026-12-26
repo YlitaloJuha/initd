@@ -367,6 +367,7 @@ impl App {
         let mut open = None;
         let mut impact = None;
         let mut review = None;
+        let mut push = None;
         let mut new_in = None;
         let mut switch = None;
         let mut list = vec![];
@@ -386,6 +387,7 @@ impl App {
                 && let Some(commit) = self.commits.panel(ui, &dir, (index, state.generation))
             {
                 self.commit = Some(commit);
+                self.outbox.opened();
                 self.dialog = Dialog::Commit;
             }
             if add_file {
@@ -472,6 +474,12 @@ impl App {
                                 status_ink,
                             );
                             top.max.x = badge.left() - 8.;
+                            let sign = self.session_jobs(i).find_map(Sign::of);
+                            if let Some(sign) = sign.filter(|_| status_ink == colors().good) {
+                                let at = badge.left_center() - vec2(5. + dots::SMALL * 0.5, 0.);
+                                dots::paint(p, at, dots::SMALL, sign);
+                                top.max.x -= dots::SMALL + 5.;
+                            }
                             let font = if selected {
                                 FontId::new(13.5, bold())
                             } else {
@@ -546,7 +554,17 @@ impl App {
                     } else if let Some(repo) = ws.repos.iter().find(|r| r.root == *dir) {
                         if let Some(msg) = &repo.error {
                             ui.colored_label(colors().warn, msg);
-                        } else if repo.changes.count == 0 {
+                            return;
+                        }
+                        let mut push_row = |ui: &mut Ui| {
+                            let row = workspace::push::offered()
+                                && chrome::menu_row(ui, Icon::Send, "Push…", None, false).clicked();
+                            if row {
+                                push = Some(dir.clone());
+                            }
+                        };
+                        if repo.changes.count == 0 {
+                            push_row(ui);
                             ui.label(label("Working tree clean"));
                         } else {
                             let text = "Review and commit…";
@@ -555,6 +573,7 @@ impl App {
                             {
                                 *tree.review = Some(dir.join(first));
                             }
+                            push_row(ui);
                             ui.push_id(("git", dir), |ui| {
                                 tree.changed(ui, &repo.changes, dir, dir, 0)
                             });
@@ -582,6 +601,9 @@ impl App {
         }
         if let Some(path) = review {
             self.review_file(&path);
+        }
+        if let Some(root) = push {
+            self.open_push(ctx, root);
         }
         if let Some(p) = open {
             self.open_file(ctx, p);
@@ -782,7 +804,7 @@ fn workspace_root(
     use egui::{Align2, FontId, Rect, Sense, vec2};
     let ws = &state.workspace;
     if state.loading {
-        ui.label(label("Reading folders…"));
+        dots::line(ui, Sign::Load, label("Reading folders…"));
     }
     if ws.truncated {
         ui.colored_label(
@@ -964,10 +986,7 @@ impl Tree<'_> {
     fn folder(&mut self, ui: &mut Ui, dir: &Path, depth: usize) {
         let Some(nodes) = self.ws.children.get(dir) else {
             self.list.push(dir.to_owned());
-            ui.horizontal(|ui| {
-                Flick::busy(ui);
-                ui.label(label("Loading…"));
-            });
+            dots::line(ui, Sign::Load, label("Loading…"));
             return;
         };
         if nodes.is_empty() {

@@ -1,8 +1,8 @@
 //! Historical file changes are read from objects, independent of the working tree.
 //! Uncommitted changes compare the saved files with HEAD.
 use super::history;
-use crate::process;
-use anyhow::{Result, bail, ensure};
+use crate::{process, review::key};
+use anyhow::{Result, anyhow, ensure};
 use std::{
     ffi::OsString,
     fs,
@@ -11,6 +11,83 @@ use std::{
 };
 
 const LIMIT: usize = 2 * 1024 * 1024;
+
+/// One line of a diff.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Row {
+    pub text: String,
+    /// The number of this line before and after the change. Both are missing for headers and notes.
+    pub old: Option<u32>,
+    pub new: Option<u32>,
+    /// Tells the whole line apart when the text is cut off.
+    full: Option<u64>,
+}
+
+impl Row {
+    pub fn numbered(&self) -> bool {
+        self.old.or(self.new).is_some()
+    }
+
+    /// Equal for lines with the same text, whatever their sign.
+    pub fn key(&self) -> u64 {
+        self.full.unwrap_or_else(|| key(content(&self.text)))
+    }
+
+    pub(super) fn note(text: &str) -> Self {
+        Self {
+            text: text.into(),
+            ..Default::default()
+        }
+    }
+}
+
+/// A line without its sign. Git can leave out the space of an empty one.
+fn content(line: &str) -> &str {
+    line.get(1..).unwrap_or_default()
+}
+
+/// Counts the lines of a file while its diff is read.
+#[derive(Default)]
+struct Count {
+    next: [u32; 2],
+    /// How many lines the block still has. The signs alone do not tell where it ends.
+    left: [u32; 2],
+}
+
+impl Count {
+    fn row(&mut self, line: &str) -> [Option<u32>; 2] {
+        if self.left == [0, 0] {
+            if let Some([old, new]) = block(line) {
+                (self.next, self.left) = ([old.0, new.0], [old.1, new.1]);
+            }
+            return [None; 2];
+        }
+        let sides = match line.as_bytes().first() {
+            Some(b'-') => [true, false],
+            Some(b'+') => [false, true],
+            Some(b'\\') => [false; 2],
+            // Git can leave out the space of an empty line.
+            _ => [true; 2],
+        };
+        [0, 1].map(|side| {
+            let number = sides[side].then_some(self.next[side]);
+            self.next[side] = self.next[side].saturating_add(sides[side].into());
+            self.left[side] = self.left[side].saturating_sub(sides[side].into());
+            number
+        })
+    }
+}
+
+/// The first line and the number of lines on both sides, from `@@ -1,2 +3 @@`.
+fn block(line: &str) -> Option<[(u32, u32); 2]> {
+    let mut parts = line.strip_prefix("@@ ")?.split(' ');
+    let mut side = |sign| {
+        let range = parts.next()?.strip_prefix(sign)?;
+        let (first, count) = range.split_once(',').unwrap_or((range, "1"));
+        Some((first.parse().ok()?, count.parse().ok()?))
+    };
+    Some([side('-')?, side('+')?])
+}
 const FORMAT: [&str; 9] = [
     "--no-color",
     "--no-ext-diff",
@@ -36,7 +113,12 @@ fn git(root: &Path, args: &[&str], files: &[OsString]) -> Result<Vec<u8>> {
     )
 }
 
-pub fn patch(root: &Path, id: &str, path: &str) -> Result<String> {
+/// The lines to show for one file of a commit.
+pub fn committed(root: &Path, id: &str, path: &str) -> Result<Vec<Row>> {
+    shown(patch(root, id, path), "No patch available for this file.")
+}
+
+fn patch(root: &Path, id: &str, path: &str) -> Result<String> {
     ensure!(history::object_id(id), "Invalid commit ID");
     ensure!(
         !path.contains(['\0', '\\'])
@@ -59,18 +141,34 @@ pub fn patch(root: &Path, id: &str, path: &str) -> Result<String> {
 // Laying out one minified file on a single line would stall the window.
 const LINE_LIMIT: usize = 2000;
 
-/// The lines to show for one file with uncommitted changes, staged or not.
-pub fn working(root: &Path, path: &str) -> Result<Vec<String>> {
+/// The commit that uncommitted changes are compared with, or the empty tree before the first.
+pub fn base(root: &Path) -> Result<String> {
+    let head = history::head(root).and_then(|head| {
+        if !head.is_empty() {
+            return Ok(head);
+        }
+        let id = git(root, &["hash-object", "-t", "tree", "--stdin"], &[])?;
+        Ok(String::from_utf8(id)?.trim().to_owned())
+    });
+    head.map_err(|e| failed(&e))
+}
+
+/// The lines to show for one file with changes since this commit, staged or not.
+pub fn working(root: &Path, path: &str, base: &str) -> Result<Vec<Row>> {
+    ensure!(history::object_id(base), "Invalid commit ID");
     let path = Path::new(path);
     ensure!(
         path.file_name().is_some() && path.components().all(|c| matches!(c, Component::Normal(_))),
         "Expected a repository-relative file path"
     );
-    shown(compare(root, path), "No changes since the last commit.")
+    shown(
+        compare(root, path, base),
+        "No changes since the last commit.",
+    )
 }
 
 /// The lines to show for one file in a repository of initd's own, which has no files on disk.
-pub(super) fn between(dir: &Path, trees: &[String; 2], path: &str) -> Result<Vec<String>> {
+pub(super) fn between(dir: &Path, trees: &[String; 2], path: &str) -> Result<Vec<Row>> {
     let args = [
         &["--git-dir=.", "-c", "core.quotePath=false"][..],
         &["diff-tree", "-r"],
@@ -83,35 +181,42 @@ pub(super) fn between(dir: &Path, trees: &[String; 2], path: &str) -> Result<Vec
     shown(diff, "No patch available for this file.")
 }
 
-fn shown(diff: Result<String>, none: &str) -> Result<Vec<String>> {
+fn shown(diff: Result<String>, none: &str) -> Result<Vec<Row>> {
     match diff {
-        Ok(text) if text.is_empty() => Ok(vec![none.into()]),
+        Ok(text) if text.is_empty() => Ok(vec![Row::note(none)]),
         Ok(text) => Ok(readable(&text)),
         Err(e) if e.to_string() == process::TOO_LARGE => {
-            Ok(vec!["This change is too large to show here.".into()])
+            Ok(vec![Row::note("This change is too large to show here.")])
         }
-        Err(e) => {
-            let text = e.to_string();
-            let reason = text.split_once(" · ").map_or(&*text, |(_, reason)| reason);
-            let reason = reason.lines().next().unwrap_or_default();
-            bail!("Could not compare this file · {reason}")
-        }
+        Err(e) => Err(failed(&e)),
     }
 }
 
-fn compare(root: &Path, path: &Path) -> Result<String> {
-    let files = super::file_pathspecs(path);
-    let mut base = history::head(root)?;
-    if base.is_empty() {
-        // Before the first commit every file is new. Git knows the empty tree.
-        let id = git(root, &["hash-object", "-t", "tree", "--stdin"], &[])?;
-        base = String::from_utf8(id)?.trim().to_owned();
+fn failed(e: &anyhow::Error) -> anyhow::Error {
+    let text = e.to_string();
+    let reason = text.split_once(" · ").map_or(&*text, |(_, reason)| reason);
+    let reason = reason.lines().next().unwrap_or_default();
+    anyhow!("Could not compare this file · {reason}")
+}
+
+/// What tells the lines of a file on disk apart. A link or a very large file has none.
+pub fn saved(root: &Path, path: &str) -> Vec<u64> {
+    let file = root.join(path);
+    let plain = file.symlink_metadata();
+    if !plain.is_ok_and(|m| m.is_file() && m.len() <= LIMIT as u64) {
+        return vec![];
     }
+    let bytes = fs::read(file).unwrap_or_default();
+    String::from_utf8_lossy(&bytes).lines().map(key).collect()
+}
+
+fn compare(root: &Path, path: &Path, base: &str) -> Result<String> {
+    let files = super::file_pathspecs(path);
     let args = [
         &["-c", "core.quotePath=false", "diff"][..],
         &["--ignore-submodules=none"],
         &FORMAT,
-        &[&base],
+        &[base],
     ]
     .concat();
     let mut text = String::from_utf8_lossy(&git(root, &args, &files)?).into_owned();
@@ -127,7 +232,7 @@ fn compare(root: &Path, path: &Path) -> Result<String> {
         return Ok(text);
     }
     if !untracked(&["--exclude-standard"], &files[..1])? {
-        let args = ["diff", "--cached", "--name-status", &base];
+        let args = ["diff", "--cached", "--name-status", base];
         let staged = match git(root, &args, &files)?.first() {
             None => "",
             Some(b'U') => "This file has a merge conflict. The saved file matches the last commit.",
@@ -179,7 +284,7 @@ fn added(path: &Path, kind: &str, body: &str) -> String {
 }
 
 /// Say first what the lines themselves cannot show.
-fn readable(text: &str) -> Vec<String> {
+fn readable(text: &str) -> Vec<Row> {
     let mut notes = vec![];
     let crlf = |sign: char, header: &str| {
         text.split('\n')
@@ -197,15 +302,24 @@ fn readable(text: &str) -> Vec<String> {
     }
     let mut lines = vec![];
     let mut cut = false;
+    let mut count = Count::default();
     for line in text.lines() {
+        let [old, new] = count.row(line);
         let end = line.char_indices().nth(LINE_LIMIT);
         cut |= end.is_some();
-        lines.push(end.map_or(line.into(), |(i, _)| format!("{}…", &line[..i])));
+        let text = end.map_or(line.into(), |(i, _)| format!("{}…", &line[..i]));
+        let full = end.is_some().then(|| key(content(line)));
+        lines.push(Row {
+            text,
+            old,
+            new,
+            full,
+        });
     }
     if cut {
         notes.push("Long lines are cut off here.");
     }
-    lines.splice(0..0, notes.into_iter().map(str::to_owned));
+    lines.splice(0..0, notes.into_iter().map(Row::note));
     lines
 }
 
@@ -213,6 +327,15 @@ fn readable(text: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::workspace::fixture_git;
+
+    fn working(root: &Path, path: &str) -> Result<Vec<Row>> {
+        super::working(root, path, &base(root)?)
+    }
+
+    fn text(rows: &[Row]) -> String {
+        let lines = rows.iter().map(|row| row.text.as_str());
+        lines.collect::<Vec<_>>().join("\n")
+    }
 
     #[test]
     fn rejects_revisions_and_non_file_paths() {
@@ -293,7 +416,7 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let root = temp.path();
         let run = |args: &[&str]| fixture_git(root, args);
-        let shown = |path: &str| working(root, path).map(|lines| lines.join("\n"));
+        let shown = |path: &str| working(root, path).map(|rows| text(&rows));
         run(&["init", "-q", "-b", "main"])?;
         // Personal Git settings must not reach the view.
         run(&["config", "diff.noprefix", "true"])?;
@@ -389,7 +512,7 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let root = temp.path();
         let run = |args: &[&str]| fixture_git(root, args);
-        let shown = |path: &str| working(root, path).map(|lines| lines.join("\n"));
+        let shown = |path: &str| working(root, path).map(|rows| text(&rows));
         run(&["init", "-q"])?;
         fs::write(root.join("big"), "a\n")?;
         run(&["add", "."])?;
@@ -407,8 +530,12 @@ mod tests {
         }
         fs::write(root.join("app.min.js"), "é".repeat(900_000))?;
         let lines = working(root, "app.min.js")?;
-        assert_eq!(lines[0], "Long lines are cut off here.");
-        assert!(lines.iter().all(|l| l.chars().count() <= LINE_LIMIT + 1));
+        assert_eq!(lines[0].text, "Long lines are cut off here.");
+        assert!(
+            lines
+                .iter()
+                .all(|l| l.text.chars().count() <= LINE_LIMIT + 1)
+        );
 
         fs::create_dir(root.join("lib"))?;
         fixture_git(&root.join("lib"), &["init", "-q"])?;
@@ -463,9 +590,9 @@ mod tests {
         fs::remove_dir_all(root.join("folder"))?;
         symlink("..", root.join("folder"))?;
         for path in ["folder", "folder/secret"] {
-            assert!(!working(&root, path)?.join("\n").contains("token"));
+            assert!(!text(&working(&root, path)?).contains("token"));
         }
-        assert!(working(&root, "folder")?.contains(&"+..".into()));
+        assert!(text(&working(&root, "folder")?).contains("\n+.."));
         run(&["rm", "-rqf", "--cached", "folder"])?;
         fs::write(root.join("notes"), "mine\n")?;
         run(&["add", "notes"])?;
@@ -473,10 +600,121 @@ mod tests {
         fs::remove_file(root.join("notes"))?;
         for name in ["notes", "new"] {
             symlink("../secret", root.join(name))?;
-            let text = working(&root, name)?.join("\n");
+            let text = text(&working(&root, name)?);
             assert!(text.contains("\n+../secret\n"), "{text}");
             assert!(!text.contains("token"));
         }
+        Ok(())
+    }
+
+    /// What stands in front of each row, and the row.
+    fn numbered(rows: &[Row]) -> Vec<String> {
+        let n = |n: Option<u32>| n.map_or("·".into(), |n| n.to_string());
+        let row = |r: &Row| format!("{} {} {}", n(r.old), n(r.new), r.text);
+        rows.iter().map(row).collect()
+    }
+
+    #[test]
+    fn rows_have_the_line_numbers_of_both_sides() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let run = |args: &[&str]| fixture_git(root, args);
+        run(&["init", "-q", "-b", "main"])?;
+        // Personal settings can leave out the space of an empty line.
+        run(&["config", "diff.suppressBlankEmpty", "true"])?;
+        run(&["config", "core.autocrlf", "false"])?;
+        // Lines that look like headers once they have a sign.
+        let old = "one\n-- two\n\nthree\n4\n5\n6\n7\n8\n9\n10\nend";
+        fs::write(root.join("a"), old)?;
+        fs::write(root.join("gone"), "x\ny\n")?;
+        fs::write(root.join("dos"), "a\r\nb\r\n")?;
+        run(&["add", "."])?;
+        run(&["commit", "-qm", "base"])?;
+        let new = "one\n++ two\n@@ -1 +1 @@\n\nthree\n4\n5\n6\n7\n8\n9\n10\nend\n";
+        fs::write(root.join("a"), new)?;
+        let expected = [
+            "· · --- a/a",
+            "· · +++ b/a",
+            "· · @@ -1,5 +1,6 @@",
+            "1 1  one",
+            "2 · --- two",
+            "· 2 +++ two",
+            "· 3 +@@ -1 +1 @@",
+            "3 4 ",
+            "4 5  three",
+            "5 6  4",
+            "· · @@ -9,4 +10,4 @@ three",
+            "9 10  8",
+            "10 11  9",
+            "11 12  10",
+            "12 · -end",
+            "· · \\ No newline at end of file",
+            "· 13 +end",
+        ];
+        assert_eq!(numbered(&working(root, "a")?)[2..], expected);
+        run(&["commit", "-qam", "edit"])?;
+        let id = run(&["rev-parse", "HEAD"])?;
+        assert_eq!(numbered(&committed(root, &id, "a")?)[2..], expected);
+
+        fs::remove_file(root.join("gone"))?;
+        let rows = numbered(&working(root, "gone")?);
+        assert_eq!(rows[rows.len() - 2..], ["1 · -x", "2 · -y"]);
+        fs::write(root.join("new"), "x\n\ny")?;
+        let rows = numbered(&working(root, "new")?);
+        let last = [
+            "· 1 +x",
+            "· 2 +",
+            "· 3 +y",
+            "· · \\ No newline at end of file",
+        ];
+        assert_eq!(rows[rows.len() - 4..], last);
+        fs::write(root.join("empty"), "")?;
+        let rows = working(root, "empty")?;
+        assert!(rows.iter().all(|r| r.old.or(r.new).is_none()));
+
+        // A note above the diff has no number and moves none.
+        fs::write(root.join("dos"), "a\nb\n")?;
+        let rows = numbered(&working(root, "dos")?);
+        assert_eq!(rows[0], "· · Line endings changed from CRLF to LF.");
+        assert_eq!(
+            rows[rows.len() - 4..],
+            ["1 · -a", "2 · -b", "· 1 +a", "· 2 +b"]
+        );
+
+        // Both sides of a conflict are in the file, and the diff counts them.
+        run(&["commit", "-qam", "dos"])?;
+        run(&["checkout", "-qb", "side"])?;
+        fs::write(root.join("dos"), "side\nb\n")?;
+        run(&["commit", "-qam", "side"])?;
+        run(&["checkout", "-q", "main"])?;
+        fs::write(root.join("dos"), "main\nb\n")?;
+        run(&["commit", "-qam", "main"])?;
+        assert!(run(&["merge", "-q", "side"]).is_err());
+        let rows = working(root, "dos")?;
+        let main = rows.iter().find(|r| r.text == " main").unwrap();
+        assert_eq!((main.old, main.new), (Some(1), Some(2)));
+        let last = rows.iter().rfind(|r| r.new.is_some()).unwrap();
+        assert_eq!((&*last.text, last.old, last.new), (" b", Some(2), Some(6)));
+        Ok(())
+    }
+
+    #[test]
+    fn long_lines_of_a_commit_are_cut_too() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let run = |args: &[&str]| fixture_git(root, args);
+        run(&["init", "-q"])?;
+        fs::write(root.join("app.min.js"), "é".repeat(LINE_LIMIT + 1))?;
+        fs::write(root.join("log"), "text\n".repeat(LIMIT / 5 + 1))?;
+        run(&["add", "."])?;
+        run(&["commit", "-qm", "base"])?;
+        let id = run(&["rev-parse", "HEAD"])?;
+        let rows = committed(root, &id, "app.min.js")?;
+        assert_eq!(rows[0].text, "Long lines are cut off here.");
+        let line = rows.iter().find(|r| r.new == Some(1)).unwrap();
+        assert_eq!(line.text, format!("+{}…", "é".repeat(LINE_LIMIT - 1)));
+        let rows = committed(root, &id, "log")?;
+        assert_eq!(rows, [Row::note("This change is too large to show here.")]);
         Ok(())
     }
 }

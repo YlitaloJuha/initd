@@ -17,7 +17,7 @@ use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     CapturePreviewCompletedHandler, ContentLoadingEventHandler,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    DocumentTitleChangedEventHandler, ExecuteScriptCompletedHandler,
+    DocumentTitleChangedEventHandler, ExecuteScriptCompletedHandler, FocusChangedEventHandler,
     FrameChildFrameCreatedEventHandler, FrameCreatedEventHandler,
     FrameWebMessageReceivedEventHandler, LaunchingExternalUriSchemeEventHandler,
     Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
@@ -229,6 +229,12 @@ impl WebView {
         if self.state.borrowed.take() {
             self.state.take_keyboard();
         }
+    }
+
+    /// The user opens the next address.
+    pub(in crate::ui) fn user_opens(&self) {
+        self.state.agent.set(false);
+        self.state.borrowed.set(false);
     }
 
     pub(in crate::ui) fn navigate(&self, url: &str) {
@@ -514,7 +520,10 @@ impl State {
         }
     }
 
-    /// What the user types next must not land where an agent wants it.
+    /// What the user types next must not land where an agent wants it. Nothing
+    /// here keeps the page from taking the keyboard back, and none of this has
+    /// run on Windows yet. Until it has, agents ask before each click and
+    /// entry there, whatever the user allowed.
     fn take_keyboard(&self) {
         if self.focus_parent() {
             forget_focus(&self.ctx);
@@ -848,6 +857,17 @@ impl State {
                                 }
                             }
                         }
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+            // Otherwise the rest goes to the chat field once the page is hidden.
+            let weak = Rc::downgrade(self);
+            controller.0.add_GotFocus(
+                &FocusChangedEventHandler::create(Box::new(move |_, _| {
+                    if let Some(state) = weak.upgrade() {
+                        forget_focus(&state.ctx);
                     }
                     Ok(())
                 })),

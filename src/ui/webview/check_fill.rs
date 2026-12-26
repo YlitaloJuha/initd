@@ -1,7 +1,7 @@
 //! The Edit menu and the way from a login field to the list of macOS. No menu
 //! ever opens here: both ways to show one are replaced before anything else,
 //! and only note what would have been there. The list itself needs your hands.
-use super::super::{deliver_control_tab, holds_keyboard, menu};
+use super::super::{Agent, deliver_control_tab, holds_keyboard, menu};
 use super::*;
 use objc2::{
     DefinedClass, MainThreadOnly,
@@ -22,6 +22,9 @@ const PAGE: &str = r#"<!doctype html><title>made up</title>
 <input id=note><textarea id=text></textarea>
 <iframe id=same></iframe><script>same.contentDocument.write("<input type=password>")</script>
 <iframe id=other src="data:text/html,<input id=pass type=password><script>addEventListener('focus',()=>pass.focus())</script>"></iframe>"#;
+
+/// It wants the keyboard as soon as it is there.
+pub(super) const GREEDY: &str = "<!doctype html><input id=z autofocus><script>z.focus()</script>";
 
 thread_local! {
     /// What each menu held that would have opened, and what had the keyboard.
@@ -344,7 +347,6 @@ pub(super) fn run(lab: &mut Lab, dir: &Path, view: WebView) -> Result<()> {
     ensure!(!focused_in(lab), "the new page has the keyboard");
 
     // An agent acts while the user types, and the page wants the keyboard.
-    let greedy = "<!doctype html><input id=z autofocus><script>z.focus()</script>";
     let chat = eframe::egui::Id::new("chat field");
     let ctx = lab.view.delegate.ivars().ctx.clone();
     // A window that is not on show passes no press on, so its part is played here.
@@ -383,7 +385,7 @@ pub(super) fn run(lab: &mut Lab, dir: &Path, view: WebView) -> Result<()> {
             // The user returns to the page before the next one is there.
             click(lab)?;
         }
-        load(&lab.view.view, page, greedy);
+        load(&lab.view.view, page, GREEDY);
         lab.loaded()?;
         ensure!(
             !focused_in(lab),
@@ -413,10 +415,41 @@ pub(super) fn run(lab: &mut Lab, dir: &Path, view: WebView) -> Result<()> {
     load(&lab.view.view, page, PAGE);
     lab.loaded()?;
     click(lab)?;
-    load(&lab.view.view, page, greedy);
+    load(&lab.view.view, page, GREEDY);
     lab.loaded()?;
     ensure!(focused_in(lab), "the user's page lost the keyboard");
 
+    // The ways back into the page without a mouse.
+    type Go = fn(&WebView);
+    let ways: [(&str, Go); 3] = [
+        ("Tab in initd", |view| view.enter()),
+        ("VoiceOver", |view| unsafe {
+            msg_send![&view.view, setAccessibilityFocused: true]
+        }),
+        ("the next view", |view| {
+            let window = view.view.window().unwrap();
+            unsafe { view.parent.setNextKeyView(Some(&view.view)) };
+            window.selectKeyViewFollowingView(&view.parent);
+        }),
+    ];
+    for (way, go) in ways {
+        lab.view.before_agent();
+        lab.page("z.focus()")?;
+        ensure!(!focused_in(lab), "{way}: too early");
+        ctx.memory_mut(|m| m.request_focus(chat));
+        go(&lab.view);
+        ensure!(focused_in(lab), "{way}: the page has no keyboard");
+        // The page may be hidden before the user has typed the last character.
+        lab.view.bounds(None);
+        ensure!(!focused_in(lab), "{way}: a hidden page has the keyboard");
+        ensure!(
+            ctx.memory(|m| m.focused()).is_none(),
+            "{way}: the rest goes on in the chat field"
+        );
+        lab.view.view.setHidden(false);
+    }
+
+    lab.view.enter();
     // The same page without https, or on this machine.
     for address in ["http://login.shop.example/", "https://localhost:8443/"] {
         load(&lab.view.view, address, PAGE);
@@ -432,6 +465,57 @@ pub(super) fn run(lab: &mut Lab, dir: &Path, view: WebView) -> Result<()> {
     lab.loaded()?;
     lab.select("one", true)?;
     lab.select("two", false)?;
+
+    // An address from the user, and one from an agent.
+    lab.view.before_agent();
+    lab.view.user_opens();
+    lab.page("one.focus()")?;
+    ensure!(!focused_in(lab), "the old page has the keyboard");
+    lab.open("greedy")?;
+    ensure!(focused_in(lab), "the user's address has no keyboard");
+    lab.view.before_agent();
+    lab.open("greedy")?;
+    ensure!(!focused_in(lab), "an agent's address has the keyboard");
+    lab.view.user_opens();
+    lab.view.before_agent();
+    lab.open("greedy")?;
+    ensure!(!focused_in(lab), "an agent went on from the user's address");
+    lab.view.user_opens();
+    let slow = format!("http://127.0.0.1:{}/slow", lab.port);
+    lab.view.navigate(&slow);
+    lab.page("location = '/greedy'")?;
+    lab.loaded()?;
+    // WebKit decides which of the two wins.
+    let won = lab.opened.ends_with("/slow");
+    ensure!(focused_in(lab) == won, "{} came first", lab.opened);
+
+    // Some time after an agent's action, a page is the user's again.
+    let agent = |lab: &Lab| lab.view.delegate.ivars().agent.get();
+    let old = Instant::now().checked_sub(Duration::from_secs(11));
+    let old = Agent::Acted(old.context("The Mac has just started")?);
+    lab.view.before_agent();
+    lab.page("z.value = ''")?;
+    ensure!(matches!(agent(lab), Agent::Acted(_)), "{:?}", agent(lab));
+    for (then, keeps) in [(agent(lab), false), (old, true)] {
+        lab.view.delegate.ivars().agent.set(then);
+        click(lab)?;
+        load(&lab.view.view, page, GREEDY);
+        lab.loaded()?;
+        ensure!(focused_in(lab) == keeps, "{then:?}");
+    }
+    // But not while the page that its action opens is still on its way.
+    lab.open("greedy")?;
+    lab.view.before_agent();
+    lab.page("location = '/slow'")?;
+    lab.wait("a start", Duration::from_secs(20), |e| {
+        matches!(e, Event::Loading(true)).then_some(())
+    })?;
+    lab.page("1")?;
+    ensure!(agent(lab) == Agent::Acts, "{:?}", agent(lab));
+    click(lab)?;
+    lab.loaded()?;
+    ensure!(!focused_in(lab), "a slow page has the keyboard");
+    ensure!(agent(lab) == Agent::Idle, "{:?}", agent(lab));
 
     // initd leaves the menu of a right click as WebKit made it. macOS puts
     // AutoFill in at the end, as it opens.

@@ -3,6 +3,8 @@
 //! hidden tab, but an agent gets nothing from a page the user does not see.
 mod annotation;
 mod browser;
+#[cfg(target_os = "macos")]
+mod clear;
 mod commands;
 mod launcher;
 pub(super) mod preview;

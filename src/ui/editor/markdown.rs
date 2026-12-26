@@ -208,7 +208,8 @@ impl Line {
         }
         self.job.wrap.max_width = width.max(24.);
         let galley = ui.fonts_mut(|f| f.layout_job(self.job));
-        let response = ui.add(egui::Label::new(galley.clone()).selectable(true));
+        let text = caret::selectable(ui, galley.clone());
+        let response = ui.add(egui::Label::new(text).selectable(true));
         let Some(p) = response.hover_pos() else {
             return;
         };

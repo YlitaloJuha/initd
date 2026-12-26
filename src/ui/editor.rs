@@ -359,6 +359,18 @@ impl Pages {
 
 const QUOTE_BYTES: usize = 16 * 1024;
 
+/// What a prompt calls a file, so that a click on it always opens this one. The first folder needs
+/// no more. Elsewhere, and for names such as [id].ts, only the full path does.
+pub(super) fn linked_name(path: &Path, roots: &[PathBuf]) -> Result<String> {
+    let mut name = model::name_in(path, roots)?;
+    let base = roots.first().map(PathBuf::as_path);
+    let link = crate::locations::find(&format!("`{name}#L1`"), base).pop();
+    if link.is_none_or(|l| l.path != path) {
+        name = path.display().to_string();
+    }
+    Ok(name)
+}
+
 /// A link to the selected lines and their text, for the draft. The range is in
 /// characters on the page.
 fn quote(
@@ -367,14 +379,7 @@ fn quote(
     range: &std::ops::Range<usize>,
     roots: &[PathBuf],
 ) -> Result<String> {
-    let mut name = model::name_in(&doc.path, roots)?;
-    // The first folder needs no more. Elsewhere, and for names such as [id].ts,
-    // only the full path always opens this file.
-    let base = roots.first().map(PathBuf::as_path);
-    let link = crate::locations::find(&format!("`{name}#L1`"), base).pop();
-    if link.is_none_or(|l| l.path != doc.path) {
-        name = doc.path.display().to_string();
-    }
+    let name = linked_name(&doc.path, roots)?;
     let start = pages.range().start;
     let page = &doc.text()[pages.range()];
     let [from, to] = [range.start, range.end].map(|n| byte(page, n));
@@ -821,6 +826,7 @@ impl App {
                 }
                 if saving {
                     ui.label(label("Saving…"));
+                    dots::show(ui, Sign::Work);
                 } else if doc.dirty()
                     && ui
                         .add(primary("Save"))
@@ -1129,7 +1135,7 @@ impl App {
                             ..Default::default()
                         })
                         .show(ui, |ui| {
-                            let editor = TextEdit::multiline(&mut body).id(edit_id);
+                            let editor = caret::multiline(ui, edit_id, &mut body);
                             let editor = if write {
                                 editor
                                     .font(FontId::proportional(14.5))

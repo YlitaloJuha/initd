@@ -3,19 +3,29 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::{
-    env, fs,
+    collections::BTreeMap,
+    env,
+    ffi::OsStr,
+    fs,
     io::{BufRead, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError},
+    },
     thread,
     time::{Duration, Instant},
 };
 
 pub fn locate(name: &str) -> Option<PathBuf> {
-    let mut dirs: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default())
-        .filter(|p| p.is_absolute())
-        .collect();
+    locate_with(name, &env::var_os("PATH").unwrap_or_default())
+}
+
+/// Look in the folders of this PATH first.
+pub(crate) fn locate_with(name: &str, path: &OsStr) -> Option<PathBuf> {
+    let mut dirs: Vec<_> = env::split_paths(path).filter(|p| p.is_absolute()).collect();
     if let Some(base) = directories::BaseDirs::new() {
         dirs.push(base.home_dir().join(".local/bin"));
         #[cfg(windows)]
@@ -26,6 +36,15 @@ pub fn locate(name: &str) -> Option<PathBuf> {
             // installed. Use its stable launcher, never a pinned release path.
             if name == "codex" {
                 dirs.push(base.data_local_dir().join("Programs/OpenAI/Codex/bin"));
+            }
+            // The same after an installation while initd runs.
+            let programs = ["ProgramFiles", "ProgramFiles(x86)"];
+            for programs in programs.iter().filter_map(env::var_os) {
+                match name {
+                    "gh" => dirs.push(PathBuf::from(programs).join("GitHub CLI")),
+                    "glab" => dirs.push(PathBuf::from(programs).join("glab")),
+                    _ => {}
+                }
             }
         }
     }
@@ -179,7 +198,8 @@ mod tree {
     };
     pub struct Job(HANDLE);
     impl Job {
-        pub fn new(child: &Child) -> Result<Self> {
+        /// With `kill` the child ends when initd does.
+        pub fn new(child: &Child, kill: bool) -> Result<Self> {
             // SAFETY: the job handle is owned until Drop and the child stays alive
             // through assignment. The only configured limit is kill-on-close.
             unsafe {
@@ -189,7 +209,9 @@ mod tree {
                 }
                 let job = Self(raw);
                 let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
-                limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                if kill {
+                    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                }
                 if SetInformationJobObject(
                     raw,
                     JobObjectExtendedLimitInformation,
@@ -227,11 +249,15 @@ impl Group {
         Self::spawn(cmd.stdout(Stdio::piped()).stderr(Stdio::piped()))
     }
     fn spawn(cmd: &mut Command) -> Result<Self> {
+        Self::begin(cmd, true)
+    }
+    #[cfg_attr(not(windows), expect(unused_variables))]
+    fn begin(cmd: &mut Command, kill: bool) -> Result<Self> {
         let child = cmd
             .spawn()
             .with_context(|| format!("Starting {}", cmd.get_program().to_string_lossy()))?;
         #[cfg(windows)]
-        let job = tree::Job::new(&child).inspect_err(|_| unsafe {
+        let job = tree::Job::new(&child, kill).inspect_err(|_| unsafe {
             use std::os::windows::io::AsRawHandle;
             windows_sys::Win32::System::Threading::TerminateProcess(child.as_raw_handle(), 1);
         })?;
@@ -391,7 +417,37 @@ pub(crate) fn read_output(
     input: Stdio,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<Vec<u8>> {
-    let mut group = Group::start(cmd.stdin(input))?;
+    let (status, out, err) = answer(cmd, seconds, limit, input, cancel)?;
+    if !status.success() {
+        bail!(
+            "{} exited with {status} · {}",
+            cmd.get_program().to_string_lossy(),
+            String::from_utf8_lossy(&err).trim()
+        )
+    }
+    Ok(out)
+}
+
+/// What a command printed and how it ended, also when it failed. Some tools explain an error in
+/// the output that is for programs. It is complete or refused.
+pub(crate) fn answer(
+    cmd: &mut Command,
+    seconds: u64,
+    limit: usize,
+    input: Stdio,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {
+    let group = Group::start(cmd.stdin(input))?;
+    end(cmd, group, seconds, limit, cancel)
+}
+
+fn end(
+    cmd: &Command,
+    mut group: Group,
+    seconds: u64,
+    limit: usize,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {
     let out = capture(group.child.stdout.take().unwrap(), limit);
     let err = capture(group.child.stderr.take().unwrap(), 4096);
     let start = Instant::now();
@@ -402,18 +458,14 @@ pub(crate) fn read_output(
         );
         if let Some(status) = group.child.try_wait()? {
             if !status.success() {
-                let msg = err
-                    .recv_timeout(Duration::from_millis(300))
-                    .unwrap_or_default();
-                bail!(
-                    "{} exited with {status} · {}",
-                    cmd.get_program().to_string_lossy(),
-                    String::from_utf8_lossy(&msg).trim()
-                )
+                let wait = Duration::from_millis(300);
+                let err = err.recv_timeout(wait).unwrap_or_default();
+                let out = out.recv_timeout(wait).unwrap_or_default();
+                return Ok((status, out, err));
             }
             let bytes = out.recv_timeout(Duration::from_secs(2))?;
             ensure!(bytes.len() <= limit, TOO_LARGE);
-            return Ok(bytes);
+            return Ok((status, bytes, vec![]));
         }
         ensure!(
             start.elapsed() < Duration::from_secs(seconds),
@@ -426,16 +478,152 @@ pub(crate) fn read_output(
     }
 }
 
+/// The programs that `let_finish` started, each with what it asks.
+struct Running((PathBuf, String));
+static RUNNING: Mutex<BTreeMap<(PathBuf, String), usize>> = Mutex::new(BTreeMap::new());
+impl Running {
+    fn start(program: &Path, about: &str) -> Result<Self> {
+        let key = (program.to_owned(), about.to_owned());
+        let mut all = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = all.entry(key.clone()).or_default();
+        if *now >= MOST {
+            return Err(Busy(named(program)).into());
+        }
+        *now += 1;
+        Ok(Self(key))
+    }
+    #[cfg(all(test, unix))]
+    fn any(program: &Path) -> bool {
+        let all = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+        all.keys().any(|(running, _)| running == program)
+    }
+}
+impl Drop for Running {
+    fn drop(&mut self) {
+        let mut all = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(now) = all.get_mut(&self.0) {
+            *now -= 1;
+            if *now == 0 {
+                all.remove(&self.0);
+            }
+        }
+    }
+}
+
+/// Too many hang already, so this one was not started.
+#[derive(Debug)]
+pub(crate) struct Busy(String);
+impl std::fmt::Display for Busy {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let name = &self.0;
+        write!(
+            f,
+            "{name} still works on earlier questions. Try again later."
+        )
+    }
+}
+impl std::error::Error for Busy {}
+
+fn named(program: &Path) -> String {
+    let name = program.file_stem().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
+/// Wait until nothing of this program is left.
+#[cfg(all(test, unix))]
+pub(crate) fn quiet(program: &Path) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while Running::any(program) {
+        assert!(Instant::now() < end, "it still runs");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// How many `let_finish` starts at once with the same `about`, and how long each may take in seconds.
+pub(crate) const MOST: usize = 5;
+pub(crate) const HANGS: u64 = 600;
+
+/// Like `answer`, for a program that can be renewing a sign-in. That is lost when the program is
+/// killed. So nobody waits longer than `seconds`, but the program goes on, also after initd quits.
+/// `keep` stays until it ends.
+pub(crate) fn let_finish(
+    mut cmd: Command,
+    about: &str,
+    seconds: u64,
+    limit: usize,
+    keep: impl Send + 'static,
+    stop: &AtomicBool,
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {
+    ensure!(!stop.load(Ordering::Acquire), "Cancelled");
+    let program = Path::new(cmd.get_program());
+    let (name, running) = (named(program), Running::start(program, about)?);
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let answer = Group::begin(&mut cmd, false)
+            .and_then(|group| end(&cmd, group, HANGS, limit, &AtomicBool::new(false)));
+        drop((keep, running));
+        let _ = tx.send(answer);
+    });
+    let until = Instant::now() + Duration::from_secs(seconds);
+    loop {
+        match rx.recv_timeout(Duration::from_millis(10)) {
+            Err(RecvTimeoutError::Timeout) => {
+                ensure!(!stop.load(Ordering::Acquire), "Cancelled");
+                ensure!(Instant::now() < until, "{name} did not answer in time.");
+            }
+            answer => return answer?,
+        }
+    }
+}
+
 /// Hands over what `read` makes of the output, piece by piece, until `take` has enough or the
 /// command ends. Only then is there an exit code. Returning stops the command.
 pub(crate) fn stream<T: Send + 'static>(
     cmd: &mut Command,
+    input: Stdio,
+    until: Instant,
+    cancel: &std::sync::atomic::AtomicBool,
+    read: impl FnMut(&mut dyn BufRead) -> Option<T> + Send + 'static,
+    take: impl FnMut(T) -> bool,
+) -> Result<Option<i32>> {
+    follow(Group::start(cmd.stdin(input))?, until, cancel, read, take)
+}
+
+/// As `stream`, for a server that answers a few short questions on its input. It would leave
+/// when its input closes, so that stays open until `take` has enough.
+pub(crate) fn ask<T: Send + 'static>(
+    cmd: &mut Command,
+    questions: &[Value],
+    until: Instant,
+    cancel: &std::sync::atomic::AtomicBool,
+    read: impl FnMut(&mut dyn BufRead) -> Option<T> + Send + 'static,
+    take: impl FnMut(T) -> bool,
+) -> Result<Option<i32>> {
+    let mut group = Group::start(cmd.stdin(Stdio::piped()))?;
+    let mut stdin = group.child.stdin.take().unwrap();
+    let mut text = vec![];
+    for question in questions {
+        serde_json::to_writer(&mut text, question)?;
+        text.push(b'\n');
+    }
+    // A pipe holds this much on every system, so a stalled CLI cannot block it.
+    ensure!(text.len() < 4096, "Too much to ask");
+    stdin.write_all(&text)?;
+    let result = follow(group, until, cancel, read, take);
+    drop(stdin);
+    result
+}
+
+fn follow<T: Send + 'static>(
+    mut group: Group,
     until: Instant,
     cancel: &std::sync::atomic::AtomicBool,
     mut read: impl FnMut(&mut dyn BufRead) -> Option<T> + Send + 'static,
     mut take: impl FnMut(T) -> bool,
 ) -> Result<Option<i32>> {
-    let mut group = Group::start(cmd.stdin(Stdio::null()))?;
     let mut out = BufReader::new(group.child.stdout.take().unwrap());
     capture(group.child.stderr.take().unwrap(), 0);
     let (tx, rx) = mpsc::sync_channel(64);
@@ -530,16 +718,31 @@ pub(crate) fn run(
     Ok((status, String::from_utf8_lossy(&text).into_owned()))
 }
 
-/// The PATH of the person's own shell. An app opened from the desktop gets a
-/// short one, where Git finds no hook tools or gpg from Homebrew and the like.
+/// Settings from the person's own shell, those that it has. An app opened from the desktop gets a
+/// short PATH, where Git finds no hook tools or gpg from Homebrew and the like.
 #[cfg(unix)]
-pub(crate) fn shell_path(shell: &Path) -> Option<std::ffi::OsString> {
+pub(crate) fn shell_env(
+    shell: &Path,
+    names: &[&'static str],
+) -> Vec<(&'static str, std::ffi::OsString)> {
     use std::os::unix::ffi::OsStringExt;
-    let print = "printf '\\ninitd-path:%s\\n' \"$PATH\"";
-    let text = output(detached(shell).args(["-ilc", print]), 10, 1024 * 1024).ok()?;
-    let mut lines = text.split(|b| *b == b'\n').rev();
-    let path = lines.find_map(|line| line.strip_prefix(b"initd-path:"))?;
-    Some(std::ffi::OsString::from_vec(path.into()))
+    // The person's shell only starts another one. With `set -u` in a startup file a name that is
+    // not set would end it, and PATH would be lost. After `exec` nothing else there can fail
+    // either. `env -0` would do, but macOS has it only since 12.3.
+    let values = names.iter().map(|name| format!(" \"{name}=${{{name}-}}\""));
+    let values: String = values.collect();
+    let print = format!("exec /bin/sh -c 'printf \"%s\\0\" \"\" initd-env{values}'");
+    let text = output(detached(shell).args(["-ilc", &print]), 10, 4 * 1024 * 1024);
+    let text = text.unwrap_or_default();
+    let all = text.split(|b| *b == 0).skip_while(|e| *e != b"initd-env");
+    let all: Vec<_> = all.skip(1).collect();
+    let value = |name: &str| {
+        let mut values = all.iter().filter_map(|e| e.strip_prefix(name.as_bytes()));
+        let value = values.find_map(|e| e.strip_prefix(b"="))?;
+        (!value.is_empty()).then(|| std::ffi::OsString::from_vec(value.into()))
+    };
+    let found = names.iter().filter_map(|name| Some((*name, value(name)?)));
+    found.collect()
 }
 
 pub(crate) const HIDDEN: &str = "Provider details hidden. Check sign-in and settings in Providers.";
@@ -594,7 +797,7 @@ pub struct Pipe {
 }
 // JavaScript can cut an emoji in half when it shortens text. The half that is
 // left becomes a lone \uD83D, which JSON.stringify writes and serde rejects.
-fn whole_escapes(mut text: &[u8]) -> Vec<u8> {
+pub(crate) fn whole_escapes(mut text: &[u8]) -> Vec<u8> {
     let unit = |text: &[u8]| {
         let hex = text.strip_prefix(b"\\u")?.get(..4)?;
         u16::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()
@@ -839,16 +1042,22 @@ mod tests {
 
         let temp = tempfile::tempdir()?;
         let shell = temp.path().join("shell");
-        let script = "#!/bin/sh\necho Welcome back\nPATH=/tools:$PATH\neval \"$2\"\necho Bye\n";
+        // A strict startup file, and one that fails at the end.
+        let script = "#!/bin/sh\nset -eu\ntrap 'exit 3' EXIT\necho Welcome back\n\
+            PATH=/tools:$PATH\nexport INITD_AGENT='/tmp/two words'\neval \"$2\"\n";
         fs::write(&shell, script)?;
         fs::set_permissions(&shell, fs::Permissions::from_mode(0o755))?;
-        let path = shell_path(&shell).unwrap();
-        assert_eq!(env::split_paths(&path).next(), Some("/tools".into()));
+        let found = shell_env(&shell, &["PATH", "INITD_NOT_SET", "INITD_AGENT"]);
+        let [("PATH", path), ("INITD_AGENT", agent)] = &found[..] else {
+            panic!("{found:?}");
+        };
+        assert_eq!(agent, "/tmp/two words");
+        assert_eq!(env::split_paths(path).next(), Some("/tools".into()));
         assert_eq!(
-            env::split_paths(&path).count(),
+            env::split_paths(path).count(),
             1 + env::split_paths(&env::var_os("PATH").unwrap()).count()
         );
-        assert!(shell_path(Path::new("/usr/bin/false")).is_none());
+        assert!(shell_env(Path::new("/usr/bin/false"), &["PATH"]).is_empty());
         Ok(())
     }
 
@@ -937,7 +1146,7 @@ mod tests {
             cmd.args(["-c", "echo $$; exec /bin/sleep 30"]);
             let line = |out: &mut dyn BufRead| out.lines().next()?.ok()?.parse().ok();
             let until = Instant::now() + Duration::from_secs(seconds);
-            let result = stream(&mut cmd, until, &stop, line, |n| {
+            let result = stream(&mut cmd, Stdio::null(), until, &stop, line, |n| {
                 pid = n;
                 more()
             });
@@ -981,6 +1190,25 @@ mod tests {
         assert!(e.contains("Invalid JSON") && !e.contains("private"));
         Ok(())
     }
+    #[cfg(windows)]
+    #[test]
+    fn a_program_that_may_finish_outlives_its_job() -> Result<()> {
+        let start = |kill| {
+            let ping = locate("ping").unwrap();
+            let mut cmd = command(&ping);
+            cmd.args(["-n", "30", "127.0.0.1"]).stdout(Stdio::null());
+            let mut child = cmd.spawn()?;
+            drop(tree::Job::new(&child, kill)?);
+            thread::sleep(Duration::from_secs(1));
+            let ended = child.try_wait()?.is_some();
+            let _ = child.kill();
+            anyhow::Ok(ended)
+        };
+        assert!(start(true)?);
+        assert!(!start(false)?);
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn an_emoji_cut_in_half_does_not_stop_the_provider() -> Result<()> {

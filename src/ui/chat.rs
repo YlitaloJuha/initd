@@ -4,7 +4,7 @@ mod queue;
 use super::*;
 use crate::model::{format_token_limit, token_count};
 use egui::{FontId, Response, vec2};
-pub(super) use queue::{editing_queue, queue_focused};
+pub(super) use queue::{edited, editing_queue, queue_focused};
 
 /// Where the keyboard is in a request. It only gets there when the user asks.
 struct Keyboard {
@@ -565,10 +565,12 @@ fn turn_status(ui: &mut Ui, idx: usize, job: &Job, route: Route, prefs: crate::s
         .size()
         .x;
     // Keep space for the live step list on short windows.
-    let typing = working
-        && ui.ctx().content_rect().height() >= 620.
-        && ui.available_width() >= trailing + 140.;
-    let inset = if typing { 56. } else { size + 13. };
+    let typing =
+        ui.ctx().content_rect().height() >= 620. && ui.available_width() >= trailing + 160.;
+    let sign = working.then(|| Sign::of(job)).flatten();
+    let place = if typing { 56. } else { size + 13. };
+    // The place of the sign stays, so that the words do not move when it goes.
+    let inset = place + dots::SIZE + 7.;
     let height = if typing { 48. } else { (size + 12.).max(28.) };
     let width = (inset + width.ceil() + trailing).min(ui.available_width());
     let sense = if toggle {
@@ -583,17 +585,31 @@ fn turn_status(ui: &mut Ui, idx: usize, job: &Job, route: Route, prefs: crate::s
     }
     if typing {
         let rect = egui::Rect::from_center_size(row.left_center() + vec2(26., 0.), vec2(48., 48.));
-        mascot::Pose::Code.paint(ui, rect, job.elapsed().as_secs_f64());
-    } else if working {
-        Flick::Working.draw(paint, row.left_center() + vec2(5. + size * 0.5, 0.), 16.);
+        let pose = if working {
+            mascot::Pose::Code
+        } else {
+            mascot::Pose::Idle
+        };
+        pose.still(ui, rect);
     } else {
-        let center = row.left_center() + vec2(5. + size * 0.5, 0.);
-        let dot = if waiting || stalled {
+        let flick = if waiting || stalled {
+            Flick::Waiting
+        } else {
+            Flick::Working
+        };
+        flick.draw(paint, row.left_center() + vec2(5. + size * 0.5, 0.), 16.);
+    }
+    // Flick sits still beside the dots. One sign that moves is enough.
+    let at = row.left_center() + vec2(place + dots::SIZE * 0.5, 0.);
+    if let Some(sign) = sign {
+        dots::paint(paint, at, dots::SIZE, sign);
+    } else {
+        let ink = if waiting || stalled {
             colors().warn
         } else {
             colors().good
         };
-        paint.circle_filled(center, size * 0.22, dot);
+        paint.circle_filled(at, size * 0.22, ink);
     }
     let mut line = row;
     line.min.x += inset;
@@ -719,8 +735,7 @@ fn draft_field(
         .max_height(line_height * lines as f32 + 4.)
         .show(ui, |ui| {
             let response = ui.add(
-                TextEdit::multiline(text)
-                    .id(id)
+                caret::multiline(ui, id, text)
                     .desired_width(f32::INFINITY)
                     .desired_rows(2)
                     .font(FontId::proportional(size))
@@ -739,18 +754,23 @@ fn draft_field(
 impl App {
     /// Add a paragraph to the draft in front, ready to type after it.
     pub(super) fn add_to_draft(&mut self, ctx: &Context, text: &str) {
-        let draft = &mut self.desk.session_mut().draft.text;
+        self.hide_chat = false;
+        self.add_to_draft_of(ctx, self.desk.active, text);
+    }
+
+    pub(super) fn add_to_draft_of(&mut self, ctx: &Context, i: usize, text: &str) {
+        let draft = &mut self.desk.sessions[i].draft.text;
         while !draft.is_empty() && !draft.ends_with("\n\n") {
             draft.push('\n');
         }
         draft.push_str(text);
-        self.hide_chat = false;
-        focus_end(ctx, self.desk.active);
+        focus_end(ctx, i);
         self.changed(ctx);
     }
 
     pub(super) fn chat(&mut self, ui: &mut Ui, ctx: &Context) {
         self.sync_stacks();
+        self.leave_info(ctx);
         let index = self.desk.active;
         let s = self.desk.session();
         let show_file = self.explorer[&index].active.is_some();
@@ -873,6 +893,7 @@ impl App {
                 });
             self.composer_area = Some(panel.response.rect);
             self.transcript(ui, ctx, margin);
+            self.session_info(ctx, content);
         });
     }
 
@@ -956,20 +977,20 @@ impl App {
                 let index = p as usize;
                 let info = &self.setup.info[index];
                 let ready = self.setup.ready(p);
-                let state = if self.setup.connections[index].running() {
-                    "Setting up…"
+                let (sign, state) = if self.setup.connections[index].running() {
+                    (Some(Sign::Work), "Setting up…")
                 } else if self.setup.updating[index] {
-                    "Updating"
+                    (Some(Sign::Work), "Updating")
                 } else if self.setup.checking[index] {
-                    "Checking"
+                    (Some(Sign::Load), "Checking")
                 } else if ready {
-                    "Ready"
+                    (None, "Ready")
                 } else if self.setup.needs_models(p) {
-                    "Load models"
+                    (None, "Load models")
                 } else if info.exe.as_os_str().is_empty() {
-                    "Set up"
+                    (None, "Set up")
                 } else {
-                    "Sign in"
+                    (None, "Sign in")
                 };
                 let (r, resp) = ui.allocate_exact_size(vec2(width, 31.), Sense::click());
                 let painter = ui.painter();
@@ -993,13 +1014,17 @@ impl App {
                     FontId::proportional(13.),
                     colors().fg,
                 );
-                painter.text(
+                let said = painter.text(
                     r.right_center() - vec2(24., 0.),
                     Align2::RIGHT_CENTER,
                     state,
                     FontId::proportional(12.),
                     colors().muted,
                 );
+                if let Some(sign) = sign {
+                    let at = said.left_center() - vec2(5. + dots::SMALL * 0.5, 0.);
+                    dots::late(painter, resp.id, at, dots::SMALL, sign);
+                }
                 Icon::Right.draw(
                     painter,
                     r.right_center() - vec2(12., 0.),
@@ -1193,13 +1218,14 @@ impl App {
         }
         let dropping = self.takes_drop(ctx) && ctx.input(|i| !i.raw.hovered_files.is_empty());
         let mut compact = self.compact_first(ui);
+        let unsent = self.unsent(ui);
         let route = self.desk.session().order.route;
         if let Some(job) = active_job {
             turn_status(ui, idx, job, route, self.desk.appearance);
         }
         let hold = queue::Hold {
             background: self.waiting_for_background(idx),
-            commit: self.committing(&self.desk.session().folders),
+            git: self.git_work(&self.desk.session().folders),
             undo: self.undoing(&self.desk.session().folders),
             automations: self.automated(idx),
         };
@@ -1324,7 +1350,7 @@ impl App {
             }
         }
         changed |= self.documents.poll(s);
-        let focus = ctx.animate_bool_responsive(session_id.with("focus"), selected);
+        let focus = motion::shown(ctx, session_id.with("focus"), selected, motion::TOUCH);
         let outline = mix(colors().border, colors().accent, 0.30 * focus);
         let composer = Frame::new()
             // Keep both antialiased edges inside the controls' scroll clip.
@@ -1334,9 +1360,17 @@ impl App {
             .fill(colors().bar)
             .stroke(Stroke::new(1_f32, outline))
             .show(ui, |ui| {
-                ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing = egui::vec2(2., 3.);
                 let width = ui.available_width();
+                let corner = ui.max_rect().right_top();
+                let corner = egui::Rect::from_min_size(corner - vec2(24., 0.), vec2(24., 24.));
+                self.focus_prompt |= info::button(ui, &mut self.info, corner);
+                // What starts beside the button leaves room for it.
+                let beside = |ui: &mut Ui| {
+                    let free = ui.cursor().top() >= corner.bottom();
+                    ui.set_max_width(if free { width } else { width - 28. });
+                };
+                beside(ui);
                 let target=model::addressed(&s.draft.text).map(|(p,_)|p);
                 if s.draft.group.as_ref().is_some_and(|(p,_)|Some(*p)!=target){s.draft.group=None;}
                 let peer=crate::coordination::invited(&s.draft.text,target.unwrap_or(s.order.primary()));
@@ -1367,6 +1401,7 @@ impl App {
                         }else if width>490. {ui.label(label("Mention one or both"));}
                     });
                 }
+                beside(ui);
                 let p = s.order.route.provider();
                 let i = p as usize;
                 let freehand = self.desk.freehand_models[i].contains(&s.order.profiles[i].model);
@@ -1376,6 +1411,7 @@ impl App {
                     let has_thread = thread.id.is_some();
                     compact |= context_settings(ui, &usage, has_thread, &mut s.order.profiles[i]);
                 }
+                beside(ui);
                 let profile = &s.order.profiles[i];
                 let text = if profile.includes_project(&s.folders) {
                     self.desk
@@ -1408,6 +1444,7 @@ impl App {
                         changed |= self.documents.control(ui, s, &self.store.dir);
                     });
                 }
+                beside(ui);
                 if !text.is_empty() {
                     let preview = if s.draft.text.trim_start().starts_with('/') {
                         "Commands skip macros.".into()
@@ -1417,6 +1454,7 @@ impl App {
                     ui.add(egui::Label::new(label(preview)).truncate())
                         .on_hover_text(text);
                 }
+                beside(ui);
                 if !s.draft.images.is_empty() {
                     let mut remove = None;
                     ui.horizontal_wrapped(|ui| {
@@ -1446,6 +1484,7 @@ impl App {
                     suggestion_hint = format!("{text}   ⇥ Tab");
                     suggestion_hint.as_str()
                 } else { hint };
+                beside(ui);
                 let edit = draft_field(ui, &mut s.draft.text, session_id, chat_size, hint, 5);
                 if edit.changed() {
                     s.suggestion = None;
@@ -1459,6 +1498,7 @@ impl App {
                     self.focus_prompt = false;
                 }
                 changed |= edit.changed();
+                ui.set_width(width);
                 let area = ui.available_rect_before_wrap();
                 let send =
                     egui::Rect::from_min_size(area.right_top() - vec2(32., 0.), vec2(32., 32.));
@@ -1614,7 +1654,7 @@ impl App {
                     let resp = ui.interact(r, session_id.with(action), sense);
                     let hot = interactive && (resp.hovered() || resp.has_focus());
                     let fill = if interactive {
-                        let tint = ctx.animate_bool_responsive(resp.id.with("hover"), hot);
+                        let tint = motion::shown(ctx, resp.id.with("hover"), hot, motion::TOUCH);
                         mix(colors().accent, colors().on_accent, tint * 0.12)
                     } else if colors().light {
                         colors().bubble
@@ -1696,6 +1736,9 @@ impl App {
         }
         if explore {
             self.explore_code(Default::default(), String::new());
+        }
+        if let Some(go) = unsent {
+            self.comments(ctx, go);
         }
         if compact && let Err(e) = self.compact(ctx) {
             self.notice = e.to_string();

@@ -136,7 +136,7 @@ impl App {
             p.select = p.select.min(p.matches.len().saturating_sub(1));
         }
         if files.due.is_some() || files.search.is_some() {
-            "Searching…"
+            SEARCHING
         } else {
             "No matches"
         }

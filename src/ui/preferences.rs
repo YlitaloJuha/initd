@@ -1,180 +1,45 @@
 use super::*;
 use crate::store::{Appearance, Scheme, ThemePair};
-use egui::{Align2, FontId, Rect, Sense, StrokeKind, vec2};
+use egui::{FontId, Rect, Sense, StrokeKind, vec2};
 
-// Compact controls leave room for one preview of the actual chat typography
-// and Flick, including the active scheme's glow and accent.
 fn schemes(ui: &mut Ui, prefs: &mut Appearance) {
     let c = colors();
-    let compact = ui.available_width() < 430.;
-    if compact {
-        ui.label(title("Color scheme"));
-    }
-    ui.horizontal(|ui| {
-        if !compact {
-            ui.label(title("Color scheme"));
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let (id, track) = ui.allocate_space(vec2(ui.available_width().min(274.), 30.));
-            ui.painter().rect_filled(track, 8., c.surface);
-            let width = (track.width() - 4.) / 3.;
-            let options = [
-                (Scheme::System, Icon::Monitor, "System"),
-                (Scheme::Light, Icon::Sun, "Light"),
-                (Scheme::Dark, Icon::Moon, "Dark"),
-            ];
-            for (i, (scheme, icon, name)) in options.into_iter().enumerate() {
-                let r = Rect::from_min_size(
-                    track.min + vec2(2. + width * i as f32, 2.),
-                    vec2(width, 26.),
-                );
-                let resp = ui.interact(r, id.with(i), Sense::click());
-                let active = prefs.scheme == scheme;
-                choice_background(ui, r, &resp, active, Color32::TRANSPARENT);
-                let ink = if active || resp.hovered() || resp.has_focus() {
-                    c.fg
-                } else {
-                    c.muted
-                };
-                let p = ui.painter();
-                let text = p.layout_no_wrap(name.to_owned(), FontId::proportional(13.), ink);
-                let start = r.center() - vec2((22. + text.size().x) * 0.5, 0.);
-                icon.draw(p, start + vec2(8., 0.), 15., ink);
-                p.galley(start + vec2(22., -text.size().y * 0.5), text, ink);
-                resp.widget_info(|| {
-                    egui::WidgetInfo::selected(
-                        egui::WidgetType::RadioButton,
-                        resp.enabled(),
-                        active,
-                        name,
-                    )
-                });
-                if resp
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    prefs.scheme = scheme;
-                }
-            }
+    let (id, track) = ui.allocate_space(vec2(ui.available_width().min(258.), 26.));
+    ui.painter().rect_filled(track, 7., c.surface);
+    let width = (track.width() - 4.) / 3.;
+    let options = [
+        (Scheme::System, Icon::Monitor, "System"),
+        (Scheme::Light, Icon::Sun, "Light"),
+        (Scheme::Dark, Icon::Moon, "Dark"),
+    ];
+    for (i, (scheme, icon, name)) in options.into_iter().enumerate() {
+        let r = Rect::from_min_size(
+            track.min + vec2(2. + width * i as f32, 2.),
+            vec2(width, 22.),
+        );
+        let resp = ui.interact(r, id.with(i), Sense::click());
+        let active = prefs.scheme == scheme;
+        choice_background(ui, r, &resp, active, Color32::TRANSPARENT);
+        let ink = if active || resp.hovered() || resp.has_focus() {
+            c.fg
+        } else {
+            c.muted
+        };
+        let p = ui.painter();
+        let text = p.layout_no_wrap(name.to_owned(), FontId::proportional(13.), ink);
+        let start = r.center() - vec2((22. + text.size().x) * 0.5, 0.);
+        icon.draw(p, start + vec2(8., 0.), 15., ink);
+        p.galley(start + vec2(22., -text.size().y * 0.5), text, ink);
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::RadioButton, resp.enabled(), active, name)
         });
-    });
-}
-
-fn preview(ui: &mut Ui, prefs: &Appearance, pair: &ThemePair) {
-    let short = ui.ctx().content_rect().height() < 770. && ui.available_width() >= 560.;
-    let height = if short { 64. } else { 112. };
-    let inset = if short { 6. } else { 10. };
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    let p = ui.painter_at(r);
-    let tone = rgb(if colors().light {
-        pair.light
-    } else {
-        pair.dark
-    });
-    let base = mix(colors().canvas, colors().edge, 0.29);
-    let glow = mix(
-        base,
-        tone,
-        prefs.glow as f32 * if colors().light { 0.0026 } else { 0.0032 },
-    );
-    p.rect_filled(r, 8., base);
-    // Keep the preview smooth at fractional scale factors too.
-    let start = r.left() + 16.;
-    p.rect_filled(
-        Rect::from_min_max(r.min, egui::pos2(start, r.bottom())),
-        egui::CornerRadius {
-            nw: 8,
-            sw: 8,
-            ne: 0,
-            se: 0,
-        },
-        glow,
-    );
-    let mut mesh = egui::Mesh::default();
-    for (x, ink) in [
-        (start, glow),
-        (start + r.width() * 0.32, mix(glow, base, 0.65)),
-        (start + r.width() * 0.72, base),
-    ] {
-        mesh.colored_vertex(egui::pos2(x, r.top()), ink);
-        mesh.colored_vertex(egui::pos2(x, r.bottom()), ink);
+        if resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            prefs.scheme = scheme;
+        }
     }
-    for i in [0, 2] {
-        mesh.add_triangle(i, i + 1, i + 2);
-        mesh.add_triangle(i + 1, i + 2, i + 3);
-    }
-    p.add(mesh);
-    let center = r.left_center() + vec2(39., 0.);
-    p.rect_filled(
-        Rect::from_center_size(center, vec2(46., 46.)),
-        7.,
-        colors().bar,
-    );
-    Flick::Tail.draw(&p, center, 32.);
-    let compact = r.width() < 470.;
-    if !compact {
-        let label_r = Rect::from_min_size(center + vec2(34., -23.), vec2(134., 25.));
-        chrome::line(
-            &p,
-            label_r,
-            &pair.name,
-            FontId::new(16., bold()),
-            colors().fg,
-        );
-        p.text(
-            center + vec2(34., 11.),
-            Align2::LEFT_CENTER,
-            if colors().light {
-                "Light mode"
-            } else {
-                "Dark mode"
-            },
-            FontId::proportional(12.),
-            colors().muted,
-        );
-    }
-    let content = Rect::from_min_max(
-        r.min + vec2(if compact { 78. } else { 210. }, inset),
-        r.max - vec2(10., inset),
-    );
-    p.rect_filled(content, 6., colors().bar);
-    p.rect_stroke(
-        content,
-        6.,
-        Stroke::new(1_f32, colors().edge),
-        StrokeKind::Inside,
-    );
-    let bubble = Rect::from_center_size(
-        content.right_center() - vec2(76., if short { 0. } else { 21.5 }),
-        vec2(130., 29.),
-    );
-    p.rect_filled(bubble, 6., colors().bubble);
-    p.text(
-        bubble.center(),
-        Align2::CENTER_CENTER,
-        "Ready, Flick?",
-        FontId::proportional(13.),
-        colors().fg,
-    );
-    let line = Rect::from_min_size(
-        content.min + vec2(14., if short { 3.5 } else { 41. }),
-        vec2(content.width() - if short { 162. } else { 28. }, 24.),
-    );
-    chrome::line(
-        &p,
-        line,
-        "Ready when you are.",
-        FontId::proportional(prefs.chat_size as f32),
-        colors().fg,
-    );
-    chrome::line(
-        &p,
-        line.translate(vec2(0., 21.)),
-        "let status = \"ready\";",
-        FontId::monospace(prefs.code_size as f32),
-        colors().muted,
-    );
-    p.rect_stroke(r, 8., Stroke::new(1_f32, colors().edge), StrokeKind::Inside);
 }
 
 fn theme_button(ui: &mut Ui, width: f32, pair: &ThemePair, selected: bool) -> bool {
@@ -235,12 +100,10 @@ pub(super) fn setting_slider<T: egui::emath::Numeric>(
     suffix: &str,
 ) -> egui::Response {
     ui.horizontal(|ui| {
-        let label = ui.label(name);
+        let label = ui.label(rows::name(name));
         let width = (ui.max_rect().width() - 208.).clamp(72., 148.);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let style = ui.style_mut();
-            style.spacing.slider_width = width;
-            style.spacing.slider_rail_height = 4.;
             style.spacing.item_spacing.x = 12.;
             style.spacing.interact_size = vec2(66., 21.);
             style.spacing.button_padding = vec2(6., 3.);
@@ -250,7 +113,6 @@ pub(super) fn setting_slider<T: egui::emath::Numeric>(
             let c = colors();
             let visuals = &mut style.visuals;
             visuals.override_text_color = Some(c.fg);
-            visuals.selection.bg_fill = c.control;
             let widgets = &mut visuals.widgets;
             widgets.inactive.bg_fill = mix(c.bar, c.muted, 0.30);
             widgets.hovered.bg_fill = c.bar;
@@ -260,21 +122,12 @@ pub(super) fn setting_slider<T: egui::emath::Numeric>(
                 &mut widgets.hovered,
                 &mut widgets.active,
             ] {
-                state.fg_stroke = Stroke::new(1.5_f32, c.control);
                 state.corner_radius = 5.into();
             }
-            widgets.inactive.expansion = -2.;
-            widgets.hovered.expansion = -1.;
-            widgets.active.expansion = -1.5;
-            let rail = ui
-                .add(
-                    egui::Slider::new(value, range.clone())
-                        .step_by(step)
-                        .show_value(false)
-                        .handle_shape(egui::style::HandleShape::Circle)
-                        .trailing_fill(true),
-                )
-                .labelled_by(label.id);
+            let rail = motion::slider::Slider::new(name, range.clone(), step)
+                .width(width)
+                .text(|value| format!("{value:.0}{suffix}"))
+                .live(ui, value);
             let start = range.start().to_f64();
             let end = range.end().to_f64();
             let mut number = value.to_f64();
@@ -296,6 +149,100 @@ pub(super) fn setting_slider<T: egui::emath::Numeric>(
         .inner
     })
     .inner
+}
+
+/// A name with a list of choices, as wide as the longest of them.
+pub(super) fn setting_list<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    name: &str,
+    value: &mut T,
+    choices: &[(T, impl AsRef<str>)],
+) -> egui::Response {
+    let current = choices.iter().find(|(c, _)| c == value);
+    let current = current.map_or("", |(_, text)| text.as_ref()).to_owned();
+    let font = FontId::proportional(14.);
+    let widths = choices.iter().map(|(_, text)| {
+        let text = text.as_ref().to_owned();
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text, font.clone(), Color32::WHITE);
+        galley.size().x
+    });
+    let width = widths.fold(0., f32::max) + 56.;
+    ui.horizontal(|ui| {
+        let label = ui.label(rows::name(name));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ComboBox::from_id_salt(name)
+                .width(width)
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.;
+                    for (choice, text) in choices {
+                        if chrome::menu_choice(ui, text.as_ref(), value == choice).clicked() {
+                            *value = *choice;
+                            ui.close();
+                        }
+                    }
+                })
+                .response
+                .labelled_by(label.id)
+        })
+        .inner
+    })
+    .inner
+}
+
+/// A switch without a caption of its own, for rows that already have a name.
+pub(super) fn switch(ui: &mut Ui, on: bool, enabled: bool, name: &str) -> egui::Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (r, response) = ui.allocate_exact_size(vec2(30., 24.), sense);
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, on, name));
+    if ui.is_rect_visible(r) {
+        let rail = Rect::from_center_size(r.center(), vec2(30., 18.));
+        draw_switch(ui, rail, &response, on, enabled);
+    }
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+pub(super) fn draw_switch(ui: &Ui, rail: Rect, response: &egui::Response, on: bool, enabled: bool) {
+    let c = colors();
+    let paint = ui.painter();
+    let t = motion::shown(ui.ctx(), response.id, on, motion::SHOW);
+    let faded = |ink| if enabled { ink } else { mix(ink, c.bar, 0.55) };
+    let color = faded(mix(mix(c.border, c.muted, 0.2), c.control, t));
+    paint.rect_filled(
+        rail,
+        9.,
+        if response.hovered() {
+            mix(color, c.fg, 0.08)
+        } else {
+            color
+        },
+    );
+    if response.has_focus() {
+        paint.rect_stroke(
+            rail.expand(2.),
+            11.,
+            Stroke::new(1_f32, c.control),
+            StrokeKind::Outside,
+        );
+    }
+    let thumb = rail.left_center() + vec2(9. + t * 12., 0.);
+    paint.circle_filled(thumb + vec2(0., 1.), 7., Color32::from_black_alpha(25));
+    paint.circle_filled(
+        thumb,
+        7.,
+        faded(mix(if c.light { c.bar } else { c.fg }, c.on_accent, t)),
+    );
 }
 
 pub(super) fn setting_switch(ui: &mut Ui, value: &mut bool, name: &str) -> egui::Response {
@@ -323,81 +270,170 @@ pub(super) fn setting_switch(ui: &mut Ui, value: &mut bool, name: &str) -> egui:
             text,
             c.fg,
         );
-        let t = if ui.style().animation_time == 0. {
-            f32::from(*value)
-        } else {
-            ui.ctx().animate_bool_with_time(response.id, *value, 0.15)
-        };
         let rail = Rect::from_center_size(row.right_center() - vec2(15., 0.), vec2(30., 18.));
-        let color = mix(mix(c.border, c.muted, 0.2), c.control, t);
-        paint.rect_filled(
-            rail,
-            9.,
-            if response.hovered() {
-                mix(color, c.fg, 0.08)
-            } else {
-                color
-            },
-        );
-        if response.has_focus() {
-            paint.rect_stroke(
-                rail.expand(2.),
-                11.,
-                Stroke::new(1_f32, c.control),
-                StrokeKind::Outside,
-            );
-        }
-        let thumb = rail.left_center() + vec2(9. + t * 12., 0.);
-        paint.circle_filled(thumb + vec2(0., 1.), 7., Color32::from_black_alpha(25));
-        paint.circle_filled(
-            thumb,
-            7.,
-            mix(if c.light { c.bar } else { c.fg }, c.on_accent, t),
-        );
+        draw_switch(ui, rail, &response, *value, true);
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+fn themes(ui: &mut Ui, prefs: &mut Appearance, custom: &mut Vec<ThemePair>) -> bool {
+    let total = PRESETS.len() + custom.len();
+    let columns = ((ui.available_width() + 7.) / 155.).floor().clamp(2., 5.) as usize;
+    let ids = (0..PRESETS.len())
+        .chain([JETBRAINS_GREY])
+        .chain(PRESETS.len()..total)
+        .collect::<Vec<_>>();
+    ui.spacing_mut().item_spacing = vec2(7., 6.);
+    for row in ids.chunks(columns) {
+        ui.horizontal(|ui| {
+            let w = (ui.available_width() + 7.) / columns as f32 - 7.;
+            for &i in row {
+                if theme_button(ui, w, &theme_at(i, custom), prefs.theme == i) {
+                    prefs.theme = i;
+                }
+            }
+        });
+    }
+    let own = prefs.theme >= PRESETS.len() && prefs.theme < total;
+    let remove = own && ui.button("Remove selected custom theme").clicked();
+    if remove {
+        custom.remove(prefs.theme - PRESETS.len());
+        prefs.theme = 0;
+    }
+    remove
+}
+
+/// Between two boxes.
+pub(super) const GAP: f32 = 14.;
+
 impl App {
-    pub(super) fn theme_choices(&mut self, ui: &mut Ui) -> bool {
+    pub(super) fn appearance(&mut self, ui: &mut Ui, ctx: &Context) {
+        let before = self.desk.appearance;
         let prefs = &mut self.desk.appearance;
         let custom = &mut self.desk.themes;
         let mut changed = false;
-        schemes(ui, prefs);
-        let selected = theme_at(prefs.theme, custom);
-        preview(ui, prefs, &selected);
-        ui.add_space(6.);
-        ui.label(title("Themes"));
-        let total = PRESETS.len() + custom.len();
-        let columns = ((ui.available_width() + 7.) / 155.).floor().clamp(2., 5.) as usize;
-        let ids = (0..PRESETS.len())
-            .chain([JETBRAINS_GREY])
-            .chain(PRESETS.len()..total)
-            .collect::<Vec<_>>();
-        for row in ids.chunks(columns) {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 7.;
-                let w = (ui.available_width() + 7.) / columns as f32 - 7.;
-                for &i in row {
-                    if theme_button(ui, w, &theme_at(i, custom), prefs.theme == i) {
-                        prefs.theme = i;
-                    }
-                }
+        ui.spacing_mut().item_spacing.y = 0.;
+        rows::boxed(ui, |ui| {
+            rows::line("Mode").show(ui, |ui| schemes(ui, prefs));
+            let margin = egui::Margin {
+                left: rows::PAD as i8,
+                right: rows::PAD as i8,
+                top: 8,
+                bottom: 10,
+            };
+            let area = Frame::new().inner_margin(margin).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                changed = themes(ui, prefs, custom);
             });
+            rows::divide(ui, area.response.rect, false);
+            rows::plain(ui, |ui| {
+                setting_slider(ui, "Frame glow", &mut prefs.glow, 0..=140, 1., "%");
+            });
+            rows::line("Reduce motion").switch(ui, &mut prefs.reduce_motion);
+        });
+        ui.add_space(GAP);
+        rows::boxed(ui, |ui| {
+            // Fixed steps: a slider would rescale under the pointer.
+            let scales = SCALES.map(|scale| (scale, format!("{scale}%")));
+            let keys = format!(
+                "{} larger · {} smaller · {} resets",
+                shortcut("+"),
+                shortcut("−"),
+                shortcut("0")
+            );
+            rows::plain(ui, |ui| {
+                setting_list(ui, "Interface scale", &mut prefs.scale, &scales).on_hover_text(keys);
+            });
+            rows::plain(ui, |ui| {
+                setting_slider(ui, "Chat text", &mut prefs.chat_size, 11..=24, 1., " px");
+            });
+            rows::plain(ui, |ui| {
+                setting_slider(ui, "Code", &mut prefs.code_size, 10..=22, 1., " px")
+                    .on_hover_text("In chat and in the editor");
+            });
+            rows::plain(ui, |ui| {
+                setting_slider(ui, "Chat width", &mut prefs.width, 640..=1160, 20., " px");
+            });
+            rows::plain(ui, |ui| {
+                let range = super::SCROLL_SPEEDS;
+                setting_slider(ui, "Scroll speed", &mut prefs.scroll, range, 25., "%")
+                    .on_hover_text("Mouse wheel and trackpad, everywhere in initd");
+            });
+        });
+        ui.add_space(GAP);
+        if ui.button("Restore defaults").clicked() {
+            // The other pages keep their choices.
+            let new = Appearance::default();
+            prefs.scheme = new.scheme;
+            prefs.theme = new.theme;
+            prefs.glow = new.glow;
+            prefs.reduce_motion = new.reduce_motion;
+            prefs.scale = new.scale;
+            prefs.chat_size = new.chat_size;
+            prefs.code_size = new.code_size;
+            prefs.width = new.width;
+            prefs.scroll = new.scroll;
         }
-        if prefs.theme >= PRESETS.len()
-            && prefs.theme < total
-            && ui.button("Remove selected custom theme").clicked()
-        {
-            custom.remove(prefs.theme - PRESETS.len());
-            prefs.theme = 0;
-            changed = true;
+        if changed || before != *prefs {
+            self.changed(ctx);
         }
-        ui.add_space(4.);
-        setting_slider(ui, "Frame glow", &mut prefs.glow, 0..=140, 1., "%");
-        setting_switch(ui, &mut prefs.reduce_motion, "Reduce motion");
-        ui.separator();
-        ui.label(title("Typography and layout"));
-        changed
+    }
+
+    pub(super) fn chat_settings(&mut self, ui: &mut Ui, ctx: &Context) {
+        let before = self.desk.appearance;
+        let prefs = &mut self.desk.appearance;
+        ui.spacing_mut().item_spacing.y = 0.;
+        rows::boxed(ui, |ui| {
+            rows::line("Thumbnails").switch(ui, &mut prefs.thumbnails);
+            rows::line("Agent list").switch(ui, &mut prefs.agents);
+        });
+        ui.add_space(GAP);
+        rows::boxed(ui, |ui| {
+            rows::line("Suggest next reply")
+                .about("Uses tokens")
+                .switch(ui, &mut prefs.reply_suggestions)
+                .on_hover_text("After a reply, ask the provider for a short draft. Both providers may use an extra request. Press Tab to edit it before sending.");
+            rows::line("Save tool output")
+                .about("And reasoning summaries")
+                .switch(ui, &mut prefs.keep_details)
+                .on_hover_text("For new replies only. Tool output can contain sensitive data. Saved locally without encryption.");
+            if cfg!(any(windows, target_os = "macos")) {
+                rows::line("Stay awake while agents work")
+                    .switch(ui, &mut prefs.keep_awake)
+                    .on_hover_text("The screen can still turn off. Closing the lid still puts the computer to sleep.");
+            }
+        });
+        if before != *prefs {
+            self.changed(ctx);
+        }
+    }
+
+    pub(super) fn notification_settings(&mut self, ui: &mut Ui, ctx: &Context) {
+        let before = self.desk.appearance;
+        let prefs = &mut self.desk.appearance;
+        ui.spacing_mut().item_spacing.y = 0.;
+        let system = cfg!(any(windows, target_os = "macos"));
+        if system {
+            notices::settings(ui, prefs, &mut self.notices);
+            ui.add_space(GAP);
+        }
+        rows::boxed(ui, |ui| {
+            if system {
+                rows::line("Show chat names")
+                    .about("Also on the lock screen")
+                    .switch(ui, &mut prefs.notify_names);
+                rows::line("Sound").switch(ui, &mut prefs.notify_sound);
+            }
+            rows::line(if cfg!(target_os = "macos") {
+                "Bounce Dock icon"
+            } else {
+                "Flash taskbar button"
+            })
+            .switch(ui, &mut prefs.alerts)
+            .on_hover_text("When a chat finishes or needs you while you work in another app");
+        });
+        if before != *prefs {
+            self.changed(ctx);
+        }
     }
 }

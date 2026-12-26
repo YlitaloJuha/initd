@@ -294,7 +294,7 @@ impl App {
                                 let text = format!("Setting up this worktree failed · {why}");
                                 (text, colors().red)
                             } else {
-                                Flick::busy(ui);
+                                dots::show(ui, Sign::Work);
                                 ("Setting up this worktree".into(), colors().muted)
                             };
                             let text = format!("{text} · {}", job.command);

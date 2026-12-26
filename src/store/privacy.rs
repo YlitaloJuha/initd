@@ -282,6 +282,7 @@ pub(super) fn protect(dir: &Path) -> Result<()> {
                     | "sessions.previous.json"
                     | "code-usage.json"
                     | "closed-sites.json"
+                    | "secrets.json"
                     | "session.lock"
             ) || (s.starts_with("recovered-") && s.ends_with(".json"))
         }) {
@@ -378,6 +379,7 @@ mod tests {
             super::super::log_path(&root, &desk.session().id)?,
             root.join("code-usage.json"),
             root.join("closed-sites.json"),
+            root.join("secrets.json"),
             root.join("media/restored.png"),
             root.join("history/restored.tool.txt"),
             root.join("recovered-test.json"),

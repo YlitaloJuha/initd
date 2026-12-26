@@ -3,6 +3,8 @@ use chrome::Found;
 mod files;
 use rank::{WORD, best, rank, shown, title};
 
+const SEARCHING: &str = "Searching…";
+
 #[derive(Clone)]
 enum Target {
     #[cfg(any(windows, target_os = "macos"))]
@@ -15,6 +17,7 @@ enum Target {
     Message(usize, usize),
     Line(crate::locations::Location),
     Panel(Tab),
+    Info,
     Stack(stacks::Kind),
     Window(Dialog),
     ProviderUpdates,
@@ -43,11 +46,13 @@ impl Target {
             Self::Panel(Tab::Sessions) => (Icon::Sessions, Some("3")),
             Self::Panel(Tab::Agents) | Self::Stack(stacks::Kind::Agents) => (Icon::Sparkle, None),
             Self::Stack(stacks::Kind::Files) => (Icon::Media, None),
+            Self::Info => (Icon::Details, None),
             Self::Window(Dialog::Code) => (Icon::CodeIndex, None),
             Self::Window(Dialog::Stats) => (Icon::Chart, Some("U")),
             Self::Window(Dialog::Schedule) => (Icon::Automation, None),
             Self::ProviderUpdates => (Icon::Refresh, None),
             Self::Window(Dialog::Setup) => (Icon::Package, None),
+            Self::Window(Dialog::Plugins) => (Icon::Plug, None),
             Self::Window(Dialog::Help | Dialog::About) => (Icon::Info, None),
             #[cfg(any(windows, target_os = "macos"))]
             Self::Window(Dialog::ProjectCommands) | Self::Run(_) => (Icon::Terminal, None),
@@ -119,6 +124,10 @@ impl App {
             ),
             ("Chat agent list", Target::Stack(stacks::Kind::Agents)),
             (
+                "Session info · Folders, branch, connectors, files and changes",
+                Target::Info,
+            ),
+            (
                 "Usage · Tokens, cost and limits",
                 Target::Window(Dialog::Stats),
             ),
@@ -130,12 +139,24 @@ impl App {
             ("Provider updates", Target::ProviderUpdates),
             ("Providers", Target::Window(Dialog::Setup)),
             (
-                "Settings · Learning, SkillOpt and Sleep",
+                "Plugins · Claude and Codex plugins, MCP sign-in",
+                Target::Window(Dialog::Plugins),
+            ),
+            (
+                "Settings · Learning, project rules, SkillOpt and Sleep",
                 Target::Window(Dialog::Learning),
             ),
             (
-                "Settings · Appearance, fonts and chat stacks",
+                "Settings · Appearance, themes, fonts and scale",
                 Target::Window(Dialog::Appearance),
+            ),
+            (
+                "Settings · Chat stacks, thumbnails, agent list, replies and saved output",
+                Target::Window(Dialog::Chat),
+            ),
+            (
+                "Settings · Notifications, sound and alerts",
+                Target::Window(Dialog::Notifications),
             ),
             (
                 "About initd · Version, GitHub and licenses",
@@ -353,13 +374,18 @@ impl App {
             if self.palette.messages.is_empty() {
                 "No matches"
             } else {
-                "Searching…"
+                SEARCHING
             }
         };
         let quiet = |ui: &mut Ui, text: &str| {
             let frame = Frame::new().inner_margin(egui::Margin::symmetric(8, 5));
             if !text.is_empty() {
-                frame.show(ui, |ui| ui.label(label(text)));
+                frame.show(ui, |ui| match text {
+                    SEARCHING => dots::line(ui, Sign::Load, label(text)),
+                    _ => {
+                        ui.label(label(text));
+                    }
+                });
             }
         };
         let folders = &self.desk.session().folders;
@@ -453,6 +479,10 @@ impl App {
                 Target::Line(at) => self.open_at(ctx, at.path.clone(), Some(at)),
                 Target::Panel(t) => self.show_tab(ctx, t),
                 Target::Stack(kind) => self.show_stack(ctx, kind),
+                Target::Info => {
+                    self.hide_chat = false;
+                    self.info.reveal();
+                }
                 Target::Window(Dialog::Code) => {
                     self.explore_code(Default::default(), String::new())
                 }

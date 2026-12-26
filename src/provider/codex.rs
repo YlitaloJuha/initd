@@ -3,7 +3,7 @@ mod agents;
 mod requests;
 mod terminals;
 use std::collections::{HashMap, HashSet};
-pub(super) const SERVER: &[&str] = &["app-server", "--listen", "stdio://"];
+pub(crate) const SERVER: &[&str] = &["app-server", "--listen", "stdio://"];
 
 pub(super) fn models(v: &Value) -> Vec<Model> {
     list(&v["data"])
@@ -53,10 +53,10 @@ pub(super) fn models(v: &Value) -> Vec<Model> {
         })
         .collect()
 }
-pub(super) fn request(id: u8, method: &str, params: Value) -> Value {
+pub(crate) fn request(id: u8, method: &str, params: Value) -> Value {
     json!({"id":id,"method":method,"params":params})
 }
-pub(super) fn init() -> Value {
+pub(crate) fn init() -> Value {
     request(
         1,
         "initialize",
@@ -72,15 +72,36 @@ pub(super) fn init() -> Value {
     )
 }
 // Ask a private app-server without starting a conversation or submitting a turn.
-fn query(exe: &Path, seconds: u64, method: &str, params: Value) -> Result<Value> {
+pub(crate) fn query(exe: &Path, seconds: u64, method: &str, params: Value) -> Result<Value> {
+    let go_on = std::sync::atomic::AtomicBool::new(false);
+    ask(
+        exe,
+        seconds,
+        method,
+        params,
+        &go_on,
+        process::failure_detail,
+    )
+}
+
+/// As `query`, but it can be cancelled, and `detail` chooses what an error may show.
+pub(crate) fn ask(
+    exe: &Path,
+    seconds: u64,
+    method: &str,
+    params: Value,
+    cancel: &std::sync::atomic::AtomicBool,
+    detail: fn(&str) -> String,
+) -> Result<Value> {
     let dir = tempfile::tempdir()?;
     let mut pipe = Pipe::spawn(cli(exe).current_dir(dir.path()).args(SERVER))?;
     let deadline = Some(Instant::now() + Duration::from_secs(seconds));
     pipe.send_owned(init())?;
     loop {
-        let mut v = pipe.next(deadline, || false)?;
+        let stop = || cancel.load(std::sync::atomic::Ordering::Acquire);
+        let mut v = pipe.next(deadline, stop)?;
         if let Some(msg) = v["error"]["message"].as_str() {
-            bail!("{}", process::failure_detail(msg))
+            bail!("{}", detail(msg))
         }
         match v["id"].as_u64() {
             Some(1) => {
@@ -309,6 +330,8 @@ pub(super) struct Stream {
     // Why a hook stopped the turn, unless Codex goes on with it. A stopped
     // hook can also mean that it held back the output of one tool.
     stopped: Option<String>,
+    // What Codex said about each MCP server so far.
+    servers: Vec<Connector>,
 }
 // A hook's own words, without the colours it writes for a terminal.
 fn hook_text(run: &Value, kind: &str) -> String {
@@ -337,12 +360,15 @@ fn hook_text(run: &Value, kind: &str) -> String {
     text.trim().into()
 }
 
+// Only an expired sign-in has a reason of its own.
+fn signed_out(p: &Value) -> bool {
+    let error = p["error"].as_str().unwrap_or("");
+    p["failureReason"] == "reauthenticationRequired" || error.contains("mcp login")
+}
+
 fn server_failed(name: &str, p: &Value, events: &Events) {
     let error = p["error"].as_str().unwrap_or("");
-    // Only an expired sign-in has a reason of its own.
-    let signed_out =
-        p["failureReason"] == "reauthenticationRequired" || error.contains("mcp login");
-    let (state, advice) = if signed_out {
+    let (state, advice) = if signed_out(p) {
         let advice = format!(". Run codex mcp login {name} in a terminal.");
         (SIGNED_OUT, advice)
     } else {
@@ -484,11 +510,31 @@ impl Stream {
             // Belongs to no turn and can precede the thread itself. Older
             // versions leave out the thread.
             let thread = p["threadId"].as_str().unwrap_or(&self.root);
-            if p["status"] == "failed"
-                && (self.root.is_empty() || thread == self.root)
+            if (self.root.is_empty() || thread == self.root)
                 && let Some(name) = p["name"].as_str()
             {
-                server_failed(&brief(name), p, events);
+                if p["status"] == "failed" {
+                    server_failed(&brief(name), p, events);
+                }
+                let state = match p["status"].as_str().unwrap_or_default() {
+                    "starting" => Link::Starting,
+                    "ready" => Link::Connected,
+                    "failed" if signed_out(p) => Link::SignIn,
+                    "failed" => Link::Failed,
+                    // Also "cancelled", which the chat does not call a problem either.
+                    _ => Link::Unclear,
+                };
+                let name = crate::text::tidy(name, 72);
+                let room = self.servers.len() < CONNECTORS;
+                match self.servers.iter_mut().find(|(known, _)| *known == name) {
+                    Some(server) => server.1 = state,
+                    None if room => self.servers.push((name, state)),
+                    None => {}
+                }
+                // Until then the last turn's list says more than a part of this one.
+                if !self.root.is_empty() {
+                    events.emit(Signal::Connectors(self.servers.clone()));
+                }
             }
             return Ok(false);
         }
@@ -974,11 +1020,20 @@ fn step(id: &str, item: &Value, completed: bool) -> Option<StepUpdate> {
             output,
         )
     });
+    // Codex says what each part of a command does.
+    let mut parts = list(&item["commandActions"]).peekable();
+    let reads = text("type") == "webSearch"
+        || parts.peek().is_some()
+            && parts.all(|part| {
+                let kind = part["type"].as_str();
+                matches!(kind, Some("read" | "listFiles" | "search"))
+            });
     Some(StepUpdate {
         id: id.into(),
         doing: format!("{doing} {what}").trim().into(),
         done: format!("{done} {what}").trim().into(),
         detail,
+        reads,
         result,
     })
 }
@@ -1304,6 +1359,7 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
                     "Codex returned a different conversation"
                 );
                 stream.root = id.into();
+                events.emit(Signal::Connectors(stream.servers.clone()));
                 if let Some(model) = r["model"].as_str() {
                     events.emit(Signal::Model(model.into()));
                 }
@@ -1892,6 +1948,26 @@ mod tests {
         ] {
             let result = step("id", &item, true).unwrap().result.unwrap();
             assert_eq!((result.0, result.1.as_str()), (failed, said), "{item}");
+        }
+    }
+
+    #[test]
+    fn a_step_says_whether_it_only_reads() {
+        let command = |actions: &[&str]| {
+            let actions: Vec<_> = actions.iter().map(|a| json!({"type": a})).collect();
+            json!({"type":"commandExecution","command":"cat a | wc","commandActions":actions})
+        };
+        for (item, reads) in [
+            (command(&["read"]), true),
+            (command(&["search", "listFiles"]), true),
+            (command(&["read", "unknown"]), false),
+            (command(&[]), false),
+            (json!({"type":"commandExecution","command":"cat a"}), false),
+            (json!({"type":"webSearch","query":"tax"}), true),
+            (json!({"type":"fileChange","changes":[]}), false),
+            (json!({"type":"mcpToolCall","tool":"read"}), false),
+        ] {
+            assert_eq!(step("1", &item, false).unwrap().reads, reads, "{item}");
         }
     }
 

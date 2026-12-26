@@ -686,6 +686,20 @@ fn ads_are_blocked_until_the_user_says_otherwise_for_a_site_or_for_all() -> Resu
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn browser_settings_end_with_the_button_that_clears_its_data() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let size = [1100, 900];
+    app.dock.loaded_browser("https://example.org/");
+    let out = settled(&mut app, &ctx, size, 0.);
+    let out = click(&mut app, &ctx, size, button_pos(&out, "Browser settings"));
+    let clear = label_pos(&out, "Clear browser data…");
+    assert!(clear.y > label_pos(&out, "Brave").y);
+    Ok(())
+}
+
 #[test]
 fn browser_settings_persist_and_plain_text_searches_only_on_submit() -> Result<()> {
     use crate::store::SearchEngine;
@@ -726,5 +740,36 @@ fn browser_settings_persist_and_plain_text_searches_only_on_submit() -> Result<(
     let desk = saved(app)?;
     assert_eq!(desk.search_engine, SearchEngine::DuckDuckGo);
     assert!(desk.session_cookies && desk.local_pages);
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn tab_goes_from_the_toolbar_into_the_page() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let size = [790, 570];
+    app.dock.loaded_browser("https://example.org/");
+    let out = settled(&mut app, &ctx, size, 0.);
+    let at = label_pos(&out, "example.org");
+    click(&mut app, &ctx, size, at);
+    let mut time = 1.;
+    for _ in 0..12 {
+        if app.dock.entered_page() > 0 {
+            break;
+        }
+        for down in [true, false] {
+            time += 0.1;
+            let mods = egui::Modifiers::NONE;
+            frame(
+                &mut app,
+                &ctx,
+                size,
+                time,
+                vec![key_with(Key::Tab, down, mods)],
+            );
+        }
+    }
+    assert_eq!(app.dock.entered_page(), 1);
     Ok(())
 }

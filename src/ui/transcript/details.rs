@@ -162,11 +162,7 @@ pub(super) fn result(ui: &mut Ui, input: &str, output: &str, failed: bool, runni
             ui.push_id(("result", page), |ui| {
                 let mono = |text: &str, ink| RichText::new(text).monospace().color(ink);
                 if !inline && !input.is_empty() {
-                    ui.add(
-                        egui::Label::new(mono(input, colors().fg))
-                            .wrap()
-                            .selectable(true),
-                    );
+                    caret::wrapped(ui, mono(input, colors().fg));
                 }
                 if !output.is_empty() {
                     let ink = if failed {
@@ -176,7 +172,7 @@ pub(super) fn result(ui: &mut Ui, input: &str, output: &str, failed: bool, runni
                     };
                     let text =
                         &output[boundary(output, page * PAGE)..boundary(output, (page + 1) * PAGE)];
-                    ui.add(egui::Label::new(mono(text, ink)).wrap().selectable(true));
+                    caret::wrapped(ui, mono(text, ink));
                 } else if !running {
                     ui.label(label("No output."));
                 }

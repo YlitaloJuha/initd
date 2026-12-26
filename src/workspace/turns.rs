@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs::{self, Metadata},
-    io::{Seek, Write},
+    io::{Read, Seek, Write},
     path::{Path, PathBuf},
     process::Command,
     sync::{Mutex, atomic::AtomicBool, mpsc},
@@ -36,6 +36,83 @@ const LARGE: &str = "It is larger than 10 MB, so initd kept no copy.";
 const FILTERED: &str = "A Git filter such as LFS handles it, so initd kept no copy.";
 const MANY: &str = "There was more than 200 MB to copy, so initd kept no copy.";
 const UNREADABLE: &str = "initd cannot read it.";
+const KEYS: &str = "A file with this name usually holds keys or passwords, so initd kept no copy.";
+const SAME: &str = "It has the content of a file for keys or passwords, so initd kept no copy.";
+
+/// Whether a file with this name usually holds keys or passwords. `scripts/check-secrets.py`
+/// has a shorter list.
+fn holds_keys(path: &str) -> bool {
+    let path = path.to_lowercase();
+    let (folder, name) = path.rsplit_once('/').unwrap_or(("", &path));
+    let ends = |ends: &[&str]| ends.iter().any(|end| name.ends_with(end));
+    // `.env-prod` but not `.environment`.
+    let starts = |start: &str| {
+        let rest = name.strip_prefix(start);
+        rest.is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
+    };
+    let mut words = name.rsplit(|c: char| !c.is_alphanumeric()).peekable();
+    words.next_if(|word| ["env", "tfvars", "json", "toml", "yaml", "yml"].contains(word));
+    let sample = [
+        "example", "sample", "template", "dist", "defaults", "schema",
+    ];
+    let sample = words.next().is_some_and(|word| sample.contains(&word));
+    let texts = ["locales", "locale", "i18n", "l10n", "lang", "translations"];
+    let text = folder.split('/').any(|folder| texts.contains(&folder));
+    let plain = name.replace(['-', '_'], "");
+    let account = ["serviceaccount", "clientsecret"];
+    let account = account.iter().any(|start| plain.starts_with(start));
+    match name {
+        ".netrc" | ".pgpass" | ".git-credentials" | ".npmrc" | ".pypirc" | ".htpasswd" => true,
+        "id_rsa" | "id_dsa" | "id_ecdsa" | "id_ed25519" | "id_ecdsa_sk" | "id_ed25519_sk" => true,
+        "credentials" => folder.rsplit('/').next() == Some(".aws"),
+        ".envrc" | "kubeconfig" | "local.settings.json" => true,
+        _ if starts(".env") || starts(".dev.vars") || ends(&[".env", ".tfvars"]) => !sample,
+        _ if name.starts_with("credentials") || starts("secrets") => {
+            ends(&[".json", ".toml", ".yaml", ".yml"]) && !sample && !text
+        }
+        _ if account || plain.contains("firebaseadminsdk") => ends(&[".json"]),
+        _ => ends(&[
+            ".pem",
+            ".p12",
+            ".pfx",
+            ".p8",
+            ".key",
+            ".ppk",
+            ".jks",
+            ".keystore",
+            ".kdbx",
+            ".ovpn",
+            ".tfstate",
+            ".tfstate.backup",
+            ".mobileprovision",
+        ]),
+    }
+}
+
+/// Keynote's files end with `.key` too. They are ZIP files, which no key is.
+fn slides(file: &Path) -> bool {
+    let mut start = [0; 4];
+    let read = fs::File::open(file).and_then(|mut file| file.read_exact(&mut start));
+    read.is_ok() && start == *b"PK\x03\x04"
+}
+
+/// The same for a file on disk, by its path in the project.
+pub(crate) fn holds_keys_on_disk(file: &Path, name: &Path) -> bool {
+    holds_keys(&slashes(name)) && !slides(file)
+}
+
+/// Length and hash of what files for keys hold, with the hash of each line. This stays in memory.
+type Keys = HashMap<(u64, String), Lines>;
+type Lines = HashSet<[u8; 32]>;
+
+fn content(file: &Path) -> Option<((u64, String), Lines)> {
+    let bytes = fs::read(file).ok()?;
+    let hash = <sha2::Sha256 as sha2::Digest>::digest;
+    let lines = bytes.split(|b| *b == b'\n');
+    let lines = lines.filter(|line| !line.trim_ascii().is_empty());
+    let lines = lines.map(|line| hash(line).into()).collect();
+    Some(((bytes.len() as u64, format!("{:x}", hash(&bytes))), lines))
+}
 
 /// A file as it was on disk.
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -90,6 +167,8 @@ pub(crate) struct Shot {
     left: BTreeMap<String, (&'static str, String)>,
     /// What else was there: ignored files, and folders that end with a slash.
     hidden: BTreeSet<String>,
+    /// What files for keys hold here, also ignored ones, and files with the same content.
+    keys: Keys,
 }
 impl Shot {
     fn hides(&self, name: &str) -> bool {
@@ -123,6 +202,9 @@ pub(crate) struct Repo {
     made: BTreeSet<PathBuf>,
     /// Whether another commit was checked out afterwards.
     moved: bool,
+    /// Whether a line that a file for keys had in any of the repositories is in none now.
+    #[serde(default)]
+    keys_changed: bool,
     /// Whether files are being put back. It stays when initd ends before that is done.
     busy: bool,
 }
@@ -198,8 +280,9 @@ fn read(
     Ok(rows.split_terminator('\0').filter_map(row).collect())
 }
 
-/// Reads a repository, or nothing when Git finds none here.
-fn take(root: &Path, store: &Path, before: Option<&Shot>) -> Result<Option<Shot>> {
+/// Reads a repository, or nothing when Git finds none here. No copy is made of what is in
+/// `known`, or in a file for keys that is found here.
+fn take(root: &Path, store: &Path, before: Option<&Shot>, known: &Keys) -> Result<Option<Shot>> {
     let began = SystemTime::now();
     let mut about = trees::command(root)?;
     about.args(["rev-parse", "--path-format=absolute"]);
@@ -270,6 +353,17 @@ fn take(root: &Path, store: &Path, before: Option<&Shot>) -> Result<Option<Shot>
         );
     }
 
+    let mut keys = Keys::new();
+    // Many files are empty.
+    let mut add = |content: Option<_>| keys.extend(content.filter(|((size, _), _)| *size > 0));
+    // Files for keys are often ignored. The agent can still move what is in them.
+    for name in before.map_or(&hidden, |before| &before.hidden) {
+        let file = root.join(name);
+        let fits = |m: Metadata| m.is_file() && m.len() <= FILE_LIMIT && readable(&m);
+        if holds_keys(name) && file.symlink_metadata().is_ok_and(fits) && !slides(&file) {
+            add(content(&file));
+        }
+    }
     let mut files = BTreeMap::new();
     let mut left = BTreeMap::new();
     let mut folders = HashMap::new();
@@ -292,6 +386,11 @@ fn take(root: &Path, store: &Path, before: Option<&Shot>) -> Result<Option<Shot>
             left.insert(name, (LARGE, format!("{:?}", stamp(&file))));
         } else if meta.is_file() && !readable(&meta) {
             left.insert(name, (UNREADABLE, format!("{:?}", stamp(&file))));
+        } else if meta.is_file() && holds_keys(&name) && !slides(&file) {
+            let content = content(&file);
+            let id = content.as_ref().map(|(id, _)| id);
+            left.insert(name, (KEYS, format!("{} {id:?}", mode(&meta))));
+            add(content);
         } else if meta.is_file() || meta.is_symlink() {
             let saved = Saved {
                 oid: String::new(),
@@ -354,9 +453,9 @@ fn take(root: &Path, store: &Path, before: Option<&Shot>) -> Result<Option<Shot>
                 left.insert(name.clone(), was.clone());
             }
         }
-        let known = |name: &String| before.and_then(|b| Some(&b.files.get(name)?.oid));
-        let fresh = files.iter().filter(|(name, s)| known(name) != Some(&s.oid));
-        let ids: BTreeSet<_> = fresh.map(|(_, s)| s.oid.as_str()).collect();
+        let was = |name: &String| before.and_then(|b| Some(&b.files.get(name)?.oid));
+        let fresh = files.iter().filter(|(name, s)| was(name) != Some(&s.oid));
+        let ids: BTreeSet<_> = fresh.clone().map(|(_, s)| s.oid.as_str()).collect();
         let ids = ids.into_iter().collect::<Vec<_>>().join("\n");
         // What the person's repository has needs no copy.
         let mut check = trees::command(root)?;
@@ -364,6 +463,25 @@ fn take(root: &Path, store: &Path, before: Option<&Shot>) -> Result<Option<Shot>
         let found = String::from_utf8(run(check, ids.as_bytes())?)?;
         let missing = found.lines().filter_map(|row| row.strip_suffix(" missing"));
         let missing: HashSet<_> = missing.collect();
+        // The agent can have moved the content of a file for keys, also to where Git has it. An
+        // undo that removed this could not bring that file back.
+        let size = |name: &String| root.join(name).symlink_metadata().map_or(0, |m| m.len());
+        let sizes: HashSet<_> = known
+            .keys()
+            .chain(keys.keys())
+            .map(|(size, _)| *size)
+            .collect();
+        let same: Vec<_> = fresh
+            .filter(|(_, s)| before.is_some() || missing.contains(&*s.oid))
+            .filter(|(name, _)| sizes.contains(&size(name)))
+            .filter_map(|(name, _)| Some((name.clone(), content(&root.join(name))?)))
+            .filter(|(_, (id, _))| known.contains_key(id) || keys.contains_key(id))
+            .collect();
+        for (name, content) in same {
+            let saved = files.remove(&name).unwrap_or_default();
+            left.insert(name, (SAME, mark(&saved)));
+            keys.extend([content]);
+        }
         let mut copy: Vec<_> = files
             .iter()
             .filter(|(_, s)| missing.contains(&*s.oid))
@@ -386,9 +504,9 @@ fn take(root: &Path, store: &Path, before: Option<&Shot>) -> Result<Option<Shot>
         let filtered: HashSet<_> = filtered.collect();
         copy.retain(|(name, _)| !filtered.contains(name.as_str()));
         // The smallest first, for as many copies as possible and the same ones each time.
-        let size = |name: &String| root.join(name).symlink_metadata().map_or(0, |m| m.len());
         let copy = copy.into_iter().map(|(name, _)| (size(name), name.clone()));
-        let (mut copy, mut total) = (copy.collect::<Vec<_>>(), 0);
+        let mut copy: Vec<_> = copy.collect();
+        let mut total = 0;
         copy.sort();
         let fit = copy.iter().take_while(|(size, _)| {
             total += size;
@@ -431,6 +549,7 @@ fn take(root: &Path, store: &Path, before: Option<&Shot>) -> Result<Option<Shot>
         files,
         left,
         hidden,
+        keys,
     }))
 }
 
@@ -502,7 +621,7 @@ fn shots(folders: &[PathBuf], store: &Path) -> Result<Vec<Shot>> {
                 let root = entry.file_type().is_dir()
                     && (entry.path().join(".git").exists() || part && entry.depth() == 0);
                 if root && roots.len() < 64 && roots.insert(entry.path().to_owned()) {
-                    tasks.push(s.spawn(move || take(entry.path(), store, None)));
+                    tasks.push(s.spawn(move || take(entry.path(), store, None, &Keys::new())));
                 }
             }
         }
@@ -523,21 +642,25 @@ fn conclude(before: &[Shot], store: &Path) -> Result<Option<(Changes, Vec<PathBu
         ..Default::default()
     };
     let dir = store.join(&changes.id);
+    // A file can move from one repository to another.
+    let keys: Keys = before.iter().flat_map(|shot| shot.keys.clone()).collect();
     let result = thread::scope(|s| {
         let tasks = before.iter().enumerate().map(|(n, shot)| {
-            let dir = dir.join(n.to_string());
+            let (dir, keys) = (dir.join(n.to_string()), &keys);
             s.spawn(move || {
                 // Agents make worktrees and take them away. The other folders still count.
-                let Some(after) = take(&shot.root, store, Some(shot))? else {
-                    return Ok(None);
+                let Some(after) = take(&shot.root, store, Some(shot), keys)? else {
+                    return anyhow::Ok((None, Keys::new()));
                 };
-                compare(shot, &after, &dir)
+                Ok((compare(shot, &after, &dir)?, after.keys))
             })
         });
         let tasks: Vec<_> = tasks.collect();
-        let mut repos = vec![];
+        let (mut repos, mut found) = (vec![], Keys::new());
         for task in tasks {
-            if let Some((repo, added, removed)) = task.join().ok().context("Stopped")?? {
+            let (changed, keys) = task.join().ok().context("Stopped")??;
+            found.extend(keys);
+            if let Some((repo, added, removed)) = changed {
                 changes.files += repo.files.len();
                 changes.added += added;
                 changes.removed += removed;
@@ -547,8 +670,11 @@ fn conclude(before: &[Shot], store: &Path) -> Result<Option<(Changes, Vec<PathBu
         if repos.is_empty() {
             return Ok(None);
         }
+        let lines = |keys: &Keys| keys.values().flatten().copied().collect::<Lines>();
+        let changed = !lines(&keys).is_subset(&lines(&found));
+        repos.iter_mut().for_each(|r| r.keys_changed = changed);
         save(&dir, &repos)?;
-        let paths = all(&repos).map(|(r, f)| r.root.join(&f.path)).collect();
+        let paths = paths(&repos);
         Ok(Some((changes, paths)))
     });
     if result.is_err() {
@@ -645,6 +771,7 @@ fn compare(before: &Shot, after: &Shot, dir: &Path) -> Result<Option<(Repo, usiz
         root: work.clone(),
         made,
         moved: before.head != after.head,
+        keys_changed: false,
         busy: false,
         git: dir.file_name().unwrap().to_string_lossy().into(),
         trees,
@@ -695,13 +822,31 @@ pub(crate) fn rows(repos: &[Repo]) -> Vec<(String, String)> {
     };
     all(repos)
         .map(|(r, f)| (f.status.clone(), folder(r).join(&f.path)))
-        .map(|(status, path)| (status, path.to_string_lossy().replace('\\', "/")))
+        .map(|(status, path)| (status, slashes(&path)))
         .collect()
 }
 
+/// Where every file is, or was.
+pub(crate) fn paths(repos: &[Repo]) -> Vec<PathBuf> {
+    all(repos).map(|(r, f)| r.root.join(&f.path)).collect()
+}
 pub(crate) fn path(repos: &[Repo], n: usize) -> PathBuf {
     let (repo, file) = all(repos).nth(n).unwrap();
     repo.root.join(&file.path)
+}
+/// The repository of a file, and the path in it with slashes.
+pub(crate) fn file(repos: &[Repo], n: usize) -> (&Path, String) {
+    let (repo, file) = all(repos).nth(n).unwrap();
+    (&repo.root, slashes(Path::new(&file.path)))
+}
+/// A backslash is part of the name everywhere but on Windows.
+fn slashes(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.into_owned()
+    }
 }
 
 /// The files that can be undone, or with `redo` those that were.
@@ -709,6 +854,10 @@ pub(crate) fn open_ends(repos: &[Repo], redo: bool) -> BTreeSet<usize> {
     let files = all(repos).enumerate();
     let files = files.filter(|(_, (_, f))| f.undone == redo && f.left.is_none() && !f.older);
     files.map(|(n, _)| n).collect()
+}
+/// Whether a line that a file for keys had before the reply is not in such a file any more.
+pub(crate) fn keys_changed(repos: &[Repo]) -> bool {
+    repos.iter().any(|r| r.keys_changed)
 }
 pub(crate) fn moved(repos: &[Repo]) -> bool {
     repos.iter().any(|r| r.moved)
@@ -722,10 +871,15 @@ pub(crate) fn roots(repos: &[Repo]) -> Vec<PathBuf> {
 }
 
 /// The lines to show for one of the files.
-pub(crate) fn lines(store: &Path, id: &str, repos: &[Repo], n: usize) -> Result<Vec<String>> {
+pub(crate) fn lines(
+    store: &Path,
+    id: &str,
+    repos: &[Repo],
+    n: usize,
+) -> Result<Vec<super::patch::Row>> {
     let (repo, file) = all(repos).nth(n).context("No longer listed")?;
     if let Some(why) = &file.left {
-        return Ok(vec![why.clone()]);
+        return Ok(vec![super::patch::Row::note(why)]);
     }
     super::patch::between(&folder(store, id)?.join(&repo.git), &repo.trees, &file.path)
 }

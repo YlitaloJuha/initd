@@ -254,14 +254,17 @@ impl Images {
                 .corner_radius(5.)
                 .paint_at(ui, egui::Rect::from_center_size(slot.center(), fit));
         } else {
+            let text = if thumb.is_err() {
+                "Unavailable"
+            } else {
+                let at = slot.center() - egui::vec2(0., 14.);
+                dots::late(ui.painter(), resp.id, at, dots::SMALL, Sign::Load);
+                "Loading…"
+            };
             ui.painter().text(
                 slot.center(),
                 egui::Align2::CENTER_CENTER,
-                if thumb.is_err() {
-                    "Unavailable"
-                } else {
-                    "Loading…"
-                },
+                text,
                 egui::FontId::proportional(11.5),
                 colors().faint,
             );
@@ -448,8 +451,9 @@ fn tools(ui: &mut Ui, editor: &mut Editor) {
                         }
                     }
                     ui.add_space(4.);
-                    ui.spacing_mut().slider_width = 64.;
-                    ui.add(egui::Slider::new(&mut editor.width, 2.0..=32.).show_value(false))
+                    motion::slider::Slider::new("Width", 2.0..=32., 0.)
+                        .width(72.)
+                        .live(ui, &mut editor.width)
                         .on_hover_text("Width");
                     divider(ui);
                 });
@@ -566,10 +570,7 @@ impl App {
         // A handle of its own leaves the editor free for the tool bar to change.
         let Some(texture) = editor.texture.clone() else {
             let modal = egui::Modal::new("image".into()).show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    Flick::busy(ui);
-                    ui.label("Opening image…");
-                });
+                dots::line(ui, Sign::Load, "Opening image…");
             });
             if modal.should_close() {
                 self.paint.editor = None;

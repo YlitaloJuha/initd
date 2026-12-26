@@ -82,6 +82,26 @@ pub fn around(text: &str, hit: Range<usize>, lead: usize) -> (String, Range<usiz
     (line, start..end)
 }
 
+/// Characters that do not show, or that change how the text around them looks.
+pub fn hidden(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e0fff}')
+        || c.is_control() && c != '\t'
+}
+
+/// A name from outside on one line, without hidden characters and at most `limit` long.
+pub fn tidy(name: &str, limit: usize) -> String {
+    let spaced = name.chars().map(|c| match c {
+        '\n' | '\r' | '\u{2028}' | '\u{2029}' => ' ',
+        c => c,
+    });
+    // Far more than ever shows, and a name can be megabytes long.
+    let shown: String = spaced.filter(|c| !hidden(*c)).take(limit * 4).collect();
+    let words = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+    crate::model::short(&words, limit)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,6 +116,13 @@ mod tests {
                 assert!(contains(text, &lower(query)), "{query} in {text}");
             }
         }
+    }
+    #[test]
+    fn a_name_from_outside_stays_on_one_line_and_shows_what_it_is() {
+        let name = "docs\u{202e}gnp.exe\r\n\tnext\u{200b} \u{1b}[31mred";
+        assert_eq!(tidy(name, 80), "docsgnp.exe next [31mred");
+        assert_eq!(tidy(&"ä".repeat(9_000), 12).chars().count(), 12);
+        assert_eq!(tidy("\u{202e}\n", 12), "");
     }
     #[test]
     fn a_long_text_is_cut_around_the_match_and_stays_on_one_line() {

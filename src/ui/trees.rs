@@ -4,7 +4,7 @@ use workspace::trees::{self as git, Review, Tree};
 
 #[derive(Default)]
 pub(super) struct Manager {
-    owned: Vec<Tree>,
+    pub(super) owned: Vec<Tree>,
     selected: HashSet<PathBuf>,
     switching: bool,
     label: String,
@@ -126,7 +126,7 @@ impl App {
             .collect();
     }
 
-    fn can_switch_checkout(&self) -> Result<()> {
+    pub(super) fn can_switch_checkout(&self) -> Result<()> {
         let i = self.desk.active;
         let s = self.desk.session();
         ensure!(
@@ -135,6 +135,15 @@ impl App {
                 && !s.background.contains(&true)
                 && s.queue.is_empty(),
             "Finish active work and resolve queued messages before switching."
+        );
+        if let Some(work) = self.git_work(&s.folders) {
+            bail!("Wait until the {work} in this folder ends.");
+        }
+        ensure!(
+            s.comments
+                .iter()
+                .all(|c| c.blank() || c.subject.past().is_some()),
+            "Send or delete the comments on changes before switching."
         );
         ensure!(
             !self.desk.schedules.iter().any(|a| a.session == s.id),
@@ -386,6 +395,15 @@ impl App {
                 "Close tabs using the isolated folder first. Saved chats will keep the old path."
             );
             ensure!(
+                !remove
+                    || !s
+                        .comments
+                        .iter()
+                        .any(|c| !c.blank() && overlap(&c.subject.root, &t.path)),
+                "Send or delete the comments on changes in the isolated folder first. They are in “{}”.",
+                s.name()
+            );
+            ensure!(
                 self.session_jobs(i).next().is_none()
                     && s.queue.is_empty()
                     && !s.interrupted
@@ -427,12 +445,14 @@ impl App {
                     .any(|other| overlap(&other.source, &t.path)),
             "Another worktree depends on this checkout"
         );
+        if let Some(work) = self.git_work(&[t.path.clone(), t.source.clone()]) {
+            bail!("Wait until the {work} in this folder ends.");
+        }
         Ok(())
     }
     pub(super) fn tree_dialog(&mut self, ui: &mut Ui, ctx: &Context) {
         if self.trees.busy {
-            ui.spinner();
-            ui.label("Waiting for Git…");
+            dots::line(ui, Sign::Work, "Waiting for Git…");
             return;
         }
         if !self.trees.message.is_empty() {

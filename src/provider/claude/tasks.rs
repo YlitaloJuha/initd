@@ -323,6 +323,7 @@ impl Tasks {
                     done: "Codex CLI output".into(),
                     detail: command.clone(),
                     result: Some((task.report.failed, output.into())),
+                    ..Default::default()
                 }));
                 if output.is_empty() && matches!(status, "completed" | "finished") {
                     task.report.text.push_str("\n\nClaude reported the command status only. No Codex transcript was returned to initd.");

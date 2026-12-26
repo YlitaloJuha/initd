@@ -137,12 +137,8 @@ impl App {
         for i in (0..len).filter(|i| Some(*i) != hot).chain(hot) {
             let slot = &cards[i];
             let raised = Some(i) == hot;
-            let lift = if self.desk.appearance.reduce_motion {
-                0.
-            } else {
-                ui.ctx()
-                    .animate_bool(ui.id().with(("lift", slot.index)), raised)
-            };
+            let id = ui.id().with(("lift", slot.index));
+            let lift = motion::shown(ui.ctx(), id, raised, motion::TOUCH);
             let r = slot.rect.translate(if wide {
                 vec2(-5. * lift, 0.)
             } else {
