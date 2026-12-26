@@ -109,12 +109,18 @@ pub(super) struct Dialogs {
     /// Messages since the page opened, and whether the user wants no more.
     count: Cell<usize>,
     quiet: Cell<bool>,
+    /// When the user or an agent told the page to go elsewhere. One that says
+    /// something again and again would never get there.
+    going: Cell<Option<Instant>>,
     /// The page may be left without another question.
     leaving: Cell<bool>,
     /// Where the page on its way comes from.
     pub(super) coming: RefCell<String>,
     panel: RefCell<Option<(u64, Retained<NSOpenPanel>)>>,
 }
+
+/// How long a page on its way out says nothing.
+const GOING: Duration = Duration::from_secs(5);
 
 impl State {
     pub(super) fn ask(&self, ask: Ask, text: &str, from: String, way: Way) {
@@ -124,7 +130,8 @@ impl State {
         let open = Open { id, way: Some(way) };
         let dialogs = &self.dialogs;
         let message = ask.is_message();
-        if message && dialogs.quiet.get() || dialogs.open.borrow().len() >= MOST {
+        let going = dialogs.going.get().is_some_and(|at| at.elapsed() < GOING);
+        if message && (dialogs.quiet.get() || going) || dialogs.open.borrow().len() >= MOST {
             return;
         }
         if message {
@@ -164,6 +171,13 @@ impl State {
         }
     }
 
+    /// The page goes to this address, if it does not object.
+    pub(super) fn goes(&self, to: &str) {
+        let leaves = leaves(&self.page.borrow(), to);
+        self.dialogs.going.set(leaves.then(Instant::now));
+        self.settle();
+    }
+
     fn close_panel(&self, id: u64) {
         let panel = self.dialogs.panel.borrow_mut().take_if(|(n, _)| *n == id);
         if let Some((_, panel)) = panel {
@@ -185,6 +199,7 @@ impl State {
     /// The page did not leave after all.
     pub(super) fn stays(&self) {
         self.dialogs.leaving.set(false);
+        self.dialogs.going.take();
         self.dialogs.coming.take();
     }
 
@@ -284,6 +299,7 @@ impl Delegate {
                     return;
                 }
                 state.stopped.set(true);
+                state.dialogs.going.take();
                 decide.say(WKNavigationActionPolicy::Cancel);
                 if yes {
                     state.send(Event::Stopped(to.clone()));

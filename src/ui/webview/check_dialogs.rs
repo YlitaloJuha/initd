@@ -215,6 +215,42 @@ fn ways_out(lab: &mut Lab, dir: &Path, ctx: &eframe::egui::Context) -> Result<()
             lab.loaded().context(case)?;
         }
     }
+    // A page that never stops asking cannot keep the user from going elsewhere.
+    for (case, script) in [
+        ("again and again", "setInterval(() => alert('stay'), 1)"),
+        ("many", "for (let n = 0; n < 30; n++) alert('stay')"),
+    ] {
+        for (way, out) in [ways[0], ways[2]] {
+            lab.open("ask/none")?;
+            lab.view.used();
+            lab.later(script);
+            lab.asked(case)?;
+            out(&lab.view, &next);
+            lab.loaded().with_context(|| format!("{case}, {way}"))?;
+            // The next page may ask again.
+            lab.later("alert('there')");
+            let dialog = lab.asked("the next page")?;
+            ensure!(dialog.text == "there" && !dialog.again, "{dialog:?}");
+            lab.view.answer(dialog.id, Said::Yes);
+        }
+    }
+    // It says something again if it stays, also where the address is no other page.
+    lab.open("ask/text")?;
+    lab.type_name()?;
+    lab.view.navigate(&next);
+    let dialog = lab.asked("leaving")?;
+    lab.view.answer(dialog.id, Said::No);
+    lab.rest(Duration::from_millis(300));
+    lab.later("alert('still here')");
+    let dialog = lab.asked("a page that stays")?;
+    ensure!(dialog.text == "still here", "{dialog:?}");
+    lab.view.answer(dialog.id, Said::Yes);
+    lab.page("document.getElementById('name').value = ''; onhashchange = () => alert('inside')")?;
+    let inside = format!("{}#below", lab.opened);
+    lab.view.navigate(&inside);
+    let dialog = lab.asked("a place inside the page")?;
+    ensure!(dialog.text == "inside", "{dialog:?}");
+    lab.view.answer(dialog.id, Said::Yes);
     // The tab goes, and the answer with it.
     let parent = &*lab.view.parent as *const NSView as isize;
     let extra = WebView::new(parent, dir, ctx.clone(), true)?;

@@ -1212,7 +1212,7 @@ impl WebView {
 
     pub(in crate::ui) fn navigate(&self, url: &str) {
         let state = self.delegate.ivars();
-        state.settle();
+        state.goes(url);
         state.waiting.take();
         if state.blocking.borrow().cover(url) == Cover::Blocked
             && matches!(rules::get(), Rules::Loading)
@@ -1261,7 +1261,7 @@ impl WebView {
     }
 
     pub(in crate::ui) fn reload(&self) {
-        self.delegate.ivars().settle();
+        self.delegate.ivars().goes("");
         unsafe {
             self.view.reload();
         }
