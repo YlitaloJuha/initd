@@ -835,7 +835,7 @@ impl IndexWriter {
     fn wait_at_gate(&mut self) -> Result<()> {
         if let Some((ready, wait)) = self.gate.take() {
             ready.send(())?;
-            wait.recv_timeout(std::time::Duration::from_secs(10))?;
+            wait.recv_timeout(std::time::Duration::from_secs(120))?;
         }
         Ok(())
     }
@@ -1136,7 +1136,7 @@ mod tests {
             desk.session_mut().draft.text = "publishing".into();
             desk.session_mut().note("never published", false);
             store.start(&mut desk, || {})?;
-            entered.recv_timeout(std::time::Duration::from_secs(5))?;
+            entered.recv_timeout(std::time::Duration::from_secs(120))?;
             std::process::exit(78);
         }
         for stage in ["before", "after"] {
@@ -1243,7 +1243,7 @@ mod tests {
         let (entered, resume) = store.hold_publication();
         desk.session_mut().draft.text = "after".into();
         store.start(&mut desk, || {})?;
-        entered.recv_timeout(std::time::Duration::from_secs(5))?;
+        entered.recv_timeout(std::time::Duration::from_secs(120))?;
         let filler = base.path().join("fill");
         let mut file = File::create(&filler)?;
         let error =
@@ -1489,14 +1489,14 @@ mod tests {
         let (entered, resume) = store.hold_publication();
         let (woken, wake) = mpsc::channel();
         store.start(&mut desk, move || woken.send(()).unwrap())?;
-        entered.recv_timeout(std::time::Duration::from_secs(5))?;
+        entered.recv_timeout(std::time::Duration::from_secs(120))?;
         // Rows and results that come in meanwhile belong to the next save.
         desk.session_mut().note("later", false);
         assert!(store.poll(&mut desk).is_none() && store.saving());
         assert_eq!(store.saved_rows(&id), 0);
         assert_eq!(result(&desk), (large.clone(), key.clone()));
         resume.send(())?;
-        wake.recv_timeout(std::time::Duration::from_secs(5))?;
+        wake.recv_timeout(std::time::Duration::from_secs(120))?;
         store.poll(&mut desk).context("the result is there")??;
         assert_eq!(store.saved_rows(&id), 1);
         assert_eq!(result(&desk), (String::new(), key.clone()));

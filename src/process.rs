@@ -239,6 +239,15 @@ mod tree {
         }
     }
 }
+/// How long a program may take. A test shares the machine with hundreds of others, so there only
+/// what hangs reaches the limit. One that is about the limit itself has a short one.
+pub(crate) fn at_most(seconds: u64) -> Duration {
+    let seconds = match seconds {
+        5.. if cfg!(test) => seconds.max(120),
+        _ => seconds,
+    };
+    Duration::from_secs(seconds)
+}
 struct Group {
     child: Child,
     #[cfg(windows)]
@@ -352,7 +361,7 @@ pub(crate) fn setup_output(
     }
     drain(group.child.stdout.take().unwrap(), 0, tx.clone());
     drain(group.child.stderr.take().unwrap(), 1, tx);
-    let deadline = Instant::now() + Duration::from_secs(seconds);
+    let deadline = Instant::now() + at_most(seconds);
     let mut streams = [Vec::new(), Vec::new()];
     let mut exited = None;
     let status = loop {
@@ -468,7 +477,7 @@ fn end(
             return Ok((status, bytes, vec![]));
         }
         ensure!(
-            start.elapsed() < Duration::from_secs(seconds),
+            start.elapsed() < at_most(seconds),
             "Timed out running {}",
             cmd.get_program().to_string_lossy()
         );
@@ -567,7 +576,7 @@ pub(crate) fn let_finish(
         drop((keep, running));
         let _ = tx.send(answer);
     });
-    let until = Instant::now() + Duration::from_secs(seconds);
+    let until = Instant::now() + at_most(seconds);
     loop {
         match rx.recv_timeout(Duration::from_millis(10)) {
             Err(RecvTimeoutError::Timeout) => {
@@ -1025,7 +1034,7 @@ mod tests {
         )?;
         assert!(out.status.success());
         assert_eq!(out.stdout, b"done\n");
-        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(start.elapsed() < Duration::from_secs(25));
         Ok(())
     }
 

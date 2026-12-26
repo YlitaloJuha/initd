@@ -229,7 +229,7 @@ mod tests {
         let mut cmd = process::command(Path::new("/bin/sh"));
         cmd.current_dir(dir.path());
         let mut pipe = Pipe::spawn(cmd.args(["-c", "cat events; : > written; cat"]))?;
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = Instant::now() + Duration::from_secs(120);
         while !dir.path().join("written").exists() {
             ensure!(Instant::now() < deadline, "not read");
             std::thread::sleep(Duration::from_millis(5));

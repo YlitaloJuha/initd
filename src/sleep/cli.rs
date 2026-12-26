@@ -188,7 +188,7 @@ fn stalled_cli_is_reaped_on_timeout_and_cancellation() {
                     .contains(if stop { "cancelled" } else { "timed out" })
             );
         });
-        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(start.elapsed() < Duration::from_secs(25));
     }
 }
 

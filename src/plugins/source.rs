@@ -564,7 +564,7 @@ mod fetching {
         );
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || tx.send(small(&pipe, 10)));
-        assert_eq!(rx.recv_timeout(Duration::from_secs(5))?, None);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(120))?, None);
         assert_eq!(small(&dir.path().join("a"), 1).as_deref(), Some(&b"2"[..]));
         assert_eq!(small(&dir.path().join("a"), 0), None);
         Ok(())

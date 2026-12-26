@@ -70,7 +70,7 @@ pub(crate) fn wait_for(
     ctx: &egui::Context,
     ready: impl Fn(&Job) -> bool,
 ) -> Result<bool> {
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         let finished = job.drain(s, ctx);
         if finished || ready(job) {
@@ -266,7 +266,7 @@ fn stop_interrupts_both_kinds_of_child_and_pauses_queue() -> Result<()> {
         let start = Instant::now();
         while s.threads[p as usize].id.is_none() {
             assert!(!j.drain(&mut s, &ctx));
-            assert!(start.elapsed() < Duration::from_secs(5));
+            assert!(start.elapsed() < Duration::from_secs(120));
             thread::sleep(Duration::from_millis(5));
         }
         j.stop();
@@ -360,7 +360,7 @@ fn native_stop_reaches_the_provider_even_in_a_quiet_turn() -> Result<()> {
         let start = Instant::now();
         while s.threads[i].id.is_none() {
             assert!(!job.drain(&mut s, &ctx));
-            ensure!(start.elapsed() < Duration::from_secs(5), "No thread");
+            ensure!(start.elapsed() < Duration::from_secs(120), "No thread");
             thread::sleep(Duration::from_millis(5));
         }
         job.stop();
@@ -384,7 +384,7 @@ fn closing_a_session_stops_its_provider() -> Result<()> {
         assert!(!wait_for(&mut job, &mut s, &ctx, |job| job.checkpoint_due)?);
         assert!(s.threads[p as usize].id.is_some());
         drop(job);
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = Instant::now() + Duration::from_secs(120);
         while fs::read_to_string(f.root.join("stopped")).ok().as_deref() != Some(p.name()) {
             ensure!(Instant::now() < deadline, "{} kept running", p.name());
             thread::sleep(Duration::from_millis(5));

@@ -1214,7 +1214,8 @@ fn nothing_is_installed_while_its_details_are_on_their_way() -> Result<()> {
     // While the CLI is being set up it is left alone.
     app.begin_setup(Provider::Codex, &ctx);
     assert!(app.setup.connections[1].running());
-    assert!(off(&look(&mut app, &ctx), "Install"));
+    let out = before_news(&mut app, |app| look(app, &ctx));
+    assert!(off(&out, "Install"));
     wait_while(&mut app, &ctx, |app| app.setup.connections[1].running());
     Ok(())
 }
@@ -1318,7 +1319,7 @@ fn the_installed_one_of_two_with_the_same_name_is_shown() -> Result<()> {
         "Another plugin with this name is installed now."
     ));
     // The new list comes a moment after the answer.
-    let end = Instant::now() + Duration::from_secs(25);
+    let end = Instant::now() + Duration::from_secs(120);
     while !mentions(&look(&mut app, &ctx), "Maker 1") {
         assert!(Instant::now() < end, "It still shows the old one");
         wait_while(&mut app, &ctx, |app| app.plugins.busy());

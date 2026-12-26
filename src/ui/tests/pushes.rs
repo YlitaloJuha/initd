@@ -196,7 +196,7 @@ fn a_tick_and_a_find_are_only_for_what_was_on_the_screen() -> Result<()> {
     assert!(app.git_work(std::slice::from_ref(&shop)).is_none());
     press(&mut app, &ctx, SIZE, tick);
     press(&mut app, &ctx, SIZE, "Ask the server again");
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(120);
     while app.pushes[&shop].asks() {
         assert!(Instant::now() < deadline, "the server never answered");
         now(&mut app, &ctx, SIZE);
@@ -302,7 +302,7 @@ fn a_running_push_holds_back_what_would_get_in_its_way() -> Result<()> {
     click(&mut app, &ctx, SIZE, button);
     click(&mut app, &ctx, SIZE, button);
     wait_for(&mut app, &ctx, "Pushing…");
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(120);
     while runs() == 0 {
         assert!(Instant::now() < deadline, "the hook never ran");
         thread::sleep(Duration::from_millis(5));

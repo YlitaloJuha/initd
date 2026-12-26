@@ -37,6 +37,12 @@ impl Shop {
     fn press(&mut self, name: &str) -> egui::FullOutput {
         press(&mut self.app, &self.ctx, SIZE, name)
     }
+    /// Up to the frame of the click. What it started in the background is taken in after that.
+    fn tap(&mut self, name: &str) {
+        let at = place(&mut self.app, &self.ctx, SIZE, name);
+        let button = egui::PointerButton::Primary;
+        tap(&mut self.app, &self.ctx, SIZE, at, button);
+    }
     fn now(&mut self) -> egui::FullOutput {
         now(&mut self.app, &self.ctx, SIZE)
     }
@@ -205,13 +211,20 @@ fn a_change_just_before_sending_is_shown_first() -> Result<()> {
     wait_for(&mut t.app, &t.ctx, row);
     comment(&mut t.app, &t.ctx, row, "And this?");
     fs::write(&cart, text)?;
-    let at = label_pos(&t.now(), "Send 1 comment");
-    click(&mut t.app, &t.ctx, SIZE, at);
+    t.tap("Send 1 comment");
     t.app.dialog = Dialog::None;
     t.app.review = None;
     t.looked();
     label_pos(&t.now(), &format!("1 comment not sent. {why}"));
     assert_eq!(t.asked().len(), 1);
+    // The mark beside the lines was not on the screen yet, so one more press changes nothing.
+    t.app.review_file(&t.shop.join("price list.txt"));
+    wait_for(&mut t.app, &t.ctx, "+Earl Grey");
+    label_pos(&t.send("Send 1 comment"), why);
+    assert!(t.session().queue.is_empty() && t.app.jobs.is_empty());
+    t.send("Send 1 comment");
+    t.finish();
+    assert_eq!(t.asked().len(), 2);
     Ok(())
 }
 
@@ -355,7 +368,7 @@ fn nothing_is_sent_when_the_comments_are_deleted_meanwhile() -> Result<()> {
     let mut t = commented("Is this right?")?;
     for name in ["Send 1 comment", "Add to draft"] {
         let list = t.session().comments.clone();
-        t.press(name);
+        t.tap(name);
         assert!(t.app.outbox.looking());
         t.session().comments.clear();
         t.looked();
@@ -364,6 +377,63 @@ fn nothing_is_sent_when_the_comments_are_deleted_meanwhile() -> Result<()> {
         assert!(t.session().draft.text.is_empty() && t.asked().is_empty());
         t.session().comments = list;
     }
+    Ok(())
+}
+
+#[test]
+fn only_what_was_there_at_the_press_is_sent() -> Result<()> {
+    let mut t = commented("Is this right?")?;
+    t.tap("Send 1 comment");
+    // Until the files were looked at, nothing can be written or deleted.
+    let (_, nothing) = std::sync::mpsc::channel();
+    let news = std::mem::replace(&mut t.app.rx, nothing);
+    let at = label_pos(&t.now(), "Is this right?");
+    click(&mut t.app, &t.ctx, SIZE, at);
+    send_events(&mut t.app, &t.ctx, typed("No. "));
+    t.press("Delete the comment on line 14");
+    t.press("1 comment");
+    t.press("Delete the comment on src/cart.ts, line 14");
+    assert_eq!(comments(&t.app).len(), 1);
+    assert_eq!(comments(&t.app)[0].text, "Is this right?");
+    t.app.rx = news;
+    // One that is there by then all the same waits for the next time.
+    let mut later = comments(&t.app)[0].clone();
+    later.id += 1;
+    later.text = "And this?".into();
+    t.session().comments.push(later);
+    t.looked();
+    assert_eq!(comments(&t.app).len(), 1);
+    assert_eq!(comments(&t.app)[0].text, "And this?");
+    t.finish();
+    let asked = t.asked().join("");
+    assert!(asked.contains("Is this right?") && !asked.contains("And this?"));
+    Ok(())
+}
+
+#[test]
+fn a_chat_behind_leaves_the_view_in_front_open() -> Result<()> {
+    let mut t = commented("Is this right?")?;
+    t.tap("Add to draft");
+    // The other chat has its view before the look at the files is taken in.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let first = (
+        std::mem::replace(&mut t.app.tx, tx),
+        std::mem::replace(&mut t.app.rx, rx),
+    );
+    let folders = t.session().folders.clone();
+    t.app.desk.new_session(true);
+    t.session().folders = folders;
+    t.app.dialog = Dialog::None;
+    refresh(&mut t.app, &t.ctx);
+    t.app.review_file(&t.shop.join("src/cart.ts"));
+    wait_for(&mut t.app, &t.ctx, CART);
+    assert!(t.app.outbox.looking());
+    (t.app.tx, t.app.rx) = first;
+    t.looked();
+    assert!(t.app.dialog == Dialog::Review && t.app.review.is_some());
+    assert!(t.session().draft.text.is_empty());
+    let behind = &t.app.desk.sessions[0];
+    assert!(behind.comments.is_empty() && behind.draft.text.contains("Is this right?"));
     Ok(())
 }
 
@@ -823,7 +893,8 @@ fn comments_on_a_repository_that_is_gone_can_be_deleted() -> Result<()> {
     t.app.refresh(&t.ctx, 0);
     // They stay in sight while the folder is read.
     assert!(t.app.explorer[&0].loading);
-    label_pos(&t.now(), "Show comments");
+    let out = before_news(&mut t.app, |app| now(app, &t.ctx, SIZE));
+    label_pos(&out, "Show comments");
     wait_while(&mut t.app, &t.ctx, |app| app.explorer[&0].loading);
     t.press("Delete comments");
     assert!(comments(&t.app).is_empty());

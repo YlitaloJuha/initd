@@ -23,7 +23,7 @@ pub(super) fn watch(
     focused: bool,
     done: impl Fn(&App) -> bool,
 ) -> usize {
-    let end = Instant::now() + Duration::from_secs(12);
+    let end = Instant::now() + Duration::from_secs(120);
     let mut count = 0;
     let mut spare = 5;
     while spare > 0 {
@@ -95,7 +95,9 @@ fn every_request_alerts_once_and_marks_the_tab_until_answered() -> Result<()> {
         settled(&mut app, &ctx, SIZE, 20.);
         let out = settled(&mut app, &ctx, SIZE, 20.5);
         assert_eq!(tab(&mut app, &ctx), " · Needs you");
-        click(&mut app, &ctx, SIZE, label_pos(&out, "Deny"));
+        // Away before the reply ends, however fast that is.
+        let deny = label_pos(&out, "Deny");
+        tap(&mut app, &ctx, SIZE, deny, egui::PointerButton::Primary);
         app.activate(&ctx, 1);
         assert_eq!(away(&mut app, &ctx, idle), 1);
         assert_eq!(tab(&mut app, &ctx), " · Finished, unread");

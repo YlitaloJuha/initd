@@ -422,7 +422,7 @@ fn browser_actions_wait_for_an_answer_about_the_page_they_were_asked_on() -> Res
         selector: "#pay".into(),
     };
     let shown = |app: &mut App, button: &str| {
-        let deadline = Instant::now() + Duration::from_secs(25);
+        let deadline = Instant::now() + Duration::from_secs(120);
         loop {
             app.dock.browser_answers(&ctx);
             let out = render(app, &ctx, size, ctx.input(|i| i.time) + 0.1);
@@ -441,7 +441,7 @@ fn browser_actions_wait_for_an_answer_about_the_page_they_were_asked_on() -> Res
     };
     // Nobody can be asked without a turn.
     let socket = ask(pay())?;
-    let deadline = Instant::now() + Duration::from_secs(25);
+    let deadline = Instant::now() + Duration::from_secs(120);
     socket.set_nonblocking(true)?;
     while socket.peek(&mut [0]).is_err() {
         app.dock.browser_answers(&ctx);

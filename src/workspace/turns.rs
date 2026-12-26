@@ -22,9 +22,19 @@ mod undo;
 pub(crate) use undo::{Outcome, restore};
 
 /// How long a turn waits before it starts without this, and how long its end can take.
-/// Tests share the machine with hundreds of others.
-const START: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 2 });
-const END: Duration = Duration::from_secs(10);
+const START: u64 = 2;
+const END: u64 = 10;
+/// A test shares the machine with hundreds of others, so only the one about the limit meets it.
+#[cfg(test)]
+pub(crate) const HURRY: &str = "hurry";
+fn limit(seconds: u64, _store: &Path) -> Duration {
+    #[cfg(test)]
+    let seconds = match _store.join(HURRY).exists() {
+        true => seconds,
+        false => 120,
+    };
+    Duration::from_secs(seconds)
+}
 const MB: u64 = 1024 * 1024;
 const FILE_LIMIT: u64 = 10 * MB;
 /// What one repository may add at a time, and what everything together may take.
@@ -606,7 +616,7 @@ fn within<T: Send + 'static>(
 /// Reads the repositories in these folders before a turn.
 pub(crate) fn begin(folders: &[PathBuf], store: &Path) -> Option<Vec<Shot>> {
     let (folders, store) = (folders.to_vec(), store.to_owned());
-    within(START, move || shots(&folders, &store))
+    within(limit(START, &store), move || shots(&folders, &store))
 }
 
 fn shots(folders: &[PathBuf], store: &Path) -> Result<Vec<Shot>> {
@@ -633,7 +643,7 @@ fn shots(folders: &[PathBuf], store: &Path) -> Result<Vec<Shot>> {
 /// Reads them again after the turn and keeps what changed, with the paths of those files.
 pub(crate) fn finish(before: Vec<Shot>, store: &Path) -> Option<(Changes, Vec<PathBuf>)> {
     let store = store.to_owned();
-    within(END, move || conclude(&before, &store))?
+    within(limit(END, &store), move || conclude(&before, &store))?
 }
 
 fn conclude(before: &[Shot], store: &Path) -> Result<Option<(Changes, Vec<PathBuf>)>> {

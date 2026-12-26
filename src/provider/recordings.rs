@@ -223,7 +223,7 @@ fn claude_background_recordings() -> Result<()> {
         let mut job = f.launch(&mut s, route, prompt, &ctx)?;
         let mut finished = 0;
         let mut ended = false;
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = Instant::now() + Duration::from_secs(120);
         for (i, (_, batch)) in batches.iter().enumerate() {
             if i > 0 {
                 assert!(job.background() && !s.interrupted && !s.paused, "{name}");

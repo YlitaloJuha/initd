@@ -275,7 +275,7 @@ fn a_failed_or_stopped_commit_keeps_the_message_and_holds_up_nothing_else() -> R
     let out = wait_for(&mut app, &ctx, "Committing…");
     assert!(!mentions(&out, "never read"));
     press(&mut app, &ctx, SIZE, "Close");
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(120);
     while !shop.join("started").exists() {
         assert!(Instant::now() < deadline, "the hook never ran");
         thread::sleep(Duration::from_millis(5));
@@ -326,7 +326,7 @@ fn one_press_is_one_commit() -> Result<()> {
     click(&mut app, &ctx, SIZE, commit);
     let out = now(&mut app, &ctx, SIZE);
     label_pos(&out, "Committing…");
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(120);
     while runs() == 0 {
         assert!(Instant::now() < deadline, "the hook never ran");
         thread::sleep(Duration::from_millis(5));

@@ -991,7 +991,7 @@ fn attach_servers(
 ) -> Result<()> {
     // Send only a dynamic server entry. Nothing is written to the user's
     // Claude settings or passed through process arguments.
-    let deadline = Some(Instant::now() + Duration::from_secs(30));
+    let deadline = Some(Instant::now() + process::at_most(30));
     if runtime.servers.is_empty() {
         return Ok(());
     }

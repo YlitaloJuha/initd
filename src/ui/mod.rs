@@ -1859,6 +1859,8 @@ impl App {
         if self.ready_to_close {
             return;
         }
+        // Read first, as a dialog that comes by itself gives the keyboard back as well.
+        let (free, focus) = (!self.covered(), ctx.memory(|m| m.focused()));
         self.messages(ctx);
         self.timers(ctx, &Local::now());
         if !self.explorer.contains_key(&self.desk.active) {
@@ -1917,7 +1919,7 @@ impl App {
             self.notices.quit();
             return;
         }
-        let behind_dialog = (!self.covered()).then(|| ctx.memory(|m| m.focused()));
+        let behind_dialog = (free || !self.covered()).then_some(focus);
         self.take_drop(ctx);
         self.frame(ctx);
         if let Some(focus) = behind_dialog {
