@@ -2,7 +2,8 @@
 //! that an agent uses.
 use super::*;
 use crate::ui::webview::Said;
-use std::path::Path;
+use objc2::rc::{Weak, autoreleasepool};
+use std::{path::Path, rc::Rc};
 
 pub(super) fn run(lab: &mut Lab, dir: &Path, ctx: &eframe::egui::Context) -> Result<()> {
     let parent = &*lab.view.parent as *const NSView as isize;
@@ -53,6 +54,7 @@ pub(super) fn run(lab: &mut Lab, dir: &Path, ctx: &eframe::egui::Context) -> Res
     keyboard(lab)?;
     passwords(lab)?;
     lab.view = front;
+    closed(lab, dir, ctx).context("a closed tab")?;
 
     lab.open("second")?;
     let used = |lab: &mut Lab| {
@@ -70,6 +72,71 @@ pub(super) fn run(lab: &mut Lab, dir: &Path, ctx: &eframe::egui::Context) -> Res
     lab.press_mouse()?;
     ensure!(used(lab), "a click of the user");
     ensure!(!used(lab), "it is said once");
+    Ok(())
+}
+
+/// Nothing of a tab stays, whatever it was doing when it closed.
+fn closed(lab: &mut Lab, dir: &Path, ctx: &eframe::egui::Context) -> Result<()> {
+    let parent = lab.view.parent.clone();
+    let beside = parent.subviews().len();
+    let slow = format!("http://127.0.0.1:{}/slow", lab.port);
+    // Nobody has signed in under this name yet.
+    let private = format!("http://localhost:{}/private?no", lab.port);
+    let mut gone = vec![];
+    for case in [
+        "at rest",
+        "a question",
+        "a slow page",
+        "a sign-in",
+        "an action",
+    ] {
+        // AppKit keeps what it has handed out until the pool ends.
+        let left = autoreleasepool(|_| -> Result<_> {
+            let extra = WebView::new(&*parent as *const NSView as isize, dir, ctx.clone(), true)?;
+            let front = std::mem::replace(&mut lab.view, extra);
+            lab.open("ask/none")?;
+            lab.view.bounds(Some([0, 0, 400, 300]));
+            lab.view.cursor(Some(crate::ui::webview::Pointer {
+                at: [0.5, 0.5],
+                ink: [200, 80, 40],
+                name: "Claude",
+                ring: None,
+            }));
+            lab.view.tell_use();
+            match case {
+                "a question" => lab.view.execute_as_page(0, "confirm('open')"),
+                "a slow page" => lab.view.navigate(&slow),
+                "a sign-in" => lab.view.navigate(&private),
+                "an action" => {
+                    lab.view.check(8);
+                    lab.view.screenshot(9);
+                }
+                _ => {}
+            }
+            if ["a question", "a sign-in"].contains(&case) {
+                lab.wait(case, Duration::from_secs(20), |e| {
+                    matches!(e, Event::Dialog(_)).then_some(())
+                })?;
+            }
+            let view = Weak::from_retained(&lab.view.view);
+            let state = Rc::downgrade(lab.view.delegate.ivars());
+            lab.view = front;
+            Ok((case, view, state))
+        })?;
+        gone.push(left);
+    }
+    ensure!(parent.subviews().len() == beside, "a view stays on show");
+    let there = |gone: &[(&'static str, Weak<_>, std::rc::Weak<_>)]| {
+        let mut stay = gone.iter().filter(|(_, view, state)| {
+            autoreleasepool(|_| view.load().is_some()) || state.upgrade().is_some()
+        });
+        stay.next().map(|(case, ..)| *case)
+    };
+    let end = Instant::now() + Duration::from_secs(20);
+    while there(&gone).is_some() && Instant::now() < end {
+        autoreleasepool(|_| lab.rest(Duration::from_millis(100)));
+    }
+    ensure!(there(&gone).is_none(), "{:?} is still there", there(&gone));
     Ok(())
 }
 

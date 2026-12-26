@@ -129,6 +129,72 @@ fn an_agent_gets_the_dialog_in_place_of_the_page_and_answers_it() {
 }
 
 #[test]
+fn an_agent_answers_only_the_dialog_on_show() {
+    let from = "https://two-dialogs.test";
+    let mut tab = Tab::mode(from, Provider::Claude, "bypassPermissions");
+    for id in [1, 2] {
+        tab.send(shown(id, Ask::Confirm, "", from));
+    }
+    for (id, there) in [(2, false), (1, true), (2, true)] {
+        let asked = tab.ask(answer(id, true, None));
+        if cfg!(windows) && there {
+            tab.say(Said::Approve);
+        }
+        assert_eq!(asked.answer().is_ok(), there);
+    }
+    assert_eq!(tab.browser.said, [(1, "yes".into()), (2, "yes".into())]);
+}
+
+#[test]
+fn what_the_user_answers_is_about_this_tab_and_page() {
+    let from = "https://user-answers.test/";
+    let mut tab = Tab::on(from);
+    // Who stays sees the address of the page that stays.
+    for (said, address) in [
+        (native::Said::No, from),
+        (native::Said::Yes, "https://goes-to.test/"),
+    ] {
+        tab.browser.address = "https://goes-to.test/".into();
+        tab.browser.touched = false;
+        tab.send(shown(1, Ask::Leave { closes: false }, "", from));
+        tab.browser.answer(Choice::Say(said));
+        assert_eq!(tab.browser.address, address);
+        // An agent does not close it any more.
+        assert!(tab.browser.touched);
+    }
+    // The window for files opens by itself only for a click in the page on show.
+    let files = |by_user| Ask::Files {
+        many: true,
+        folders: false,
+        by_user,
+    };
+    for (id, seen, by_user) in [(2, false, true), (3, true, false), (4, true, true)] {
+        tab.browser.seen = seen;
+        tab.send(shown(id, files(by_user), "", from));
+    }
+    assert_eq!(tab.browser.chose, [4]);
+    tab.browser.answer(Choice::Files);
+    assert_eq!(tab.browser.chose, [4, 2]);
+}
+
+#[test]
+fn a_tab_that_is_not_shared_any_more_forgets_its_agent() {
+    let mut tab = Tab::on("https://no-longer-shared.test/");
+    let click = Task::Click {
+        selector: "#go".into(),
+    };
+    let url = "https://no-longer-shared.test/next".into();
+    for action in [Task::Inspect, Task::Navigate { url }] {
+        tab.browser.takes(Provider::Claude, &click, "Go");
+        let asked = tab.ask(action);
+        assert_eq!(tab.questions.len(), 1);
+        tab.scene(|browser, ctx, _| browser.finish(ctx, true, true, false));
+        assert!(tab.questions.is_empty() && !asked.waiting());
+        assert_eq!(tab.browser.held_by(), None);
+    }
+}
+
+#[test]
 fn only_the_user_answers_sign_ins_files_permissions_and_passwords() {
     let from = "https://only-the-user.test";
     let others = [

@@ -101,6 +101,13 @@ impl Browser {
             .as_ref()
             .is_some_and(|h| h.acts && h.provider != p)
     }
+    /// The other agent does something here, or asks the user whether it may.
+    pub(in crate::ui::dock) fn awaited_by_other(&self, p: Provider) -> bool {
+        let asks = self.asking.as_ref().map(|a| &a.request);
+        let runs = self.running.as_ref().map(|r| &r.request);
+        let others = |r: &Request| r.provider() != p && acts(&r.action);
+        self.held_against(p) || asks.or(runs).is_some_and(others)
+    }
     pub(in crate::ui::dock) fn held_by(&self) -> Option<Provider> {
         self.hold.as_ref().map(|h| h.provider)
     }
@@ -120,9 +127,11 @@ impl Browser {
     pub(in crate::ui::dock) fn wants_front(&mut self) -> Option<Provider> {
         self.comes.take()
     }
-    /// The user is typing in the page.
+    /// The user is typing in the page or marks a part of it.
     pub(in crate::ui::dock) fn in_use_by_user(&self) -> bool {
-        self.view.as_ref().is_some_and(WebView::typing)
+        self.annotation.is_some()
+            || self.capture.is_some()
+            || self.view.as_ref().is_some_and(WebView::typing)
     }
     /// Why this agent may not act here now.
     pub(in crate::ui::dock) fn not_yours(&self, p: Provider) -> Option<String> {

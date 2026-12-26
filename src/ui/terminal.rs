@@ -386,6 +386,11 @@ pub(super) fn focused(ctx: &Context) -> bool {
     ctx.data(|d| d.get_temp::<Id>(Id::new("focused terminal")))
         .is_some_and(|id| ctx.memory(|m| m.has_focus(id)))
 }
+/// The user types in a terminal or searches in it.
+pub(super) fn typing(ctx: &Context) -> bool {
+    let search = ctx.data(|d| d.get_temp::<Id>(Id::new("terminal search")));
+    focused(ctx) || search.is_some_and(|id| ctx.memory(|m| m.has_focus(id)))
+}
 
 impl Terminal {
     pub(super) fn new(cwd: &Path) -> Self {
@@ -444,6 +449,9 @@ impl Terminal {
         let mut copy = false;
         let shell_id = ui.make_persistent_id("shell input");
         let find_id = ui.make_persistent_id("terminal find");
+        if ui.memory(|m| m.has_focus(find_id)) {
+            ui.data_mut(|d| d.insert_temp(Id::new("terminal search"), find_id));
+        }
         let shortcut_pressed = self.paste.is_none()
             && ui.is_enabled()
             && ui.memory(|m| m.has_focus(shell_id) || m.has_focus(find_id))

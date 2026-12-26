@@ -1,6 +1,6 @@
 //! What a page and WebKit ask, in a real, hidden view. WebKit ends the process
 //! when an answer is lost or comes twice, so coming to the end is a test too.
-use super::super::dialogs::Way;
+use super::super::dialogs::{GOING, Way};
 use super::*;
 use crate::ui::webview::{Ask, Dialog, Said};
 use std::{cell::Cell, fs, path::Path, rc::Rc};
@@ -252,6 +252,38 @@ fn ways_out(lab: &mut Lab, dir: &Path, ctx: &eframe::egui::Context) -> Result<()
     lab.view.navigate(&inside);
     let dialog = lab.asked("a place inside the page")?;
     ensure!(dialog.text == "inside", "{dialog:?}");
+    lab.view.answer(dialog.id, Said::Yes);
+    // No page came after all: an empty answer, a file, nobody there, a stop.
+    let host = format!("http://127.0.0.1:{}", lab.port);
+    for (case, to) in [
+        ("nothing", format!("{host}/none")),
+        ("a file", format!("{host}/file")),
+        ("nothing after a redirect", format!("{host}/redirect?/none")),
+        ("nobody there", "http://127.0.0.1:1/".to_owned()),
+        ("Stop", format!("{host}/slow")),
+    ] {
+        lab.open("ask/none")?;
+        lab.view.navigate(&to);
+        lab.rest(Duration::from_millis(100));
+        if case == "Stop" {
+            lab.view.stop();
+        }
+        let going = |lab: &Lab| lab.view.delegate.ivars().dialogs.going.get().is_some();
+        lab.settle(|lab| !going(lab));
+        ensure!(!going(lab), "{case}: the page stays silent");
+        lab.later("alert('still open')");
+        let dialog = lab.asked(case)?;
+        lab.view.answer(dialog.id, Said::Yes);
+    }
+    // A site that takes long does not keep the page silent for ever.
+    lab.view.delegate.ivars().goes(&next);
+    lab.later("alert('too early')");
+    lab.nothing_asked("a page on its way out")?;
+    let before = Instant::now().checked_sub(GOING);
+    lab.view.delegate.ivars().dialogs.going.set(before);
+    lab.later("alert('late')");
+    let dialog = lab.asked("a slow site")?;
+    ensure!(dialog.text == "late", "{dialog:?}");
     lab.view.answer(dialog.id, Said::Yes);
     // Only so many wait, and every one of the rest gets its no.
     lab.open("ask/none")?;

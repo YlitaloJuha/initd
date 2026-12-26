@@ -18,7 +18,8 @@ use crate::shared::{
 use crate::store::SearchEngine;
 use crate::ui::motion::glide::Glide;
 use crate::ui::webview::{self as native, Ask, Event, Seen, Shield, WebView};
-use bar::{Hold, acts};
+use bar::Hold;
+pub(super) use bar::acts;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -527,6 +528,12 @@ pub(super) struct Browser {
     /// What the page was told.
     #[cfg(test)]
     said: Vec<(u64, String)>,
+    /// The questions for which a window for files opened.
+    #[cfg(test)]
+    chose: Vec<u64>,
+    /// The page wants to be asked before its tab closes.
+    #[cfg(test)]
+    pub(super) unsaved: bool,
 }
 impl Browser {
     pub(super) fn new(address: String) -> Self {
@@ -587,6 +594,10 @@ impl Browser {
             shown_at: None,
             #[cfg(test)]
             said: vec![],
+            #[cfg(test)]
+            chose: vec![],
+            #[cfg(test)]
+            unsaved: false,
         }
     }
     pub(super) fn preview(text: &str) -> std::io::Result<Self> {
@@ -935,15 +946,21 @@ impl Browser {
             by_user: true,
         } = dialog.ask
             && self.seen
-            && let Some(view) = &self.view
         {
-            view.choose_files(dialog.id, many, folders);
+            self.choose_files(dialog.id, many, folders);
         }
         let open = ask::Open::new(dialog);
         let blocks = open.blocks();
         self.dialogs.push(open);
         if blocks {
             self.met_dialog();
+        }
+    }
+    fn choose_files(&mut self, id: u64, many: bool, folders: bool) {
+        #[cfg(test)]
+        self.chose.push(id);
+        if let Some(view) = &self.view {
+            view.choose_files(id, many, folders);
         }
     }
     fn dialog_over(&mut self, id: u64) {
@@ -1046,7 +1063,15 @@ impl Browser {
     pub(super) fn waits(&self) -> bool {
         !self.dialogs.is_empty()
     }
+    /// The user is typing an answer to the page.
+    pub(super) fn answering(&self, ctx: &Context) -> bool {
+        self.dialogs.iter().any(|open| open.writing(ctx))
+    }
     pub(super) fn may_close(&self) -> bool {
+        #[cfg(test)]
+        if self.unsaved {
+            return false;
+        }
         self.view.as_ref().is_none_or(WebView::may_close)
     }
     /// The question of the page, for the user.
@@ -1074,10 +1099,8 @@ impl Browser {
                 native::Said::No
             }
             Choice::Files => {
-                if let (Some(view), &Ask::Files { many, folders, .. }) =
-                    (&self.view, &open.dialog.ask)
-                {
-                    view.choose_files(id, many, folders);
+                if let Ask::Files { many, folders, .. } = open.dialog.ask {
+                    self.choose_files(id, many, folders);
                 }
                 return;
             }
@@ -2338,11 +2361,15 @@ impl Browser {
             return None;
         }
         if !self.error.is_empty() || granted || self.waits() {
+            // The page has to stay on show, because the user may be typing in it.
+            // A question leaves it at least this much, so that its answers show too.
+            const PAGE: f32 = 32.;
+            let room = ui.available_height();
+            let most = if self.waits() { room - PAGE } else { 0. };
             ScrollArea::vertical()
                 .id_salt("browser notices")
                 .min_scrolled_height(0.)
-                // The page has to stay on show. The user may be typing in it.
-                .max_height(ui.available_height() / 2.)
+                .max_height(most.max(room / 2.))
                 .show(ui, |ui| {
                     // First, so that no page can push Take over and Stop out of sight.
                     if let Some(grant) = grant
@@ -2450,7 +2477,11 @@ impl Browser {
     pub(super) fn open_by_user(&mut self, address: &str) {
         self.navigate(Ok(address.into()));
     }
-    /// Lets the page answer until the action is over.
+    /// As if the user had chosen Annotate, and the picture is still to come.
+    pub(super) fn annotate_now(&mut self) {
+        self.capture = Some(0);
+    }
+    /// Lets the page answer until the action is over or the user is asked.
     pub(super) fn play(&mut self, ctx: &Context, data: &Value) {
         while let Some(run) = &mut self.running {
             let seq = run.seq;
@@ -2462,6 +2493,7 @@ impl Browser {
                     *at -= SETTLE * 2;
                     return;
                 }
+                Step::Probed(_) => return,
                 _ => self.send(ctx, Event::Script(seq, Ok(data.to_string()))),
             }
         }

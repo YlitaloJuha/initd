@@ -1,5 +1,6 @@
 //! Where an agent is, and the buttons to take the tab back.
 use super::*;
+use crate::browser_tools::Action;
 use Provider::{Claude, Codex};
 
 const IDLE: &str = "Shared with the main chat · Questions appear there";
@@ -161,6 +162,134 @@ fn a_page_with_a_lot_to_say_leaves_take_over_and_stop_in_sight() -> Result<()> {
         assert!(seen, "{name}");
     }
     assert!(app.dock.page_on_screen());
+    Ok(())
+}
+
+#[test]
+fn the_bar_and_stop_mean_the_agent_that_asks_and_not_the_one_that_works() -> Result<()> {
+    let size = [1100, 720];
+    let (_dir, mut app, ctx) = shared(size, Claude)?;
+    let s = app.desk.session_mut();
+    s.order.profiles[Claude as usize].mode = "manual".into();
+    let work = Duration::ZERO;
+    let job = Job::replay(Route::Single(Codex), vec![], work, s, &ctx);
+    app.background_jobs.insert((0, Codex), job);
+    app.dock.agent_clicked(Codex, "Town");
+    let out = next(&mut app, &ctx, size);
+    label_pos(&out, "Codex is using this tab · Clicked “Town”");
+    let asked = app.dock.agent_asks(Claude, "manual", Action::Inspect);
+    let out = next(&mut app, &ctx, size);
+    label_pos(&out, "Claude · Waiting for your answer");
+    click(&mut app, &ctx, size, label_pos(&out, "Stop"));
+    let out = next(&mut app, &ctx, size);
+    assert!(asked.answer().unwrap_err().contains("stopped you"));
+    label_pos(&out, "Codex is using this tab · Clicked “Town”");
+    Ok(())
+}
+
+/// A tab that goes takes the keyboard along, and with it the rest of the words.
+#[test]
+fn a_tab_of_an_agent_leaves_a_terminal_and_a_search_to_the_user() -> Result<()> {
+    let size = [1100, 720];
+    let open = || Action::OpenTab {
+        url: "https://comes.test/".into(),
+    };
+    for place in ["terminal", "find", "new tab"] {
+        let (_dir, mut app, ctx) = shared(size, Claude)?;
+        let mode = "bypassPermissions";
+        app.desk.session_mut().order.profiles[Claude as usize].mode = mode.into();
+        let words = if place == "new tab" {
+            app.dock.launch(dock::Launch::New);
+            next(&mut app, &ctx, size);
+            None
+        } else {
+            let typed = app.dock.failed_terminal();
+            let out = next(&mut app, &ctx, size);
+            let screen = label_pos(&out, "Exit 101") + egui::vec2(0., 200.);
+            click(&mut app, &ctx, size, screen);
+            Some(typed)
+        };
+        let t = ctx.input(|i| i.time);
+        if place == "find" {
+            let find = vec![key_with(Key::F, true, command())];
+            frame_at_scale(&mut app, &ctx, size, t + 0.1, find, 1., command());
+            next(&mut app, &ctx, size);
+        }
+        let t = ctx.input(|i| i.time);
+        frame(&mut app, &ctx, size, t + 0.1, typed("before"));
+        let asked = app.dock.agent_asks(Claude, mode, open());
+        next(&mut app, &ctx, size);
+        assert!(asked.answer().is_ok(), "{place}");
+        let t = ctx.input(|i| i.time);
+        frame(&mut app, &ctx, size, t + 0.1, typed("after"));
+        let out = next(&mut app, &ctx, size);
+        if place == "terminal" {
+            let words: Vec<u8> = words.iter().flat_map(|w| w.try_iter()).flatten().collect();
+            assert_eq!(String::from_utf8(words)?, "beforeafter");
+        } else {
+            assert!(shows(&out, "beforeafter"), "{place}");
+        }
+        // It may come once the user has turned to the chat.
+        app.focus_prompt = true;
+        next(&mut app, &ctx, size);
+        let asked = app.dock.agent_asks(Claude, mode, open());
+        let out = next(&mut app, &ctx, size);
+        assert!(
+            asked.answer().is_ok() && shows(&out, "https://comes.test/"),
+            "{place}"
+        );
+    }
+    Ok(())
+}
+
+/// Claude and Codex next to each other, in a window of an ordinary size.
+#[test]
+fn a_question_shows_its_answers_and_a_part_of_the_page_in_two_panes() -> Result<()> {
+    use webview::Ask;
+    let site = "https://agent-bar.test";
+    let sign = Ask::SignIn {
+        secure: true,
+        again: false,
+    };
+    let prompt = Ask::Prompt {
+        default: String::new(),
+    };
+    for (size, ask, names) in [
+        ([1100, 720], Ask::Confirm, ["Cancel", "OK"]),
+        ([1100, 720], prompt.clone(), ["Cancel", "OK"]),
+        ([1440, 900], sign, ["Cancel", "Sign in"]),
+        ([1440, 900], prompt, ["Cancel", "OK"]),
+    ] {
+        let (_dir, mut app, ctx) = shared(size, Claude)?;
+        app.dock.beside("https://of-codex.test/");
+        app.dock.agent_clicked(Codex, "");
+        next(&mut app, &ctx, size);
+        app.dock.select_pane(0);
+        app.dock.agent_clicked(Claude, "");
+        next(&mut app, &ctx, size);
+        let event = webview::Event::Dialog(webview::Dialog {
+            id: 1,
+            ask,
+            text: "Replace the address?".into(),
+            from: site.into(),
+            again: false,
+        });
+        app.dock.browser_event(&ctx, event);
+        next(&mut app, &ctx, size);
+        let out = next(&mut app, &ctx, size);
+        let page = app.dock.page_area().context("no page")?;
+        for name in ["Take over", "Stop"].into_iter().chain(names) {
+            let seen = out.shapes.iter().any(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == name => {
+                    let drawn = t.visual_bounding_rect();
+                    s.clip_rect.contains_rect(drawn) && drawn.bottom() <= page.top()
+                }
+                _ => false,
+            });
+            assert!(seen, "{name} {size:?}");
+        }
+        assert!(app.dock.page_on_screen() && page.height() >= 24., "{page}");
+    }
     Ok(())
 }
 

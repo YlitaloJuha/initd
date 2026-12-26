@@ -3,7 +3,10 @@
 #[cfg(test)]
 mod tests;
 
+use super::browser::acts;
 use super::*;
+#[cfg(test)]
+use crate::browser_tools::Asked;
 use crate::browser_tools::{Action as Task, Request};
 use crate::provider::interaction;
 use crate::shared::access::{self, Agent};
@@ -14,6 +17,8 @@ use std::collections::{BTreeSet, VecDeque};
 const TABS: usize = 8;
 pub(super) const STOPPED: &str = "The user stopped you in the browser. Do not use it again until they say so. They can let you in \
      again above the page.";
+const LOST: &str = "Your tab is closed, so nothing was done. Your actions go to another tab now. Inspect it before \
+     you use it, or open a tab of your own with open_tab.";
 /// How each agent uses the tabs.
 #[derive(Default)]
 pub(super) struct Share([Side; 2]);
@@ -23,6 +28,8 @@ struct Side {
     tab: Option<u64>,
     /// The one before it, in case a new tab does not stay.
     before: Option<u64>,
+    /// That tab was closed, and the agent has not looked at another one since.
+    lost: bool,
     waiting: VecDeque<Request>,
     opened: BTreeSet<u64>,
     /// The user has pressed Stop.
@@ -85,6 +92,20 @@ impl Dock {
             Some((n, tab))
         })
     }
+    #[cfg(test)]
+    pub(in crate::ui) fn agent_asks(&mut self, p: Provider, mode: &str, action: Task) -> Asked {
+        let (request, asked) = Asked::new(action, p, mode);
+        let share = &mut self.grant.as_mut().expect("not shared").share;
+        share.0[p as usize].waiting.push_back(request);
+        asked
+    }
+    /// The user types in a tab here, also in a terminal or the search of a new tab.
+    fn typing(&self, ctx: &Context) -> bool {
+        let mut shown = self.panes.iter().filter_map(|p| p.tabs.get(p.active));
+        self.writing(ctx)
+            || terminal::typing(ctx)
+            || shown.any(|t| ctx.memory(|m| m.has_focus(edit_id(t.id))))
+    }
     /// Shows a tab for an agent, unless the user is typing in the panel or the
     /// other agent works in the tab that would go.
     fn bring(&mut self, id: u64, p: Provider, around: &Around) -> bool {
@@ -96,8 +117,8 @@ impl Dock {
         }
         let active = self.panes[pane].active;
         let front = self.panes[pane].tabs[active].browser();
-        let kept = front.is_some_and(|b| b.in_use_by_user() || b.held_against(p));
-        if !self.open || !around.front || self.writing(around.ctx) || kept {
+        let kept = front.is_some_and(|b| b.in_use_by_user() || b.awaited_by_other(p));
+        if !self.open || !around.front || self.typing(around.ctx) || kept {
             return false;
         }
         self.panes[pane].active = tab;
@@ -205,6 +226,7 @@ impl Dock {
                     .browsers()
                     .find_map(|(id, active, _)| active.then_some(id))
                     .or(first);
+                side.lost = true;
             }
             let target = match &request.action {
                 Task::Tabs | Task::OpenTab { .. } => None,
@@ -215,6 +237,14 @@ impl Dock {
                 request.action,
                 Task::Tabs | Task::OpenTab { .. } | Task::SelectTab { .. } | Task::CloseTab { .. }
             );
+            // What it means to click or fill in was on the page that is gone.
+            if on_page && side.lost && acts(&request.action) {
+                if let Some(request) = side.waiting.pop_front() {
+                    request.reply(Err(LOST.into()));
+                }
+                continue;
+            }
+            side.lost &= matches!(request.action, Task::CloseTab { .. });
             if on_page
                 && let Some((_, active, browser)) =
                     self.browsers().find(|(id, ..)| Some(*id) == target)
