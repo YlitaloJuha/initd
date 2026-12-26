@@ -1,5 +1,6 @@
 //! Where an agent is, and the buttons to take the tab back.
 use super::*;
+use crate::browser_tools::Action;
 use Provider::{Claude, Codex};
 
 const IDLE: &str = "Shared with the main chat · Questions appear there";
@@ -164,10 +165,35 @@ fn a_page_with_a_lot_to_say_leaves_take_over_and_stop_in_sight() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn the_bar_and_stop_mean_the_agent_that_asks_and_not_the_one_that_works() -> Result<()> {
+    let size = [1100, 720];
+    let (_dir, mut app, ctx) = shared(size, Claude)?;
+    let s = app.desk.session_mut();
+    s.order.profiles[Claude as usize].mode = "manual".into();
+    let work = Duration::ZERO;
+    let job = Job::replay(Route::Single(Codex), vec![], work, s, &ctx);
+    app.background_jobs.insert((0, Codex), job);
+    app.dock.agent_clicked(Codex, "Town");
+    let out = next(&mut app, &ctx, size);
+    label_pos(&out, "Codex is using this tab · Clicked “Town”");
+    let asked = app.dock.agent_asks(Claude, "manual", Action::Inspect);
+    let out = next(&mut app, &ctx, size);
+    label_pos(&out, "Claude · Waiting for your answer");
+    click(&mut app, &ctx, size, label_pos(&out, "Stop"));
+    let out = next(&mut app, &ctx, size);
+    assert!(asked.answer().unwrap_err().contains("stopped you"));
+    label_pos(&out, "Codex is using this tab · Clicked “Town”");
+    Ok(())
+}
+
 /// A tab that goes takes the keyboard along, and with it the rest of the words.
 #[test]
 fn a_tab_of_an_agent_leaves_a_terminal_and_a_search_to_the_user() -> Result<()> {
     let size = [1100, 720];
+    let open = || Action::OpenTab {
+        url: "https://comes.test/".into(),
+    };
     for place in ["terminal", "find", "new tab"] {
         let (_dir, mut app, ctx) = shared(size, Claude)?;
         let mode = "bypassPermissions";
@@ -191,7 +217,7 @@ fn a_tab_of_an_agent_leaves_a_terminal_and_a_search_to_the_user() -> Result<()> 
         }
         let t = ctx.input(|i| i.time);
         frame(&mut app, &ctx, size, t + 0.1, typed("before"));
-        let asked = app.dock.agent_opens(Claude, mode);
+        let asked = app.dock.agent_asks(Claude, mode, open());
         next(&mut app, &ctx, size);
         assert!(asked.answer().is_ok(), "{place}");
         let t = ctx.input(|i| i.time);
@@ -206,7 +232,7 @@ fn a_tab_of_an_agent_leaves_a_terminal_and_a_search_to_the_user() -> Result<()> 
         // It may come once the user has turned to the chat.
         app.focus_prompt = true;
         next(&mut app, &ctx, size);
-        let asked = app.dock.agent_opens(Claude, mode);
+        let asked = app.dock.agent_asks(Claude, mode, open());
         let out = next(&mut app, &ctx, size);
         assert!(
             asked.answer().is_ok() && shows(&out, "https://comes.test/"),

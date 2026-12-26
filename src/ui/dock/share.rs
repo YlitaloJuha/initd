@@ -92,11 +92,9 @@ impl Dock {
             Some((n, tab))
         })
     }
-    /// An agent asks for a tab of its own.
     #[cfg(test)]
-    pub(in crate::ui) fn agent_opens(&mut self, p: Provider, mode: &str) -> Asked {
-        let url = "https://comes.test/".into();
-        let (request, asked) = Asked::new(Task::OpenTab { url }, p, mode);
+    pub(in crate::ui) fn agent_asks(&mut self, p: Provider, mode: &str, action: Task) -> Asked {
+        let (request, asked) = Asked::new(action, p, mode);
         let share = &mut self.grant.as_mut().expect("not shared").share;
         share.0[p as usize].waiting.push_back(request);
         asked

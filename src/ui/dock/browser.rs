@@ -528,6 +528,12 @@ pub(super) struct Browser {
     /// What the page was told.
     #[cfg(test)]
     said: Vec<(u64, String)>,
+    /// The questions for which a window for files opened.
+    #[cfg(test)]
+    chose: Vec<u64>,
+    /// The page wants to be asked before its tab closes.
+    #[cfg(test)]
+    pub(super) unsaved: bool,
 }
 impl Browser {
     pub(super) fn new(address: String) -> Self {
@@ -588,6 +594,10 @@ impl Browser {
             shown_at: None,
             #[cfg(test)]
             said: vec![],
+            #[cfg(test)]
+            chose: vec![],
+            #[cfg(test)]
+            unsaved: false,
         }
     }
     pub(super) fn preview(text: &str) -> std::io::Result<Self> {
@@ -936,15 +946,21 @@ impl Browser {
             by_user: true,
         } = dialog.ask
             && self.seen
-            && let Some(view) = &self.view
         {
-            view.choose_files(dialog.id, many, folders);
+            self.choose_files(dialog.id, many, folders);
         }
         let open = ask::Open::new(dialog);
         let blocks = open.blocks();
         self.dialogs.push(open);
         if blocks {
             self.met_dialog();
+        }
+    }
+    fn choose_files(&mut self, id: u64, many: bool, folders: bool) {
+        #[cfg(test)]
+        self.chose.push(id);
+        if let Some(view) = &self.view {
+            view.choose_files(id, many, folders);
         }
     }
     fn dialog_over(&mut self, id: u64) {
@@ -1052,6 +1068,10 @@ impl Browser {
         self.dialogs.iter().any(|open| open.writing(ctx))
     }
     pub(super) fn may_close(&self) -> bool {
+        #[cfg(test)]
+        if self.unsaved {
+            return false;
+        }
         self.view.as_ref().is_none_or(WebView::may_close)
     }
     /// The question of the page, for the user.
@@ -1079,10 +1099,8 @@ impl Browser {
                 native::Said::No
             }
             Choice::Files => {
-                if let (Some(view), &Ask::Files { many, folders, .. }) =
-                    (&self.view, &open.dialog.ask)
-                {
-                    view.choose_files(id, many, folders);
+                if let Ask::Files { many, folders, .. } = open.dialog.ask {
+                    self.choose_files(id, many, folders);
                 }
                 return;
             }

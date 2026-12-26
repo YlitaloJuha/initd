@@ -300,6 +300,9 @@ fn a_new_tab_goes_again_if_the_user_says_no() {
                 .is_ok()
         );
     }
+    let list = panel.list(Claude);
+    let yours = list.iter().filter(|tab| tab["yours"] == true);
+    assert_eq!(yours.count(), 1);
     let error = panel.ask(Claude, open("https://many-tabs.test/")).answer();
     assert!(error.unwrap_err().contains("Close one"));
 }
@@ -449,6 +452,24 @@ fn one_agent_holds_a_tab_while_the_other_may_still_read_it() {
     panel.play(0, json!({"text":"hello"}));
     assert_eq!(panel.tab(0).held_by(), Some(Claude));
     assert!(panel.ask(Codex, click()).waiting());
+    panel.send(0, Event::Used);
+    for p in BOTH {
+        assert_eq!(panel.list(p)[0]["used_by"], "the user");
+    }
+}
+
+#[test]
+fn a_page_with_something_unsaved_is_shown_before_its_tab_closes() {
+    let mut panel = Panel::with(&["https://unsaved.test/", "https://in-front.test/"]);
+    panel.dock.panes[0].active = 1;
+    let mut dialog = Dialog::None;
+    let front = panel.id(1);
+    panel.tab(0).unsaved = true;
+    panel.dock.request_close(0, 0, &mut dialog);
+    assert_eq!((panel.active(), panel.dock.panes[0].tabs.len()), (0, 2));
+    panel.tab(0).unsaved = false;
+    panel.dock.request_close(0, 0, &mut dialog);
+    assert_eq!((panel.id(0), panel.dock.panes[0].tabs.len()), (front, 1));
 }
 
 #[test]
