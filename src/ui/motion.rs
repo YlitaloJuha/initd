@@ -6,6 +6,7 @@
 pub(super) mod dots;
 #[cfg(test)]
 mod guard;
+pub(super) mod page;
 pub(super) mod reorder;
 pub(super) mod slider;
 

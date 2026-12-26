@@ -9,14 +9,20 @@ impl App {
         if dialog != Dialog::Palette {
             self.palette.stop();
         }
+        let over = self.page_open();
         if dialog != Dialog::Plugins {
             self.plugins.close();
         }
         if self.page.is_some_and(|page| page.home() != dialog) {
             self.page = None;
         }
-        if !self.page_open() {
+        let elsewhere = over && !self.page_open() || !dialog.settings();
+        self.check_learning_page();
+        if elsewhere {
+            // What the page came from is no longer behind it.
             self.sheet.clear();
+        } else if !self.page_open() && self.sheet.is_open() {
+            self.sheet.close(ctx);
         }
         let name = match &dialog {
             Dialog::Worktrees => self.trees.heading().0,
@@ -269,15 +275,22 @@ impl App {
         let (_, bounds) = ui.allocate_space(size);
         let over = self.page_open() && self.sheet.ready(ctx, bounds);
         let mut close = false;
-        if !(over && self.sheet.picture(ui, bounds)) {
+        if !(over && self.sheet.instead(ui, bounds)) {
+            let from = motion::page::Still::mark(ui);
             let mut below = ui.new_child(egui::UiBuilder::new().max_rect(bounds).id("settings"));
             if over {
                 below.disable();
             }
             close = self.settings_sections(&mut below, ctx, bounds);
+            if !over && self.page_open() {
+                // Opened from one of their lines just now.
+                self.sheet.keep(ui, from, bounds);
+            }
         }
         if over {
             self.page_over(ui, ctx, bounds);
+        } else {
+            self.sheet.leave(ui, bounds);
         }
         close
     }

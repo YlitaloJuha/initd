@@ -74,7 +74,7 @@ impl App {
         }
         if let Some(Page::Notes(Some(p))) = self.page {
             self.page = Some(Page::Provider(p, false));
-            self.sheet.turn();
+            self.sheet.turn(ctx, true);
             return;
         }
         self.page = None;
@@ -106,7 +106,7 @@ impl App {
         if done {
             self.leave_page(ctx);
         } else if self.page.map(Page::closed) != Some(page.closed()) {
-            self.sheet.turn();
+            self.sheet.turn(ctx, false);
         }
     }
 }

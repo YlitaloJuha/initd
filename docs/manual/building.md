@@ -88,7 +88,7 @@ sh scripts/check-rust.sh
 sh scripts/check-rust.sh --windows --previews --benchmark --providers --feeds
 ```
 
-Run `cargo test --locked --lib -- skillopt sleep` for the offline consent, scope, prompt and engine fixtures. To render the Macro, review and suggestion panels at desktop and small-window sizes, use `INITD_SKILLOPT_PREVIEW=1 cargo test --locked --lib -- --ignored --exact ui::tests::previews`. `INITD_SHOTS=settings-learning,settings-about` renders only the pictures with these names.
+Run `cargo test --locked --lib -- skillopt sleep` for the offline consent, scope, prompt and engine fixtures. To render the Macro, review and suggestion panels at desktop and small-window sizes, use `INITD_SKILLOPT_PREVIEW=1 cargo test --locked --lib -- --ignored --exact ui::tests::previews`. `INITD_SHOTS=settings-learning,settings-about` renders only the pictures with these names. `INITD_SHOTS=page-opens` renders how a page in Settings opens, changes and closes, six moments in each picture.
 
 Run `cargo test --locked --lib -- onboarding provider::setup setup_does_not_wait` for the setup tests alone. They run the [welcome screen and settings](../../src/ui/tests/onboarding.rs) offscreen and compile a [local stand-in](../../scripts/fixtures/provider-setup.rs) into temporary storage. No provider download, browser session, user account or model usage is needed.
 

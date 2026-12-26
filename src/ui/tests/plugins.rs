@@ -197,10 +197,6 @@ fn a_page_shows_the_plugin_of_both_and_goes_back_to_the_list() -> Result<()> {
         click(app, &ctx, SIZE, to);
     };
     go(&mut app, before);
-    // The list stays until its picture is there, or until none comes.
-    let now = ctx.input(|i| i.time);
-    let out = render(&mut app, &ctx, SIZE, now + 0.05);
-    assert!(app.plugins.opened() && !named(&out, "Back to settings"));
     let out = look(&mut app, &ctx);
     assert!(named(&out, "Back to settings") && named(&out, "By · Not stated"));
     // Each of the ways back leaves the settings open and the list where it was.
@@ -266,17 +262,27 @@ fn a_still_picture_of_the_settings_stands_behind_the_page() -> Result<()> {
     let old = ask(&mut app);
     app.close_plugin(&ctx);
     look(&mut app, &ctx);
+    ask(&mut app);
+    // One that was asked for before is not of this list, so it is only dimmed.
+    picture(&mut app, &ctx, old);
+    let out = look(&mut app, &ctx);
+    assert!(named(&out, "Back to settings") && named(&out, "calendar · Claude"));
+    app.close_plugin(&ctx);
+    look(&mut app, &ctx);
     let new = ask(&mut app);
-    // One that was asked for before is not of this list.
-    assert!(!named(&picture(&mut app, &ctx, old), "Back to settings"));
-    let out = picture(&mut app, &ctx, new);
+    picture(&mut app, &ctx, new);
+    let out = look(&mut app, &ctx);
     assert!(named(&out, "Back to settings") && !named(&out, "calendar · Claude"));
     wait_while(&mut app, &ctx, |app| app.plugins.busy());
     // It asks for no more frames, and for no more pictures.
     let out = look(&mut app, &ctx);
     assert!(asked(&out).is_none());
     let causes = ctx.repaint_causes();
-    let page = |file: &str| file.contains("sheet") || file.contains("plugins");
+    let page = |file: &str| {
+        ["sheet", "page", "plugins"]
+            .iter()
+            .any(|n| file.contains(n))
+    };
     assert!(!causes.iter().any(|cause| page(cause.file)), "{causes:?}");
     // With another window size it no longer fits, so the settings themselves are there.
     let out = look_at(&mut app, &ctx, [900, 700]);

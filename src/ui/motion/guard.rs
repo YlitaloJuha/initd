@@ -71,7 +71,6 @@ const RULES: &[Rule] = &[
             ("palette.rs", 1),
             ("plugins/question.rs", 1),
             ("settings.rs", 1),
-            ("sheet.rs", 2),
             ("terminal/find.rs", 1),
             // "Copied" for a moment.
             ("dock/browser.rs", 2),
@@ -90,6 +89,35 @@ const RULES: &[Rule] = &[
         find: &["egui::Slider"],
         instead: "motion::slider::Slider",
         fine: &[],
+        left: &[],
+    },
+    Rule {
+        // A page that dims, hides, fades or moves something on its own.
+        find: &[
+            "from_black_alpha(",
+            "ViewportCommand::Screenshot",
+            "set_opacity(",
+            "multiply_opacity(",
+            "transform_layer",
+            "with_visual_transform",
+            "TSTransform",
+            "motion::page",
+        ],
+        instead: "a page of the settings, App::open_page or Sheet::show",
+        fine: &[
+            // The page itself, and what is behind it.
+            ("dialogs.rs", 1),
+            ("sheet.rs", 3),
+            // Shadows, and a viewer that shows nothing but a picture.
+            ("paint.rs", 1),
+            ("preferences.rs", 1),
+            ("stacks/cards.rs", 1),
+            ("theme.rs", 2),
+            ("transcript/chapters.rs", 1),
+            // What is old or new in the transcript.
+            ("transcript.rs", 3),
+            ("transcript/markdown.rs", 1),
+        ],
         left: &[],
     },
     Rule {

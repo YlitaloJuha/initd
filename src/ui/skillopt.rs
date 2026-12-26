@@ -165,15 +165,29 @@ impl App {
         }
     }
 
-    /// The rules or the suggestions for this chat, over the settings.
-    pub(super) fn learning_page(&mut self, ui: &mut Ui, ctx: &Context, sleep: bool) {
+    /// What the rules or the suggestions are about, while that is still in front.
+    fn learning_plan(&self, sleep: bool) -> Option<Plan> {
         let plan = self.learning.editor.plan.clone();
-        let Some(plan) = plan.filter(|plan| {
+        plan.filter(|plan| {
             self.editing(plan.provider, &plan.model)
                 && self.desk.skills.enabled
                 && (!sleep || self.desk.skills.allows_sleep())
-        }) else {
+        })
+    }
+
+    /// Close their page before it is drawn without anything on it.
+    pub(super) fn check_learning_page(&mut self) {
+        use settings::Page::{Rules, Suggestions};
+        if let Some(page @ (Rules | Suggestions)) = self.page
+            && self.learning_plan(page == Suggestions).is_none()
+        {
             self.page = None;
+        }
+    }
+
+    /// The rules or the suggestions for this chat, over the settings.
+    pub(super) fn learning_page(&mut self, ui: &mut Ui, ctx: &Context, sleep: bool) {
+        let Some(plan) = self.learning_plan(sleep) else {
             return;
         };
         ui.spacing_mut().item_spacing.y = 6.;

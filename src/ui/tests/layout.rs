@@ -124,6 +124,7 @@ fn checking_installed_and_latest_versions_keeps_settings_still() -> Result<()> {
             if let Some(page) = open {
                 app.open_page(page, None, &ctx);
             }
+            settled(&mut app, &ctx, size, 0.5);
             let idle = settled(&mut app, &ctx, size, 1.);
             let marks = if open.is_some() {
                 ["Update", "Models", "Check now"]

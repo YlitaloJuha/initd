@@ -28,6 +28,7 @@ mod live_chat;
 #[cfg(unix)]
 mod notifications;
 mod onboarding;
+mod pages;
 #[cfg(unix)]
 mod plugins;
 mod preferences;
@@ -2520,6 +2521,9 @@ fn previews() -> Result<()> {
     if std::env::var("INITD_SHOTS").is_ok_and(|s| s.starts_with("dots")) {
         return running_signs::previews(&mut draw);
     }
+    if std::env::var("INITD_SHOTS").is_ok_and(|s| s.starts_with("page-")) {
+        return pages::pictures();
+    }
     if std::env::var("INITD_SHOTS").as_deref() == Ok("learning") {
         app.dialog = Dialog::Learning;
         return draw(&mut app, "learning", [790, 570]);
@@ -3468,6 +3472,7 @@ export function total(cart: Cart) {
     draw(&mut app, "terminal", [920, 635])?;
     #[cfg(unix)]
     plugins::pictures(&ctx, &mut draw)?;
+    pages::pictures()?;
     app.desk.news.items.push(news::Item {
         provider: Provider::Codex,
         title: "Example desktop release".into(),

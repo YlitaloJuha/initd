@@ -600,7 +600,7 @@ fn neutral_controls_and_focus_stay_achromatic_in_both_schemes() -> Result<()> {
     Ok(())
 }
 
-fn releases(app: &mut App) {
+pub(super) fn releases(app: &mut App) {
     let of = |provider: Provider, title: &str, page: &str, date: &str| news::Item {
         provider,
         title: title.into(),
