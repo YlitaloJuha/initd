@@ -234,7 +234,7 @@ fn simultaneous_background_providers_only_stop_the_selected_session() -> Result<
     app.desk.session_mut().draft.text = "Wait until I return.".into();
     app.submit(&ctx, false)?;
     render(&mut app, &ctx, size, 1.);
-    let out = render(&mut app, &ctx, size, 1.3);
+    let out = render(&mut app, &ctx, size, 1.5);
     click(
         &mut app,
         &ctx,

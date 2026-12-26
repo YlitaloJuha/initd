@@ -423,7 +423,8 @@ fn browser_actions_wait_for_an_answer_about_the_page_they_were_asked_on() -> Res
             app.dock.browser_answers(&ctx);
             let out = render(app, &ctx, size, ctx.input(|i| i.time) + 0.1);
             if shows(&out, button) {
-                return settled(app, &ctx, size, ctx.input(|i| i.time) + 0.1);
+                // Long enough to read it.
+                return settled(app, &ctx, size, ctx.input(|i| i.time) + 0.4);
             }
             assert!(Instant::now() < deadline, "The request never appeared");
             thread::sleep(Duration::from_millis(5));

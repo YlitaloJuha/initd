@@ -38,6 +38,13 @@ fn middle(out: &egui::FullOutput, name: &str) -> Option<egui::Pos2> {
     Some(egui::pos2(x, y))
 }
 
+/// Asks whether to close initd, and gives the user time to read it.
+pub(super) fn closing(app: &mut App, ctx: &Context) {
+    app.dialog = Dialog::Closing;
+    now(app, ctx, commits::SIZE);
+    render(app, ctx, commits::SIZE, ctx.input(|i| i.time) + 0.5);
+}
+
 pub(super) fn press(app: &mut App, ctx: &Context, size: [u32; 2], name: &str) -> egui::FullOutput {
     let at = place(app, ctx, size, name);
     click(app, ctx, size, at);
@@ -278,7 +285,7 @@ fn a_failed_or_stopped_commit_keeps_the_message_and_holds_up_nothing_else() -> R
     let out = now(&mut app, &ctx, SIZE);
     label_pos(&out, "Waiting for the commit");
     assert!(!app.ready_to_exit());
-    app.dialog = Dialog::Closing;
+    closing(&mut app, &ctx);
     press(&mut app, &ctx, SIZE, "Stop the commit");
     wait_while(&mut app, &ctx, |app| !app.ready_to_exit());
     assert!(
@@ -297,7 +304,7 @@ fn a_failed_or_stopped_commit_keeps_the_message_and_holds_up_nothing_else() -> R
     // The question about closing the window takes the place of the dialog.
     app.notice.clear();
     press(&mut app, &ctx, SIZE, "Commit 1 file");
-    app.dialog = Dialog::Closing;
+    closing(&mut app, &ctx);
     press(&mut app, &ctx, SIZE, "Stop the commit");
     wait_while(&mut app, &ctx, |app| !app.ready_to_exit());
     assert!(app.notice.starts_with("Nothing was committed"));

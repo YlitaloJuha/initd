@@ -591,13 +591,13 @@ fn a_double_click_answers_once_and_the_rest_is_for_what_is_behind() {
     small.click(0.01);
     assert_eq!((small.said, small.behind), (vec![YES], vec!["click"]));
 
-    // Two presses that arrive in one slow frame.
+    // Two presses that arrive in one slow frame. Nobody has seen yet what is behind it.
     let mut small = Small::asked();
     let twice = [true, false, true, false].map(|pressed| primary(MIDDLE, pressed));
     small.after(0., [hover(MIDDLE), twice.into()].concat());
+    small.after(0.35, vec![]);
     small.after(0.01, vec![]);
-    small.after(0.01, vec![]);
-    assert_eq!((small.said, small.behind), (vec![YES], vec!["click"]));
+    assert_eq!((small.said, small.behind), (vec![YES], vec![]));
 }
 
 #[test]
@@ -680,9 +680,22 @@ fn a_press_that_began_on_another_question_does_not_answer() {
     small.after(0., [hover(MIDDLE), vec![primary(MIDDLE, true)]].concat());
     small.question = Some(2);
     small.after(0.01, vec![]);
-    small.after(1., vec![primary(MIDDLE, false)]);
+    // egui itself takes a longer press for no click.
+    small.after(0.1, vec![primary(MIDDLE, false)]);
     assert!(small.said.is_empty(), "{:?}", small.said);
-    small.click(0.1);
+    small.click(0.4);
+    assert_eq!(small.said, [(2, true)]);
+}
+
+#[test]
+fn a_slow_frame_does_not_use_up_the_pause() {
+    let mut small = Small::asked();
+    small.question = Some(2);
+    small.after(0.01, vec![]);
+    // The frame that showed it took a second, and the click waited for its end.
+    small.click(1.);
+    assert!(small.said.is_empty(), "{:?}", small.said);
+    small.click(0.4);
     assert_eq!(small.said, [(2, true)]);
 }
 

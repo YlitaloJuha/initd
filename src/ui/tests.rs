@@ -1889,7 +1889,8 @@ fn allow_for_this_run_says_what_it_covers_and_only_that_click_grants_it() -> Res
             assert!(!wait_for(&mut job, s, &ctx, asked)?, "{:?}", s.history);
             app.jobs.insert(0, job);
             let now = ctx.input(|i| i.time);
-            let out = settled(&mut app, &ctx, size, now + 0.2);
+            render(&mut app, &ctx, size, now + 0.1);
+            let out = settled(&mut app, &ctx, size, now + 0.5);
             let line = format!(
                 "Allow for this run covers {covers} until {} and its background work finish.",
                 p.name()
@@ -1924,14 +1925,17 @@ fn a_repeated_click_allows_one_request_and_leaves_the_next_to_read() -> Result<(
     ] {
         let (_dir, mut app, ctx) = app()?;
         let p = Provider::Claude;
+        let numbers = std::cell::Cell::new(1);
         let asked = ["Allow once", action].map(|action| {
             let mut ask = provider::interaction::Request::questionnaire(vec![]);
+            ask.id = numbers.replace(numbers.get() + 1);
             ask.action = action;
             ask.covers = (action != plan).then(|| "Bash(cargo test:*)".into());
             Signal::Ask(ask)
         });
         running(&mut app, &ctx, p, asked.into(), 0);
-        let out = settled(&mut app, &ctx, size, 0.2);
+        settled(&mut app, &ctx, size, 0.2);
+        let out = settled(&mut app, &ctx, size, 0.7);
         let button = label_pos(&out, first);
         for _ in 0..4 {
             tap(&mut app, &ctx, size, button, egui::PointerButton::Primary);
@@ -1944,6 +1948,58 @@ fn a_repeated_click_allows_one_request_and_leaves_the_next_to_read() -> Result<(
         let out = settled(&mut app, &ctx, size, 2.);
         click(&mut app, &ctx, size, label_pos(&out, next));
         assert!(app.jobs[&0].sides[p as usize].requests.is_empty());
+    }
+    Ok(())
+}
+
+/// The first is answered, taken back by its agent or in the way of the other agent's request.
+#[test]
+fn a_request_in_the_place_of_another_takes_no_click_at_first() -> Result<()> {
+    let size = [790, 570];
+    let numbers = std::cell::Cell::new(1);
+    let ask = || {
+        let mut ask = provider::interaction::Request::questionnaire(vec![]);
+        ask.id = numbers.replace(numbers.get() + 1);
+        ask.action = "Allow once";
+        Signal::Ask(ask)
+    };
+    let [claude, codex] = BOTH;
+    for (n, wait) in [(0, 0.05), (1, 0.), (2, 0.), (2, 0.2)] {
+        let (_dir, mut app, ctx) = app()?;
+        let other = if n == 2 { codex } else { claude };
+        running(&mut app, &ctx, other, vec![ask()], 0);
+        settled(&mut app, &ctx, size, 0.1);
+        if n == 2 {
+            let job = app.jobs.remove(&0).unwrap();
+            app.background_jobs.insert((0, codex), job);
+            running(&mut app, &ctx, claude, vec![ask()], 0);
+        } else {
+            running(&mut app, &ctx, claude, vec![ask(), ask()], 0);
+        }
+        let left = |app: &App| {
+            let jobs = app.jobs.values().chain(app.background_jobs.values());
+            let asked = jobs.flat_map(|job| job.sides.iter().map(|side| side.requests.len()));
+            asked.sum::<usize>()
+        };
+        settled(&mut app, &ctx, size, 1.);
+        let out = settled(&mut app, &ctx, size, 2.);
+        assert_eq!(left(&app), 2);
+        if n == 0 {
+            click(&mut app, &ctx, size, label_pos(&out, "Allow once"));
+        } else {
+            let job = app.jobs.get_mut(&0).unwrap();
+            job.sides[claude as usize].requests.pop_front();
+        }
+        let now = ctx.input(|i| i.time);
+        let out = render(&mut app, &ctx, size, now + 0.01);
+        let button = label_pos(&out, "Allow once");
+        render(&mut app, &ctx, size, now + 0.02 + wait);
+        click(&mut app, &ctx, size, button);
+        assert_eq!(left(&app), 1, "{n}: nobody has read it");
+        let now = ctx.input(|i| i.time);
+        let out = settled(&mut app, &ctx, size, now + 0.3);
+        click(&mut app, &ctx, size, label_pos(&out, "Allow once"));
+        assert_eq!(left(&app), 0, "{n}");
     }
     Ok(())
 }
@@ -3705,7 +3761,8 @@ fn closing_the_window_never_drops_unsaved_files_or_an_unsaved_session() -> Resul
         let commands = &out.viewport_output[&egui::ViewportId::ROOT].commands;
         assert!(commands.contains(&egui::ViewportCommand::CancelClose));
         assert!(app.dialog == Dialog::Closing && !app.ready_to_close);
-        settled(app, &ctx, size, t + 0.2)
+        settled(app, &ctx, size, t + 0.2);
+        settled(app, &ctx, size, t + 0.6)
     };
     let out = close(&mut app);
     label_pos(&out, "cart.rs · New session");
