@@ -351,7 +351,7 @@ fn newer(
     {
         return None;
     }
-    let dir = files_of(entry, files, cancel)
+    let dir = files_of(entry, files, &mut vec![], cancel)
         .ok()
         .filter(|dir| dir.is_dir());
     let (Some(dir), Some(folder)) = (dir, &plugin.folder) else {
@@ -596,7 +596,7 @@ fn look(info: &Installation, plugin: &Plugin, again: bool, cancel: &AtomicBool) 
     let cli = Cli::new(Provider::Claude, info)?;
     let mut cmd = cli.command();
     let files = source::Files::new()?;
-    let mut marks = vec![];
+    let (mut marks, mut gaps) = (vec![], vec![]);
     let folder;
     if plugin.state.is_some() {
         folder = plugin.folder.clone();
@@ -621,7 +621,7 @@ fn look(info: &Installation, plugin: &Plugin, again: bool, cancel: &AtomicBool) 
                 ..Default::default()
             });
         }
-        let dir = files_of(plugin, &files, cancel)?;
+        let dir = files_of(plugin, &files, &mut gaps, cancel)?;
         let name = manifest(&dir)
             .and_then(|manifest| manifest["name"].as_str().map(str::to_owned))
             .filter(|name| valid_name(name))
@@ -640,6 +640,7 @@ fn look(info: &Installation, plugin: &Plugin, again: bool, cancel: &AtomicBool) 
     .context("Claude Code could not list what the plugin adds")?;
     let mut details = parts(&String::from_utf8_lossy(&bytes));
     details.marks = marks;
+    details.gaps.extend(gaps);
     if let Some(folder) = &folder {
         details.servers = servers_in(folder, &mut details.gaps);
     }
@@ -728,7 +729,10 @@ fn needed(
             }
             (None, Some(entry)) => {
                 details.marks.push((id.clone(), mark(entry)?));
-                (files_of(entry, files, cancel), entry.clone())
+                (
+                    files_of(entry, files, &mut details.gaps, cancel),
+                    entry.clone(),
+                )
             }
             (None, None) => {
                 details
@@ -758,12 +762,19 @@ fn needed(
 pub(super) fn files_of(
     plugin: &Plugin,
     files: &source::Files,
+    gaps: &mut Vec<String>,
     cancel: &AtomicBool,
 ) -> Result<PathBuf> {
     match &plugin.source {
         Source::Folder(path) => Ok(path.clone()),
         Source::Git { url, path, commit } => {
-            files.fetch(plugin.name(), (url, path, commit), cancel)
+            let dir = files.fetch(plugin.name(), (url, path, commit), cancel)?;
+            // Git leaves the folder of a submodule empty, and makes no other one that is.
+            if source::submodule(&dir) {
+                let name = plugin.name();
+                gaps.push(format!("initd did not look into a submodule of {name}."));
+            }
+            Ok(dir)
         }
         _ => bail!("Its files cannot be read before you install it"),
     }

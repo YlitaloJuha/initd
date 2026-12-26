@@ -106,6 +106,17 @@ fn get(
     Ok(folder)
 }
 
+/// Whether a folder that Git made has an empty one inside.
+pub(super) fn submodule(folder: &Path) -> bool {
+    let mut all = walkdir::WalkDir::new(folder)
+        .min_depth(1)
+        .into_iter()
+        .filter_entry(|entry| entry.file_name() != ".git")
+        .flatten()
+        .filter(|entry| entry.file_type().is_dir());
+    all.any(|dir| std::fs::read_dir(dir.path()).is_ok_and(|mut inside| inside.next().is_none()))
+}
+
 fn place(url: &str) -> String {
     let place = repository(url).or_else(|| host(url));
     place.unwrap_or_else(|| "its source".into())
@@ -429,6 +440,39 @@ mod fetching {
         Ok(())
     }
 
+    /// Its files come from another repository, and nobody has seen them.
+    #[test]
+    fn a_submodule_is_named_because_its_files_are_not_here() -> Result<()> {
+        let look = |with: bool| {
+            let repo = repo(|root| {
+                let sub = root.join("part/server");
+                fs::create_dir(&sub).unwrap();
+                fs::write(sub.join("run.sh"), "x").unwrap();
+                if with {
+                    fixture_git(&sub, &["init", "-q"]).unwrap();
+                    fixture_git(&sub, &["add", "-A"]).unwrap();
+                    fixture_git(&sub, &["commit", "-qm", "one"]).unwrap();
+                }
+            });
+            let plugin = Plugin {
+                id: "p@m".into(),
+                source: Source::Git {
+                    url: repo.url,
+                    path: "part".into(),
+                    commit: repo.commit,
+                },
+                ..Default::default()
+            };
+            let mut gaps = vec![];
+            let folder = claude::files_of(&plugin, &local(&LOCAL), &mut gaps, &NEVER)?;
+            anyhow::Ok((folder.ends_with("part"), gaps))
+        };
+        let gap = "initd did not look into a submodule of p.";
+        assert_eq!(look(true)?, (true, vec![gap.into()]));
+        assert_eq!(look(false)?, (true, vec![]));
+        Ok(())
+    }
+
     #[test]
     fn a_plugin_and_what_it_brings_share_one_limit() {
         let repo = repo(|root| fs::write(root.join("zeros"), vec![0; 3 * 1024 * 1024]).unwrap());
@@ -443,7 +487,7 @@ mod fetching {
         };
         // The way in which a plugin and the others are fetched one after the other.
         let files = local(&LOCAL);
-        let take = || claude::files_of(&plugin, &files, &NEVER);
+        let take = || claude::files_of(&plugin, &files, &mut vec![], &NEVER);
         assert_ne!(take().unwrap(), take().unwrap());
         let error = take().unwrap_err().to_string();
         assert!(error.contains("too large"), "{error}");
