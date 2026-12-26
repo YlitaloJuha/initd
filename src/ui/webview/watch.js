@@ -42,17 +42,58 @@ say => {
     });
     const shown = el => el.getClientRects().length > 0;
     // Whether the user can see it too. Older systems lack checkVisibility.
+    const drawn = (el, box) => box.width >= 10 && box.height >= 10 &&
+        (el.checkVisibility?.({opacityProperty: true, visibilityProperty: true}) ?? true);
     const visible = el => {
         const box = el.getBoundingClientRect();
-        let right = box.right + scrollX, bottom = box.bottom + scrollY;
-        // The user may have scrolled the box around it, and can scroll back.
-        for (let up = el.parentElement; up && (right <= 0 || bottom <= 0); up = up.parentElement) {
-            if (up === document.scrollingElement) continue;
-            right += up.scrollLeft;
-            bottom += up.scrollTop;
+        // A page that goes from right to left scrolls to less than zero.
+        return box.right + Math.max(scrollX, 0) > 0 && box.bottom + scrollY > 0 && drawn(el, box);
+    };
+    // What is around it, also around the shadow root that it is in.
+    const above = el => el.assignedSlot ?? el.parentElement ?? el.getRootNode().host;
+    const within = (box, el) => {
+        for (; el; el = el.getRootNode().host) if (box.contains(el)) return true;
+        return false;
+    };
+    // The box that it moves with. One that is fixed or absolute leaves the plain
+    // boxes around it.
+    const carrier = el => {
+        const {position} = getComputedStyle(el);
+        let up = above(el);
+        if (position === "fixed" || position === "absolute") for (; up; up = above(up)) {
+            const style = getComputedStyle(up);
+            if (style.transform !== "none" || position === "absolute" && style.position !== "static") break;
         }
-        return box.width >= 10 && box.height >= 10 && right > 0 && bottom > 0 &&
-            (el.checkVisibility?.({opacityProperty: true, visibilityProperty: true}) ?? true);
+        return up;
+    };
+    // What the boxes around an element leave of it to see, now or once the user
+    // has scrolled there. Nobody scrolls to what a box hides for good. Most
+    // fields of a page share their boxes, so each is measured once in a turn.
+    const free = [-Infinity, Infinity], none = [Infinity, -Infinity];
+    let rooms = new Map();
+    const limit = (old, from, to, kind, later) => {
+        if (kind === "visible") return old;
+        const left = [Math.max(old[0], from), Math.min(old[1], to)];
+        if (!later || kind === "hidden" || kind === "clip") return left;
+        return left[0] < left[1] ? free : none;
+    };
+    const room = el => {
+        const ways = [];
+        let up = carrier(el);
+        for (; up && up !== document.body && up !== document.documentElement && !rooms.has(up); up = carrier(up)) ways.push(up);
+        let now = rooms.get(up) ?? [free, free, free, free];
+        for (const way of ways.reverse()) {
+            const box = way.getBoundingClientRect(), {display, overflowX, overflowY} = getComputedStyle(way);
+            // These two have no box of their own to hide anything.
+            if (!["contents", "inline"].includes(display)) now = [limit(now[0], box.left, box.right, overflowX), limit(now[1], box.top, box.bottom, overflowY),
+                limit(now[2], box.left, box.right, overflowX, true), limit(now[3], box.top, box.bottom, overflowY, true)];
+            rooms.set(way, now);
+        }
+        return now;
+    };
+    const cut = (el, later) => {
+        const at = el.getBoundingClientRect(), [x, y] = room(el).slice(later ? 2 : 0);
+        return at.right <= x[0] || at.left >= x[1] || at.bottom <= y[0] || at.top >= y[1];
     };
     const masked = el => !["", "none", undefined].includes(getComputedStyle(el).webkitTextSecurity);
     const called = el => [el.name, /\d/.test(el.id) ? "" : el.id].filter(Boolean);
@@ -67,19 +108,23 @@ say => {
         // "Forgot it?" is a link inside the label, not the name of the field.
     ].map(hint => (hint ?? "").replace(/forgot[^?]*\?/i, "").trim()).filter(hint => hint && hint.length <= 80);
     const onShow = el => el.type === "password" && shown(el);
-    const inView = el => el.type === "password" && visible(el);
-    // Also not cut off by a box around it, or beside the page. The user can
-    // scroll to the rest of a box, but not to what it hides for good.
-    const cuts = overflow => ["hidden", "clip"].includes(overflow);
+    const inView = el => el.type === "password" && visible(el) && !cut(el);
+    // Also not beside the page.
     const beside = el => {
         const at = el.getBoundingClientRect();
-        if (el.disabled || !inView(el) || at.right <= 0 || at.left >= innerWidth) return false;
-        for (let up = el.parentElement; up && up !== document.body; up = up.parentElement) {
-            const box = up.getBoundingClientRect(), style = getComputedStyle(up);
-            if (cuts(style.overflowX) && (at.right <= box.left || at.left >= box.right) ||
-                cuts(style.overflowY) && (at.bottom <= box.top || at.top >= box.bottom)) return false;
+        return !el.disabled && inView(el) && at.right > 0 && at.left < innerWidth;
+    };
+    // The user may have scrolled away from it, and can scroll back.
+    const near = el => {
+        const at = el.getBoundingClientRect();
+        if (el.disabled || el.type !== "password" || !drawn(el, at) || cut(el, true)) return false;
+        let right = at.right + Math.max(scrollX, 0), bottom = at.bottom + scrollY;
+        for (let up = above(el); up && (right <= 0 || bottom <= 0); up = above(up)) {
+            if (up === document.scrollingElement) continue;
+            right += Math.max(up.scrollLeft, 0);
+            bottom += up.scrollTop;
         }
-        return true;
+        return right > 0 && bottom > 0;
     };
     // A field that says it is for something else, such as "Workspace", is.
     const spoken = el => new Set(words(el).join(" ").toLowerCase().match(/\p{L}{3,}/gu)
@@ -94,17 +139,17 @@ say => {
         if (usual.has(el) || !places.size && !boxes.size || !shown(el)) return false;
         // A box that opens without the password field it had is no different. If
         // that one had no words, nobody can tell whether this is for something else.
-        if ([...boxes].some(([box, words]) => box.contains(el) && !(words.size && differs(el, words)) &&
-            !passwords().some(old => inView(old) && box.contains(old)))) return true;
+        if ([...boxes].some(([box, words]) => within(box, el) && !(words.size && differs(el, words)) &&
+            !passwords().some(old => near(old) && within(box, old)))) return true;
         const box = el.getBoundingClientRect();
         const x = (box.left + box.right) / 2 + scrollX, y = (box.top + box.bottom) / 2 + scrollY;
         return [...places].some(([old, at]) => {
             if (old === el || differs(el, at.words)) return false;
             // The page may also lay one over the other. Only the upper one counts.
-            const near = inView(old) ? 0 : box.height;
-            return x > at.left && x < at.right && y > at.top - near && y < at.bottom + near ||
+            const more = inView(old) ? 0 : box.height;
+            return x > at.left && x < at.right && y > at.top - more && y < at.bottom + more ||
                 // The page may have moved since, but not what held the field.
-                near > 0 && at.holder?.deref()?.contains(el);
+                more > 0 && at.holder?.deref()?.contains(el);
         });
     };
     // Whether a part of the page is there for this field only.
@@ -113,14 +158,15 @@ say => {
     // Before anything is pressed: which fields are there, and where?
     const glance = () => {
         if (!field) return;
+        rooms = new Map();
         shownOnce ||= passwords().some(onShow);
         const now = passwords().filter(inView);
         for (const el of passwords()) {
             if (!el.isConnected || el.type !== "password" || shown(el)) continue;
             // A field that hides itself is a trap for robots. The box that opens is
             // the one next to the field: a whole page can be hidden while it loads.
-            let box = getComputedStyle(el).display === "none" ? null : el.parentElement;
-            while (box && getComputedStyle(box).display !== "none") box = box.parentElement;
+            let box = getComputedStyle(el).display === "none" ? null : above(el);
+            while (box && getComputedStyle(box).display !== "none") box = above(box);
             if (!box || boxes.size >= 20) continue;
             boxes.set(box, new Set([...boxes.get(box) ?? [], ...spoken(el)]));
             for (const name of called(el)) names.add(name);
@@ -137,14 +183,16 @@ say => {
         }
         for (const root of new Set([document, ...now.map(el => el.getRootNode())]))
             for (const el of root.querySelectorAll("input"))
-                if (!usual.has(el) && visible(el) && !instead(el)) usual.add(el);
+                if (!usual.has(el) && visible(el) && !cut(el) && !instead(el)) usual.add(el);
     };
     const secret = el => {
         if (el.localName !== "input" || !kinds.includes(el.type)) return false;
         note(el);
-        // Beside a password field of the same name, it is a field of its own.
+        // Beside a password field of the same name, it is a field of its own. If
+        // that one was scrolled away, perhaps by the page, only words tell.
         if (known.has(el) || masked(el) || shown(el) && called(el).some(name => names.has(name) &&
-            !passwords().some(old => beside(old) && called(old).includes(name)))) return true;
+            !passwords().some(old => called(old).includes(name) &&
+                (beside(old) || near(old) && differs(el, spoken(old)))))) return true;
         return el.type === "text" &&
             (hints(el).some(hint => named.test(hint) && !about.test(hint)) && shown(el) ||
                 instead(el) && (hints(el).some(hint => short.test(hint)) || !hints(el).some(hint => other.test(hint))));
@@ -196,6 +244,7 @@ say => {
         if (el.localName === "input") {
             // Without the user's hand it is the page that fills in its own field.
             if (!event.isTrusted || !el.value) return;
+            rooms = new Map();
             if (secret(el)) return found();
             if (!kinds.includes(el.type)) return;
             typed.delete(el);
