@@ -843,6 +843,7 @@ fn a_double_click_that_opens_a_question_does_not_answer_it() {
         assert_eq!(small.behind, ["click"]);
         small.question = Some(1);
         small.after(0.01, vec![]);
+        small.after(0.01, vec![]);
         small.click(0.05);
         assert_eq!(!small.said.is_empty(), answered);
         small.click(0.4);
