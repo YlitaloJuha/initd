@@ -93,10 +93,10 @@ const RULES: &[Rule] = &[
         left: &[],
     },
     Rule {
-        find: &["egui::Modal::new"],
-        instead: "the dialog that leaves fast",
+        find: &["Modal::new"],
+        instead: "motion::dialog::Dialog",
         fine: &[],
-        left: &[("dialogs.rs", 1), ("paint.rs", 2), ("stacks/preview.rs", 1)],
+        left: &[],
     },
 ];
 

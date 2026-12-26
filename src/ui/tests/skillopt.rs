@@ -171,7 +171,7 @@ fn press(app: &mut App, ctx: &Context, name: &str) -> egui::FullOutput {
     let size = [1100, 800];
     let time = ctx.input(|i| i.time);
     render(app, ctx, size, time + 0.1);
-    let out = render(app, ctx, size, time + 0.3);
+    let out = render(app, ctx, size, time + 0.5);
     click(app, ctx, size, label_pos(&out, name))
 }
 

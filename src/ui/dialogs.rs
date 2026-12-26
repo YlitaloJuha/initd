@@ -1,6 +1,30 @@
 use super::*;
 
 impl App {
+    /// What the dialog or viewer in front is about. Another question in the same frame is
+    /// another one, and a page of the settings is not.
+    pub(super) fn question(&self) -> Option<egui::Id> {
+        let name = std::mem::discriminant(&self.dialog);
+        let about = match &self.dialog {
+            Dialog::None => {
+                let path = &self.paint.editor.as_ref()?.path;
+                return Some(egui::Id::new(("image", path)));
+            }
+            page if page.settings() => return Some(egui::Id::new("settings")),
+            Dialog::SessionTemplates => egui::Id::new(self.session_editor.finding()),
+            Dialog::Connect(p) => egui::Id::new(p),
+            Dialog::Unsafe(p, mode) => egui::Id::new((p, mode)),
+            Dialog::Macro(p, id) => egui::Id::new((p, id)),
+            Dialog::EditSession(i) | Dialog::Remove(i) => egui::Id::new(i),
+            #[cfg(any(windows, target_os = "macos"))]
+            Dialog::DiscardNote(id) => egui::Id::new(id),
+            #[cfg(any(windows, target_os = "macos"))]
+            Dialog::SetUp(folders, _) => egui::Id::new(folders),
+            _ => egui::Id::NULL,
+        };
+        Some(egui::Id::new((name, about)))
+    }
+
     pub(super) fn dialogs(&mut self, ctx: &Context) {
         let dialog = self.dialog.clone();
         if !matches!(self.page, Some(settings::Page::Provider(..))) {
@@ -60,6 +84,7 @@ impl App {
         };
         let mut close = false;
         let id = egui::Id::new(("dialog", name));
+        let question = self.question().unwrap_or(id);
         let mut area = egui::Modal::default_area(id);
         if matches!(dialog, Dialog::Schedule | Dialog::Remove(_)) {
             area = area.anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(46., -36.));
@@ -106,8 +131,14 @@ impl App {
         } else if !compact && prompt.is_none() {
             frame = frame.inner_margin(16);
         }
-        let modal = egui::Modal::new(id).area(area)
+        #[cfg(any(windows, target_os = "macos"))]
+        let unasked = matches!(dialog, Dialog::SetUp(..));
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let unasked = false;
+        let modal = motion::dialog::Dialog::new(id, question)
+            .area(area)
             .frame(frame)
+            .unasked(unasked)
             .show(ctx, |ui| {
                 if settings {
                     close = self.settings_page(ui, ctx, settings_bounds.size() - egui::Vec2::splat(2.));

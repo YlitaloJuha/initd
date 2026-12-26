@@ -127,6 +127,7 @@ impl App {
     }
 
     pub(in crate::ui) fn finish_html(&mut self, ctx: &Context) {
+        let blocked = self.hides_pages(ctx) || !self.notice.is_empty();
         let Some(inline) = &mut self.html else { return };
         let area = ctx.data_mut(|d| d.remove_temp::<Option<Rect>>(inline.id).flatten());
         let Some(view) = &mut inline.view else { return };
@@ -135,10 +136,6 @@ impl App {
                 self.notice = e;
             }
         }
-        let blocked = self.dialog != Dialog::None
-            || self.paint.editor.is_some()
-            || egui::Popup::is_any_open(ctx)
-            || !self.notice.is_empty();
         view.bounds(webview::pixels(ctx, area.filter(|_| !blocked)));
     }
 }

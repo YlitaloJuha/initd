@@ -613,7 +613,7 @@ impl App {
     /// Runs before the frame is drawn, so that a new question shows in it.
     pub(super) fn serve_agents(&mut self, ctx: &Context) {
         let front = self.desk.session().id.clone();
-        let wait = self.covered() || egui::Popup::is_any_open(ctx);
+        let wait = self.hides_pages(ctx);
         let Self {
             dock,
             explorer,

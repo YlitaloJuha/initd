@@ -3,6 +3,7 @@
 //!
 //! `guard` fails when a screen brings its own version instead.
 
+pub(super) mod dialog;
 pub(super) mod dots;
 #[cfg(test)]
 mod guard;

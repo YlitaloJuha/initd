@@ -14,7 +14,7 @@ pub(super) fn is_image(p: &Path) -> bool {
 pub(super) struct Editor {
     session: usize,
     texture: Option<TextureHandle>,
-    path: PathBuf,
+    pub(super) path: PathBuf,
     index: Option<usize>,
     annotate_copy: bool,
     /// A tool is chosen, so the pointer marks the picture instead of only viewing it.
@@ -558,6 +558,8 @@ impl App {
         }
     }
     pub(super) fn annotation(&mut self, ctx: &Context) {
+        let id = egui::Id::new("image");
+        let question = self.question().unwrap_or(id);
         let can_attach = self.paint.editor.as_ref().is_some_and(|editor| {
             self.desk.active == editor.session
                 && self
@@ -569,7 +571,7 @@ impl App {
         };
         // A handle of its own leaves the editor free for the tool bar to change.
         let Some(texture) = editor.texture.clone() else {
-            let modal = egui::Modal::new("image".into()).show(ctx, |ui| {
+            let modal = motion::dialog::Dialog::new(id, question).show(ctx, |ui| {
                 dots::line(ui, Sign::Load, "Opening image…");
             });
             if modal.should_close() {
@@ -580,8 +582,8 @@ impl App {
         let mut close = false;
         let mut apply = false;
         // Reserve the action row even before drawing to keep image coordinates stable.
-        let viewer = egui::Modal::new("image".into())
-            .backdrop_color(Color32::from_black_alpha(224))
+        let viewer = motion::dialog::Dialog::new(id, question)
+            .dim(224)
             .frame(Frame::new());
         let modal = viewer.show(ctx, |ui| {
             let editable = editor.index.is_some() || editor.annotate_copy;

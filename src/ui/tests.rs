@@ -14,6 +14,7 @@ mod code;
 mod commit_files;
 mod commits;
 mod compose;
+mod dialogs;
 mod diff_comments;
 mod emoji;
 mod find;
@@ -2278,6 +2279,7 @@ fn previews() -> Result<()> {
         let scale = if name.starts_with("plugins")
             || name.starts_with("slider")
             || name.starts_with("emoji")
+            || name.starts_with("dialog-")
             || matches!(
                 name,
                 "demo" | "stacks-retina" | "collaboration" | "group-dark" | "group-light"
@@ -2305,7 +2307,7 @@ fn previews() -> Result<()> {
         let activity = name.starts_with("code-activity");
         let mut picture = None;
         for pass in 0.. {
-            time += 0.12;
+            time += dialogs::step(app, &ctx, name, pass);
             let modifiers = if ["shortcuts", "jump-links", "jump-keys"]
                 .iter()
                 .any(|n| name.starts_with(n))
@@ -2413,7 +2415,7 @@ fn previews() -> Result<()> {
                 thread::sleep(Duration::from_millis(12));
                 continue;
             }
-            if pass < 3
+            if pass < 3.max(dialogs::last(name))
                 || (name.starts_with("reorder-") && pass < 6)
                 || ((activity
                     || name == "automation-picker"
@@ -2516,6 +2518,9 @@ fn previews() -> Result<()> {
     }
     if std::env::var("INITD_SHOTS").is_ok_and(|s| s.starts_with("turns")) {
         return turns::previews(&mut draw);
+    }
+    if std::env::var("INITD_SHOTS").is_ok_and(|s| s.starts_with("dialog-")) {
+        return dialogs::previews(&mut draw);
     }
     if std::env::var("INITD_SHOTS").is_ok_and(|s| s.starts_with("dots")) {
         return running_signs::previews(&mut draw);
@@ -3880,7 +3885,8 @@ fn automation_popover_manages_saved_prompts_separately() -> Result<()> {
     let size = [790, 1000];
     let out = settled(&mut app, &ctx, size, time + 1.);
     let paused = label_below(&out, "Check the docs", 0.);
-    let out = click(&mut app, &ctx, size, label_below(&out, "Remove", paused.y));
+    click(&mut app, &ctx, size, label_below(&out, "Remove", paused.y));
+    let out = settled(&mut app, &ctx, size, time + 2.);
     click(&mut app, &ctx, size, label_pos(&out, "Remove automation"));
     let left = &app.desk.schedules;
     assert!(left.len() == 1 && left[0].enabled);

@@ -1916,11 +1916,11 @@ impl App {
             self.notices.quit();
             return;
         }
-        let behind_dialog = (self.dialog == Dialog::None).then(|| ctx.memory(|m| m.focused()));
+        let behind_dialog = (!self.covered()).then(|| ctx.memory(|m| m.focused()));
         self.take_drop(ctx);
         self.frame(ctx);
         if let Some(focus) = behind_dialog {
-            if self.dialog != Dialog::None {
+            if self.covered() {
                 self.dialog_return_focus = focus;
             } else if let Some(id) = self.dialog_return_focus.take() {
                 // egui blocks background widgets until the pass after dismissal.
@@ -1932,14 +1932,18 @@ impl App {
         if self.dialog == Dialog::None {
             self.annotation(ctx);
         }
+        motion::dialog::settle(ctx, self.question());
         #[cfg(any(windows, target_os = "macos"))]
         self.finish_html(ctx);
         #[cfg(any(windows, target_os = "macos"))]
-        self.dock.finish(
-            ctx,
-            Some(&self.desk.session().id),
-            self.covered() || egui::Popup::is_any_open(ctx),
-        );
+        self.dock
+            .finish(ctx, Some(&self.desk.session().id), self.hides_pages(ctx));
+    }
+    /// Whether something is in front of the window that a web page would cover. That is also a
+    /// dialog or menu on its way out. No agent acts on a page that the user cannot see.
+    #[cfg(any(windows, target_os = "macos"))]
+    fn hides_pages(&self, ctx: &Context) -> bool {
+        self.covered() || egui::Popup::is_any_open(ctx) || motion::dialog::seen(ctx)
     }
     /// Whether a dialog or the image viewer is in front of the window.
     fn covered(&self) -> bool {
@@ -2007,6 +2011,7 @@ impl eframe::App for App {
         motion::reorder::watch(ctx, raw_input, webview::button_down);
         #[cfg(any(not(target_os = "macos"), test))]
         motion::reorder::watch(ctx, raw_input, || true);
+        motion::dialog::watch(ctx, raw_input);
         scroll_speed(raw_input, self.desk.appearance.scroll);
         // Taken out here, or a press would move the caret of the text below it.
         use egui::PointerButton::{Extra1, Extra2};

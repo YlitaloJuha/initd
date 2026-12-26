@@ -244,12 +244,12 @@ fn the_palette_finds_what_was_said_and_opens_an_old_message() -> Result<()> {
     app.refresh(&ctx, last);
     wait_while(&mut app, &ctx, |app| app.explorer[&last].loading);
     label_pos(&palette(&mut app, &ctx, "zz"), "No matches");
-    send(&mut app, &ctx, vec![key(Key::Escape)]);
+    press(&mut app, &ctx, Key::Escape, egui::Modifiers::NONE);
     // Two letters only look at names. Nothing was said about context by a person or an agent.
     assert!(found(&palette(&mut app, &ctx, "ål")).is_empty());
-    send(&mut app, &ctx, vec![key(Key::Escape)]);
+    press(&mut app, &ctx, Key::Escape, egui::Modifiers::NONE);
     label_pos(&palette(&mut app, &ctx, "context cl"), "No matches");
-    send(&mut app, &ctx, vec![key(Key::Escape)]);
+    press(&mut app, &ctx, Key::Escape, egui::Modifiers::NONE);
 
     app.desk.session_mut().draft.text.clear();
     let entry = asked("You  ·  Codex", "And ÅLAND?");
@@ -323,7 +323,7 @@ fn a_word_that_is_everywhere_lists_a_few_messages_from_each_chat() -> Result<()>
     label_pos(&out, "Searching…");
     let out = until(&mut app, &ctx, |out| !mentions(out, "Searching"));
     assert_eq!(found(&out), ["Chat 1 · Claude…tarina. Näin loppui."]);
-    send(&mut app, &ctx, vec![key(Key::Escape)]);
+    press(&mut app, &ctx, Key::Escape, egui::Modifiers::NONE);
     palette(&mut app, &ctx, "parcel");
     // Down to the last row, then round to the first.
     let mut seen = vec![];
