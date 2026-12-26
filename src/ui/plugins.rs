@@ -716,6 +716,7 @@ impl App {
             }
         }
         self.plugins.question = Some(question);
+        motion::dialog::turned(ctx);
     }
 
     /// Add the same plugin of the other CLI to the question, or take it out again.

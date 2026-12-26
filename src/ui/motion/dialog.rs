@@ -527,6 +527,21 @@ pub(in crate::ui) fn watch(ctx: &Context, input: &mut RawInput) {
     });
 }
 
+/// A page or a question came or went inside the dialog. A key that is down did that, and goes
+/// on repeating.
+pub(in crate::ui) fn turned(ctx: &Context) {
+    let time = ctx.input(|i| i.time);
+    with(ctx, |stage| {
+        let down = &mut stage.guard.down;
+        for key in ANSWERS {
+            if ctx.input(|i| i.key_down(key)) {
+                down.retain(|down| down.key != key);
+                down.push(Down::new(key, time, time));
+            }
+        }
+    });
+}
+
 fn presses(event: &Event) -> bool {
     matches!(event, Event::PointerButton { pressed: true, .. })
 }

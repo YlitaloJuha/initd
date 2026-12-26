@@ -689,7 +689,7 @@ fn a_provider_and_its_release_notes_open_over_the_settings_and_lead_back() -> Re
     assert!(app.desk.news.changes.is_empty() && app.desk.news.items[1].unread);
     let back = |app: &mut App| {
         let t = ctx.input(|i| i.time);
-        frame(app, &ctx, size, t + 0.1, vec![key(Key::Escape)]);
+        frame(app, &ctx, size, t + 0.1, stroke(Key::Escape));
         settled(app, &ctx, size, t + 0.5)
     };
     let out = back(&mut app);

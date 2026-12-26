@@ -44,11 +44,6 @@ fn after(app: &mut App, ctx: &Context, seconds: f64, events: Vec<Event>) -> Full
 fn mouse(at: Pos2, pressed: bool) -> Vec<Event> {
     vec![Event::PointerMoved(at), primary(at, pressed)]
 }
-fn stroke(key: Key) -> Vec<Event> {
-    [true, false]
-        .map(|down| key_with(key, down, Default::default()))
-        .into()
-}
 
 /// A chat in which Claude, and Codex in the background, have asked a while ago.
 fn asked(claude: Vec<Request>, codex: Vec<Request>) -> Result<(tempfile::TempDir, App, Context)> {
@@ -269,7 +264,7 @@ fn a_reason_goes_on_when_the_other_agent_asks_above_it() -> Result<()> {
 fn a_double_click_on_a_dialog_or_a_command_does_not_allow_what_is_behind_it() -> Result<()> {
     for command in [false, true] {
         let (_dir, mut app, ctx) = asked(vec![approval(1)], vec![])?;
-        let mut next = |app: &mut App, wait: f64, events| {
+        let next = |app: &mut App, wait: f64, events| {
             frame(app, &ctx, [1240, 800], ctx.input(|i| i.time) + wait, events)
         };
         app.focus_prompt = command;

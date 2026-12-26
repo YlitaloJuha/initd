@@ -44,6 +44,7 @@ impl Sheet {
     pub fn open(&mut self, ctx: &Context, back: Option<Id>) {
         self.back = back;
         self.focus = back.is_some();
+        motion::dialog::turned(ctx);
         self.slide.open(ctx);
         self.list.clear();
         if matches!(self.behind, Behind::Closed) {
@@ -66,12 +67,14 @@ impl Sheet {
 
     /// Another page takes its place, or with `back` the one from before.
     pub fn turn(&mut self, ctx: &Context, back: bool) {
+        motion::dialog::turned(ctx);
         self.slide.turn(ctx, back);
         self.focus = self.back.is_some();
     }
 
     /// The settings can be used at once. What the page looked like slides away over them.
     pub fn close(&mut self, ctx: &Context) {
+        motion::dialog::turned(ctx);
         self.slide.close(ctx);
         self.list.clear();
         if let Some(back) = self.back.take() {
