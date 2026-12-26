@@ -57,7 +57,10 @@ fn a_menu_does_not_stay_open_behind_a_dialog() -> Result<()> {
                 app.dialog = Dialog::Terminal("/mcp".into());
             }
             let out = rest(&mut app, &ctx);
-            assert!(!Popup::is_any_open(&ctx) && !shows(&out, inside), "{inside}");
+            assert!(
+                !Popup::is_any_open(&ctx) && !shows(&out, inside),
+                "{inside}"
+            );
             // The way back is one Escape long.
             press(&mut app, &ctx, Key::Escape, egui::Modifiers::NONE);
             assert!(app.dialog == Dialog::None);
@@ -90,5 +93,33 @@ fn a_double_click_removes_one_waiting_prompt() -> Result<()> {
     rest(&mut app, &ctx);
     tap(&mut app, &ctx, SIZE, at, egui::PointerButton::Primary);
     assert_eq!(left(&app), "one four");
+    Ok(())
+}
+
+#[test]
+fn a_double_click_refuses_one_request() -> Result<()> {
+    use provider::interaction::{Question, Request};
+    let asks = serde_json::json!([{
+        "id": "zone",
+        "question": "Which zone?",
+        "options": [{ "label": "Zone 1", "description": "" }, { "label": "Zone 2", "description": "" }]
+    }]);
+    for button in ["Deny", "Skip"] {
+        let (_dir, mut app, ctx) = app()?;
+        app.sidebar = false;
+        let p = Provider::Claude;
+        let asked = (1..=3).map(|id| match button {
+            "Deny" => keys::approval(id),
+            _ => Signal::Ask(Request::questionnaire(Question::parse(p, &asks).unwrap())),
+        });
+        running(&mut app, &ctx, p, asked.collect(), 0);
+        let left = |app: &App| app.jobs[&0].sides[p as usize].requests.len();
+        let at = label_pos(&rest(&mut app, &ctx), button);
+        double(&mut app, &ctx, at);
+        assert_eq!(left(&app), 2, "{button}");
+        let at = label_pos(&rest(&mut app, &ctx), button);
+        tap(&mut app, &ctx, SIZE, at, egui::PointerButton::Primary);
+        assert_eq!(left(&app), 1, "{button}");
+    }
     Ok(())
 }

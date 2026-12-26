@@ -237,8 +237,10 @@ fn provider_request(
     if let Some(note) = &request.note {
         ui.add(egui::Label::new(label(note)).wrap());
     }
-    // A double-click must not also allow the request that takes its place.
-    let repeated = !question && repeated(ui);
+    // A double-click must not also answer the request that takes its place. A question needs its
+    // answers first, which can be clicked as fast.
+    let again = repeated(ui);
+    let repeated = !question && again;
     let response = request.answer();
     // Nobody would read the reason if the request were allowed.
     let told = request.reason.as_ref().map_or("", |s| s.trim()).to_owned();
@@ -279,7 +281,7 @@ fn provider_request(
         no.request_focus();
         return None;
     }
-    if no.clicked() || typing && ui.input(|i| i.key_pressed(Key::Enter)) {
+    if no.clicked() && !again || typing && ui.input(|i| i.key_pressed(Key::Enter)) {
         Some(if told.is_empty() {
             Reply::Decline
         } else {
