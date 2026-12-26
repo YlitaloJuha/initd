@@ -72,7 +72,8 @@ pub(super) enum Event {
     Shortcut(char),
     /// The page wanted to take an agent to this address, where it may not go.
     Stopped(String),
-    /// A frame in the page is at this address, or on its way there.
+    /// A frame in the page is at this address, or on its way there. On macOS it
+    /// is only the origin.
     Framed(String),
 }
 

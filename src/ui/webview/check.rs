@@ -498,16 +498,19 @@ fn frames(lab: &mut Lab) -> Result<()> {
             "{path} after Back: {:?}",
             lab.framed
         );
-        // One that has already gone was in a picture taken before.
-        lab.page("document.querySelector('iframe').remove()")?;
-        lab.framed.clear();
+        // One that has already gone was in a picture taken before. An ad loads
+        // address after address, and one word about its site is enough.
+        let late = format!("http://127.0.0.2:{}", lab.port);
         lab.page(&format!(
-            "const f = document.createElement('iframe'); f.src = '{other}/late'; document.body.append(f); setTimeout(() => f.remove(), 100)"
+            "for (let n = 0; n < 3; n++) {{ const f = document.createElement('iframe'); f.src = '{late}/late?' + n; document.body.append(f); setTimeout(() => f.remove(), 100) }}"
         ))?;
-        lab.settle(|lab| lab.framed.iter().any(|at| at.starts_with(&other)));
+        let known = |lab: &Lab| lab.framed.iter().filter(|at| **at == late).count();
+        lab.settle(|lab| known(lab) > 0);
+        lab.rest(Duration::from_millis(300));
         ensure!(
-            lab.framed.iter().any(|at| at.starts_with(&other)),
-            "{path}: a frame that did not stay"
+            known(lab) == 1,
+            "{path}: frames that did not stay: {:?}",
+            lab.framed
         );
     }
     // It says nothing when Back shows it again, and is asked all the same.

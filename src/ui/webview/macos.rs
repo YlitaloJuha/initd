@@ -35,7 +35,7 @@ use objc2_web_kit::{
 };
 use std::{
     cell::{Cell, RefCell},
-    collections::VecDeque,
+    collections::{BTreeSet, VecDeque},
     ffi::c_void,
     path::Path,
     ptr::{self, NonNull},
@@ -60,8 +60,8 @@ struct State {
     stopped: Cell<bool>,
     /// The frames that hold the watch script, by the name each gave itself.
     frames: RefCell<Vec<Frame>>,
-    /// Every address that a frame of this page was at.
-    framed: RefCell<Vec<String>>,
+    /// Every origin that a frame of this page was at.
+    framed: RefCell<BTreeSet<String>>,
     /// Pages that Back may show again, by the name of their watch script. A
     /// sandboxed frame says nothing when it returns.
     left: RefCell<VecDeque<Left>>,
@@ -110,7 +110,7 @@ type Frame = (String, Retained<WKFrameInfo>);
 struct Left {
     id: String,
     frames: Vec<Frame>,
-    framed: Vec<String>,
+    framed: BTreeSet<String>,
 }
 
 impl State {
@@ -185,11 +185,14 @@ impl State {
         self.ctx.request_repaint();
     }
 
-    fn framed(&self, address: String) {
-        let mut framed = self.framed.borrow_mut();
-        if !framed.contains(&address) {
-            framed.push(address.clone());
-            self.send(Event::Framed(address));
+    /// Ads load address after address for as long as a page is open. Nobody
+    /// needs more of them than the origin.
+    fn framed(&self, address: &str) {
+        let origin = url::Url::parse(address).map(|url| url.origin().ascii_serialization());
+        if let Ok(origin) = origin
+            && self.framed.borrow_mut().insert(origin.clone())
+        {
+            self.send(Event::Framed(origin));
         }
     }
 
@@ -214,8 +217,8 @@ impl State {
                     now.push(frame);
                 }
             }
-            for address in framed {
-                self.framed(address);
+            for origin in framed {
+                self.framed(&origin);
             }
         }
     }
@@ -388,7 +391,7 @@ define_class!(
                 return;
             }
             if allowed && embedded {
-                state.framed(address.clone());
+                state.framed(&address);
             }
             if allowed && frame.is_some() {
                 if !embedded {
@@ -480,7 +483,7 @@ define_class!(
                 frames.retain(|(known, _)| known != id);
                 if word != "gone" {
                     frames.push((id.to_owned(), frame.clone()));
-                    state.framed(origin(&frame));
+                    state.framed(&origin(&frame));
                 }
             }
             let here = state.login.borrow().as_deref() == Some(id);
