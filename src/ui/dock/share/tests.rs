@@ -240,6 +240,13 @@ fn no_tab_comes_before_one_that_the_other_agent_asks_about() {
                 .is_ok()
         );
         assert_eq!(panel.active(), 0);
+        // Its own question does not hold an agent back.
+        let tab = panel.id(1);
+        assert!(panel.ask(Claude, Task::SelectTab { tab }).answer().is_ok());
+        assert_eq!(panel.active(), 1);
+        panel.dock.panes[0].active = 0;
+        let tab = panel.id(0);
+        assert!(panel.ask(Claude, Task::SelectTab { tab }).answer().is_ok());
     };
     // While initd looks at the control, and while the user reads the question.
     codex(&mut panel);
@@ -324,6 +331,8 @@ fn after_a_no_an_agent_goes_on_where_it_was() {
     let _asked = panel.ask(Claude, Task::Inspect);
     let list = panel.list(Claude);
     assert!(list[0]["yours"] == true && list[1]["yours"] == false);
+    // The other agent keeps its own.
+    assert!(panel.list(Codex)[0]["yours"] == true);
 }
 
 #[test]
@@ -606,6 +615,21 @@ fn what_an_agent_wants_to_use_in_a_closed_tab_is_never_done_in_another() {
 }
 
 #[test]
+fn an_agent_whose_tab_was_closed_looks_at_the_one_in_front_and_goes_on_there() {
+    let mut panel = Panel::with(&["https://behind.test/", "https://seen.test/"]);
+    panel.dock.panes[0].active = 1;
+    let opened = panel.ask(Claude, open("https://goes-away.test/"));
+    assert!(opened.answer().is_ok());
+    panel.dock.close(0, 2);
+    assert_eq!(panel.active(), 1);
+    let look = panel.ask(Claude, Task::Inspect);
+    panel.play(1, json!({"text":"hello"}));
+    assert!(look.answer().unwrap().contains("hello"));
+    assert!(panel.ask(Claude, click()).waiting());
+    assert!(panel.tab(1).occupied(false) && !panel.tab(0).occupied(false));
+}
+
+#[test]
 fn an_agent_without_a_tab_gets_none_by_asking_in_vain() {
     let url = "https://asks-in-vain.test/";
     let gone = 9_999_999;
@@ -654,7 +678,11 @@ fn an_agent_without_a_tab_gets_none_by_asking_in_vain() {
         };
         assert!(panel.ask(Claude, way).answer().is_ok());
         let scroll = panel.ask(Claude, Task::Scroll { x: 0, y: 1 });
-        assert_eq!(scroll.waiting(), n == 0);
+        if n == 0 {
+            assert!(scroll.waiting());
+        } else {
+            assert!(!scroll.answer().unwrap_err().contains("is closed"));
+        }
         assert_eq!(panel.tab(n).held_by().is_some(), n == 1);
     }
 }
@@ -754,6 +782,15 @@ fn a_page_behind_another_can_be_read_and_never_used() {
         assert!(asked.answer().unwrap().contains("from behind"));
         let error = panel.ask(Claude, click()).answer().unwrap_err();
         assert!(error.contains("does not see"));
+        // Nothing moves before the user is back.
+        let other = panel.id(1 - active);
+        if !(front && open) {
+            let select = panel.ask(Claude, Task::SelectTab { tab: other });
+            assert!(select.answer().unwrap().contains("behind"));
+            assert_eq!(panel.active(), active);
+            let select = panel.ask(Claude, Task::SelectTab { tab: back });
+            assert!(select.answer().is_ok());
+        }
     }
     // A closed site stays closed there too.
     let site = Site::of("https://in-back.test/").unwrap();

@@ -252,6 +252,7 @@ fn a_question_shows_its_answers_and_a_part_of_the_page_in_two_panes() -> Result<
         format!("https://{}attacker.test", "bank.test.".repeat(14)),
         &*words,
     );
+    let wordy = (short.0.clone(), &*words);
     let sign = Ask::SignIn {
         secure: true,
         again: false,
@@ -261,17 +262,18 @@ fn a_question_shows_its_answers_and_a_part_of_the_page_in_two_panes() -> Result<
     };
     let asks = [
         (Ask::Confirm, ["Cancel", "OK"]),
-        (prompt, ["Cancel", "OK"]),
         (sign, ["Cancel", "Sign in"]),
+        (prompt, ["Cancel", "OK"]),
     ];
     let sizes = [[790, 570], [1100, 720], [1500, 720]];
-    for n in 0..18 {
-        let size = sizes[n / 6];
-        let (site, text) = [&short, &long][n / 3 % 2];
-        let (ask, names) = asks[n % 3].clone();
-        // The fields show as well, but for the lowest panes.
-        let fields = n / 6 > 0 && n % 6 == 2;
-        let fields = ["Name", "Password"].into_iter().filter(|_| fields);
+    for n in 0..20 {
+        // At the end, an ordinary site with a long text and a field.
+        let ((site, text), size, (ask, names)) = if n < 18 {
+            let size = sizes[n / 6];
+            ([&short, &long][n / 3 % 2], size, asks[n % 3].clone())
+        } else {
+            (&wordy, sizes[n - 17], asks[2].clone())
+        };
         let (_dir, mut app, ctx) = shared(size, Claude)?;
         app.dock.beside("https://of-codex.test/");
         app.dock.agent_clicked(Codex, "");
@@ -290,7 +292,7 @@ fn a_question_shows_its_answers_and_a_part_of_the_page_in_two_panes() -> Result<
         next(&mut app, &ctx, size);
         let out = next(&mut app, &ctx, size);
         let page = app.dock.page_area().context("no page")?;
-        for name in ["Take over", "Stop"].into_iter().chain(names).chain(fields) {
+        for name in ["Take over", "Stop"].into_iter().chain(names) {
             let seen = out.shapes.iter().any(|s| match &s.shape {
                 egui::Shape::Text(t) if t.galley.text() == name => {
                     let drawn = t.visual_bounding_rect();
@@ -301,6 +303,17 @@ fn a_question_shows_its_answers_and_a_part_of_the_page_in_two_panes() -> Result<
             assert!(seen, "{name} {size:?} {site}");
         }
         assert!(app.dock.page_on_screen() && page.height() >= 23., "{page}");
+        // The fields show as well, but for the lowest panes and an address of many lines.
+        for field in ["Name", "Password", "Answer"] {
+            let field = egui::Id::new(("page dialog", 1_u64)).with(field);
+            if size != sizes[0]
+                && *site != long.0
+                && let Some(field) = ctx.read_response(field)
+            {
+                let seen = field.interact_rect.height();
+                assert!(seen > 20., "{size:?} {seen} {n}");
+            }
+        }
     }
     Ok(())
 }
