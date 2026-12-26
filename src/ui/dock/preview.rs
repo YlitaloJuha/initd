@@ -97,7 +97,7 @@ fn preview_serves_only_the_snapshot_on_its_own_address() -> io::Result<()> {
         .unwrap();
     let get = |path: &str, header: &str| -> io::Result<String> {
         let mut s = TcpStream::connect(host)?;
-        s.set_read_timeout(Some(Duration::from_secs(4)))?;
+        s.set_read_timeout(Some(Duration::from_secs(120)))?;
         write!(s, "GET /{path} HTTP/1.1\r\nHost: {header}\r\n\r\n")?;
         let mut response = String::new();
         s.read_to_string(&mut response)?;

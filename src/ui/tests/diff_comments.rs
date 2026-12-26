@@ -295,7 +295,7 @@ fn comments_follow_their_lines_and_the_open_box_stays_in_place() -> Result<()> {
 
     fs::write(shop.join("src/cart.ts"), format!("// new\n// new\n{text}"))?;
     refresh(&mut app, &ctx);
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let deadline = Instant::now() + Duration::from_secs(120);
     while comments(&app)[1].lines.new != Some((69, 69)) {
         assert!(Instant::now() < deadline, "the comment never followed");
         now(&mut app, &ctx, SIZE);

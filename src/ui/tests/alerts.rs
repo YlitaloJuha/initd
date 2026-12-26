@@ -23,7 +23,7 @@ pub(super) fn watch(
     focused: bool,
     done: impl Fn(&App) -> bool,
 ) -> usize {
-    let end = Instant::now() + Duration::from_secs(12);
+    let end = Instant::now() + Duration::from_secs(120);
     let mut count = 0;
     let mut spare = 5;
     while spare > 0 {

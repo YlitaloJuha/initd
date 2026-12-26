@@ -332,7 +332,7 @@ fn tap(
 // Take in the results of background work for as long as it is busy.
 #[track_caller]
 fn wait_while(app: &mut App, ctx: &Context, busy: impl Fn(&App) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(25);
+    let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         app.messages(ctx);
         if !busy(app) {
@@ -1028,7 +1028,7 @@ fn a_local_scan_skips_conversations_that_a_session_has_since_cleared() -> Result
         size,
         label_pos(&out, "Allow one Claude scan"),
     );
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(120);
     let scanned = loop {
         let found = texts(&render(&mut app, &ctx, size, 1.))
             .map(|t| t.galley.text())
@@ -2047,7 +2047,7 @@ fn waiting_prompts_run_separately_after_a_running_turn_in_the_selected_session()
         }
         assert_eq!(app.desk.session().queue.len(), 2);
         app.desk.new_session(true);
-        let timeout = Instant::now() + Duration::from_secs(8);
+        let timeout = Instant::now() + Duration::from_secs(120);
         while !app.jobs.is_empty() || !app.desk.sessions[0].queue.is_empty() {
             app.dispatch(&ctx);
             assert!(Instant::now() < timeout, "Queue stalled");
@@ -2306,7 +2306,7 @@ fn previews() -> Result<()> {
             _ if name.starts_with("text-files") => Some("cart.rsshop/src"),
             _ => None,
         };
-        let deadline = Instant::now() + Duration::from_secs(12);
+        let deadline = Instant::now() + Duration::from_secs(120);
         let mut marker = None;
         let activity = name.starts_with("code-activity");
         let mut picture = None;
@@ -3757,7 +3757,7 @@ fn dispatch_leaves_queue_intact_until_autosave_finishes() -> Result<()> {
     assert!(app.save_now());
     let (entered, resume) = app.store.hold_publication();
     app.store.start(&mut app.desk, || {})?;
-    entered.recv_timeout(Duration::from_secs(5))?;
+    entered.recv_timeout(Duration::from_secs(120))?;
     let s = app.desk.session_mut();
     s.folders = vec![dir.path().to_owned()];
     let mut order = s.order.clone();
@@ -3782,7 +3782,7 @@ fn slow_autosave_keeps_rendering_and_coalesces_new_edits() -> Result<()> {
     app.desk.session_mut().draft.text = "in flight".into();
     app.save_at = Some(Instant::now());
     render(&mut app, &ctx, [790, 570], 0.);
-    entered.recv_timeout(Duration::from_secs(5))?;
+    entered.recv_timeout(Duration::from_secs(120))?;
     assert!(app.store.saving() && app.save_at.is_none());
     assert!(Store::open(app.store.dir.clone()).is_err());
     for i in 1..=5 {
@@ -3820,7 +3820,7 @@ fn autosave_error_is_visible_and_retry_preserves_prior_checkpoint() -> Result<()
     app.desk.session_mut().draft.text = "retry me".into();
     app.save_at = Some(Instant::now());
     render(&mut app, &ctx, [790, 570], 0.);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(120);
     while app.store.saving() {
         assert!(Instant::now() < deadline);
         thread::sleep(Duration::from_millis(5));

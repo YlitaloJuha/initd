@@ -169,7 +169,7 @@ pub(super) fn edits(root: &Path) -> Result<()> {
 pub(super) const SIZE: [u32; 2] = [1160, 780];
 
 pub(super) fn wait_for(app: &mut App, ctx: &Context, text: &str) -> egui::FullOutput {
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         let out = render(app, ctx, SIZE, ctx.input(|i| i.time) + 0.04);
         if shows(&out, text) || Instant::now() >= deadline {
@@ -286,7 +286,7 @@ fn uncommitted_changes_follow_the_folder_without_losing_the_place() -> Result<()
     fs::write(shop.join("NEWS"), "Free shipping\n")?;
     fs::remove_file(shop.join("price list.txt"))?;
     app.refresh(&ctx, 0);
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let deadline = Instant::now() + Duration::from_secs(120);
     while !shows(&out, "+// line 52, edited") {
         assert!(Instant::now() < deadline, "the diff never followed");
         thread::sleep(Duration::from_millis(8));

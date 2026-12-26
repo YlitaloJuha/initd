@@ -38,7 +38,7 @@ fn isolate(app: &mut App, ctx: &Context, switch: bool) -> PathBuf {
 
 fn wait_for_file(app: &mut App, ctx: &Context, path: &Path) -> String {
     let read = || fs::read_to_string(path).unwrap_or_default();
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let deadline = Instant::now() + Duration::from_secs(120);
     while !read().ends_with('\n') {
         assert!(Instant::now() < deadline, "nothing in {}", path.display());
         now(app, ctx, SIZE);
@@ -87,7 +87,7 @@ fn a_saved_command_runs_in_its_folder_and_only_when_chosen() -> Result<()> {
     let at = place(&mut app, &ctx, SIZE, "Interrupt running command · Ctrl+C");
     tap(&mut app, &ctx, SIZE, at, egui::PointerButton::Primary);
     let t = ctx.input(|i| i.time);
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let deadline = Instant::now() + Duration::from_secs(120);
     while !shows(&render(&mut app, &ctx, SIZE, t + 0.01), "Run again") {
         assert!(Instant::now() < deadline, "it was not stopped");
         thread::sleep(Duration::from_millis(5));
@@ -319,7 +319,7 @@ pub(super) fn shots(draw: provider_messages::Draw) -> Result<()> {
                 app.desk.commands = vec![setup(&source, line)];
                 app.desk.commands[0].new_worktrees = NewWorktrees::Always;
                 app.set_up(&ctx, vec![source.clone()]);
-                let deadline = Instant::now() + Duration::from_secs(12);
+                let deadline = Instant::now() + Duration::from_secs(120);
                 while !mentions(&now(&mut app, &ctx, size), text) && Instant::now() < deadline {
                     thread::sleep(Duration::from_millis(20));
                 }

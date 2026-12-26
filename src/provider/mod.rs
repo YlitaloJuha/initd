@@ -98,7 +98,7 @@ fn discover(
     let dir = tempfile::tempdir()?;
     let mut cmd = cli(exe);
     cmd.current_dir(dir.path());
-    let deadline = Some(Instant::now() + Duration::from_secs(30));
+    let deadline = Some(Instant::now() + process::at_most(30));
     let mut models = vec![];
     match p {
         Provider::Claude => {

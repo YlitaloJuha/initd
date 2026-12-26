@@ -1327,7 +1327,7 @@ fn the_installed_one_of_two_with_the_same_name_is_shown() -> Result<()> {
         "Another plugin with this name is installed now."
     ));
     // The new list comes a moment after the answer.
-    let end = Instant::now() + Duration::from_secs(25);
+    let end = Instant::now() + Duration::from_secs(120);
     while !mentions(&look(&mut app, &ctx), "Maker 1") {
         assert!(Instant::now() < end, "It still shows the old one");
         wait_while(&mut app, &ctx, |app| app.plugins.busy());

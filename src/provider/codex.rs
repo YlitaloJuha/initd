@@ -95,7 +95,7 @@ pub(crate) fn ask(
 ) -> Result<Value> {
     let dir = tempfile::tempdir()?;
     let mut pipe = Pipe::spawn(cli(exe).current_dir(dir.path()).args(SERVER))?;
-    let deadline = Some(Instant::now() + Duration::from_secs(seconds));
+    let deadline = Some(Instant::now() + crate::process::at_most(seconds));
     pipe.send_owned(init())?;
     loop {
         let stop = || cancel.load(std::sync::atomic::Ordering::Acquire);

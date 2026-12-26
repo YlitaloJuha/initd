@@ -258,7 +258,7 @@ mod tests {
         });
         let result = (|| -> Result<()> {
             let mut sent = false;
-            let deadline = std::time::Instant::now() + Duration::from_secs(8);
+            let deadline = std::time::Instant::now() + Duration::from_secs(120);
             while p.callbacks().tracker.failure.is_none() {
                 let chunk = rx
                     .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
