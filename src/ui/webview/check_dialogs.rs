@@ -1,8 +1,9 @@
 //! What a page and WebKit ask, in a real, hidden view. WebKit ends the process
 //! when an answer is lost or comes twice, so coming to the end is a test too.
+use super::super::dialogs::Way;
 use super::*;
 use crate::ui::webview::{Ask, Dialog, Said};
-use std::{fs, path::Path};
+use std::{cell::Cell, fs, path::Path, rc::Rc};
 
 /// "demo:made-up-word", the way a browser sends it.
 pub(super) const KEY: &str = "Basic ZGVtbzptYWRlLXVwLXdvcmQ=";
@@ -25,6 +26,7 @@ pub(super) fn page(path: &str, port: u16) -> String {
         "handler" => "<input id=name><script>onbeforeunload = () => document.getElementById('name').value ? 'unsaved' : undefined</script>".to_owned(),
         "file" => "<input id=one type=file><input id=many type=file multiple>".to_owned(),
         "picture" => format!("<img src='http://localhost:{port}/private?picture'>"),
+        "private-frame" => format!("<iframe src='http://localhost:{port}/private?frame'></iframe>"),
         "own-picture" => "<img src='/private?picture'>".to_owned(),
         "frame" => format!("<iframe src='http://localhost:{port}/ask/early'></iframe>"),
         "same-frame" => "<iframe src='/ask/early'></iframe>".to_owned(),
@@ -251,6 +253,20 @@ fn ways_out(lab: &mut Lab, dir: &Path, ctx: &eframe::egui::Context) -> Result<()
     let dialog = lab.asked("a place inside the page")?;
     ensure!(dialog.text == "inside", "{dialog:?}");
     lab.view.answer(dialog.id, Said::Yes);
+    // Only so many wait, and every one of the rest gets its no.
+    lab.open("ask/none")?;
+    let said = Rc::new(Cell::new(0));
+    for _ in 0..20 {
+        let said = said.clone();
+        let way = Way::Leave(Box::new(move |yes| {
+            said.set(said.get() + 1 + 99 * i32::from(yes))
+        }));
+        let state = lab.view.delegate.ivars();
+        state.ask(Ask::Permission("use your camera"), "", next.clone(), way);
+    }
+    ensure!(said.get() == 12, "{} at once", said.get());
+    lab.view.delegate.ivars().settle();
+    ensure!(said.get() == 20, "{} answers", said.get());
     // The tab goes, and the answer with it.
     let parent = &*lab.view.parent as *const NSView as isize;
     let extra = WebView::new(parent, dir, ctx.clone(), true)?;
@@ -264,7 +280,10 @@ fn ways_out(lab: &mut Lab, dir: &Path, ctx: &eframe::egui::Context) -> Result<()
 }
 
 fn leaving(lab: &mut Lab) -> Result<()> {
-    let away = format!("http://127.0.0.1:{}/redirect?/second?left", lab.port);
+    let away = format!(
+        "http://127.0.0.1:{}/redirect?/redirect?/second?left",
+        lab.port
+    );
     for path in ["ask/text", "ask/handler"] {
         lab.open(path)?;
         let page = lab.opened.clone();
@@ -427,6 +446,8 @@ fn sign_in(lab: &mut Lab) -> Result<()> {
     // A picture from elsewhere must not ask in the name of its host.
     lab.open("ask/picture")?;
     lab.nothing_asked("a picture from another host")?;
+    lab.open("ask/private-frame")?;
+    lab.nothing_asked("a frame from another host")?;
 
     lab.open("second")?;
     lab.view.navigate(&format!("{private}no"));
