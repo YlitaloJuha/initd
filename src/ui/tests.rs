@@ -131,6 +131,12 @@ fn key_with(key: Key, pressed: bool, modifiers: egui::Modifiers) -> egui::Event 
         modifiers,
     }
 }
+// Down and up again.
+fn stroke(key: Key) -> Vec<egui::Event> {
+    [true, false]
+        .map(|down| key_with(key, down, Default::default()))
+        .into()
+}
 fn typed(text: &str) -> Vec<egui::Event> {
     vec![egui::Event::Text(text.into())]
 }

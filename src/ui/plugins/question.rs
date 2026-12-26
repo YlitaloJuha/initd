@@ -86,6 +86,7 @@ impl Question {
         self.read.set(false);
     }
     pub fn closed(&self, ctx: &Context) {
+        motion::dialog::turned(ctx);
         if let Some(back) = self.back {
             ctx.memory_mut(|memory| memory.request_focus(back));
         }

@@ -194,7 +194,7 @@ fn every_page_slides_in_and_back_out_and_then_rests() -> Result<()> {
         film.next();
         assert!(!film.moves(), "a page that rests asks for nothing");
         // The same way back, in less time.
-        film.after(0.01, vec![key(Key::Escape)]);
+        film.after(0.01, stroke(Key::Escape));
         assert!(!film.app.page_open() && film.app.dialog == page.home());
         let back = film.way();
         assert!(!back.is_empty() && back.len() < way.len() - 4, "{back:?}");
@@ -262,10 +262,10 @@ fn with_reduce_motion_a_page_is_there_and_gone_at_once() -> Result<()> {
     assert!(film.text("Program").is_none(), "no rest of the page before");
     film.next();
     assert_eq!(film.text("Codex release notes"), Some(title));
-    film.after(0.01, vec![key(Key::Escape)]);
+    film.after(0.01, stroke(Key::Escape));
     film.next();
     assert!(film.text("Program").is_some_and(|(_, shown)| shown == 1.));
-    film.after(0.01, vec![key(Key::Escape)]);
+    film.after(0.01, stroke(Key::Escape));
     film.next();
     assert!(film.page().is_none() && !film.app.page_open());
     film.next();
@@ -280,7 +280,7 @@ fn a_click_on_the_way_hits_what_is_seen_there() -> Result<()> {
         film.open("Codex");
         film.rest();
         let rest = film.node(CLOSE).unwrap();
-        film.after(0.01, vec![key(Key::Escape)]);
+        film.after(0.01, stroke(Key::Escape));
         film.rest();
         film.open("Codex");
         for _ in 0..4 {
@@ -319,7 +319,7 @@ fn keys_and_the_screen_reader_have_the_page_from_its_first_frame() -> Result<()>
         }
     }
     assert!(film.focused().starts_with("Release notes"));
-    film.after(0.01, vec![key(Key::Enter)]);
+    film.after(0.01, stroke(Key::Enter));
     assert!(film.app.page == Some(Page::Notes(None)));
     film.next();
     assert_eq!(film.page().unwrap().1, 0, "it is only about to come");
@@ -328,7 +328,7 @@ fn keys_and_the_screen_reader_have_the_page_from_its_first_frame() -> Result<()>
     film.next();
     assert_eq!(film.focused(), CLOSE);
     // Escape before the page has come, and the keyboard is back on the line.
-    film.after(0.01, vec![key(Key::Escape)]);
+    film.after(0.01, stroke(Key::Escape));
     assert!(film.app.page.is_none() && film.app.dialog == Dialog::Setup);
     film.next();
     film.next();
@@ -336,15 +336,54 @@ fn keys_and_the_screen_reader_have_the_page_from_its_first_frame() -> Result<()>
     assert!(film.focused().starts_with("Release notes"));
     assert!(film.node("Mark all read").is_none());
     assert!(film.node("Check for updates daily").is_some());
-    film.after(0.01, vec![key(Key::Enter)]);
+    film.after(0.01, stroke(Key::Enter));
     assert!(film.app.page == Some(Page::Notes(None)));
-    film.after(0.01, vec![key(Key::Escape)]);
-    film.after(0.01, vec![key(Key::Escape)]);
+    film.after(0.01, stroke(Key::Escape));
+    film.after(0.01, stroke(Key::Escape));
     assert!(film.app.dialog == Dialog::None);
     film.next();
     assert!(film.node(CLOSE).is_none(), "it goes with the settings");
     film.after(0.1, vec![]);
     assert!(film.page().is_none(), "and so does its picture");
+    Ok(())
+}
+
+/// Whatever comes or goes puts the keyboard on a button that leads back.
+#[test]
+fn a_held_key_opens_or_closes_a_page_once() -> Result<()> {
+    let notes = Some(Page::Notes(Some(Provider::Codex)));
+    let keys = [Key::Enter, Key::Space, Key::Escape];
+    for [go, back, close] in [[keys[0], keys[1], keys[0]], [keys[1], keys[2], keys[2]]] {
+        let mut film = Film::new(Dialog::Setup, SIZE)?;
+        for (line, key, page) in [
+            ("Codex", go, Some(CODEX)),
+            ("What’s new", go, notes),
+            (CLOSE, back, Some(CODEX)),
+            (CLOSE, close, None),
+        ] {
+            while !film.focused().starts_with(line) {
+                film.after(0.01, stroke(Key::Tab));
+                film.next();
+            }
+            let down = || vec![key_with(key, true, Default::default())];
+            film.after(0.1, down());
+            film.after(0.4, vec![]);
+            for _ in 0..60 {
+                film.after(0.03, down());
+                film.next();
+                assert!(film.app.page == page, "{line} {key:?}");
+            }
+            assert!(film.app.dialog == Dialog::Setup);
+            film.after(0.01, vec![key_with(key, false, Default::default())]);
+            film.next();
+        }
+        // Pressed again, it counts at once.
+        film.app.open_page(CODEX, None, &film.ctx);
+        for down in [true, false, true] {
+            film.after(0.05, vec![key_with(Key::Escape, down, Default::default())]);
+        }
+        assert!(film.app.dialog == Dialog::None);
+    }
     Ok(())
 }
 
@@ -356,7 +395,7 @@ fn what_leaves_does_nothing_and_keeps_clicks_from_what_it_covers() -> Result<()>
     film.open("Codex");
     film.rest();
     let models = film.node("What’s new").unwrap().center();
-    film.after(0.01, vec![key(Key::Escape)]);
+    film.after(0.01, stroke(Key::Escape));
     film.next();
     assert!(film.page().is_some_and(|(r, _)| r.contains(daily)));
     for at in [models, daily] {
@@ -402,7 +441,7 @@ fn a_page_from_a_page_comes_the_same_way_and_back_the_other() -> Result<()> {
     let last = way.iter().position(|(_, old)| old.is_none()).unwrap();
     assert!(last <= 20);
     // Back again: the notes leave to the right and the page before comes from the left.
-    film.after(0.01, vec![key(Key::Escape)]);
+    film.after(0.01, stroke(Key::Escape));
     assert!(film.app.page == Some(CODEX));
     let mut frames = 0;
     for i in 0..30 {
@@ -445,7 +484,7 @@ fn open_and_close_in_quick_turns_never_jumps() -> Result<()> {
             }
             let before = place(&film).unwrap();
             if keys {
-                film.after(0.0001, vec![key(Key::Escape)]);
+                film.after(0.0001, stroke(Key::Escape));
             } else {
                 film.app.leave_page(&film.ctx);
             }
@@ -471,7 +510,7 @@ fn open_and_close_in_quick_turns_never_jumps() -> Result<()> {
             film.next();
         }
         let before = both(&film);
-        film.after(0.0001, vec![key(Key::Escape)]);
+        film.after(0.0001, stroke(Key::Escape));
         film.after(0.0001, vec![]);
         let after = both(&film);
         for (a, b) in before.into_iter().zip(after) {
@@ -490,7 +529,7 @@ fn a_small_window_keeps_its_size_and_shows_nothing_beside_it() -> Result<()> {
     let mut reached = false;
     for i in 0..40 {
         if i == 25 {
-            film.after(0.01, vec![key(Key::Escape)]);
+            film.after(0.01, stroke(Key::Escape));
         }
         film.next();
         assert_eq!(film.window(), window);
@@ -748,7 +787,7 @@ fn the_page_of_the_other_provider_starts_at_its_top() -> Result<()> {
         film.after(0.01, scroll(pos2(400., 400.), vec2(0., -200.)));
         film.rest();
         assert!(film.node("What’s new").is_none_or(|r| r.top() < tops[0]));
-        film.after(0.01, vec![key(Key::Escape)]);
+        film.after(0.01, stroke(Key::Escape));
         film.rest();
     }
     assert_eq!(tops[0], tops[1]);
@@ -771,6 +810,23 @@ fn a_picture_in_the_old_colors_does_not_stay_behind_a_page() -> Result<()> {
     film.after(0.01, vec![picture]);
     film.rest();
     assert_eq!(behind(&film), None);
+    Ok(())
+}
+
+/// It was drawn for the size before.
+#[test]
+fn what_is_kept_of_the_settings_goes_when_the_window_gets_another_size() -> Result<()> {
+    let left = |film: &Film| film.text("Check for updates daily").unwrap().0;
+    let mut film = Film::new(Dialog::Setup, SIZE)?;
+    let before = left(&film);
+    film.open("Codex");
+    film.next();
+    film.next();
+    assert_eq!(left(&film), before);
+    film.size = SMALL;
+    film.next();
+    let small = left(&Film::new(Dialog::Setup, SMALL)?);
+    assert!(small != before && left(&film) == small);
     Ok(())
 }
 

@@ -44,11 +44,6 @@ fn after(app: &mut App, ctx: &Context, seconds: f64, events: Vec<Event>) -> Full
 fn mouse(at: Pos2, pressed: bool) -> Vec<Event> {
     vec![Event::PointerMoved(at), primary(at, pressed)]
 }
-fn stroke(key: Key) -> Vec<Event> {
-    [true, false]
-        .map(|down| key_with(key, down, Default::default()))
-        .into()
-}
 
 /// A chat in which Claude, and Codex in the background, have asked a while ago.
 fn asked(claude: Vec<Request>, codex: Vec<Request>) -> Result<(tempfile::TempDir, App, Context)> {
@@ -205,18 +200,23 @@ fn a_screen_reader_answers_after_a_moment_also_when_a_click_was_lost() -> Result
     Ok(())
 }
 
-/// egui counts all of them to one double-click, also the first, which came too early.
+/// A double-click that begins as the request comes is for something else, also when its last
+/// click comes after the pause. Somebody who goes on clicking means the request.
 #[test]
-fn clicks_that_follow_fast_answer_a_new_request() -> Result<()> {
-    let (_dir, mut app, ctx) = asked(vec![approval(1), approval(2)], vec![])?;
-    let button = label_pos(&next_one(&mut app, &ctx, CLAUDE), "Allow once");
-    let mut clicks = 0;
-    while !requests(&mut app, CLAUDE).is_empty() && clicks < 9 {
-        after(&mut app, &ctx, 0.15, mouse(button, true));
-        after(&mut app, &ctx, 0.05, mouse(button, false));
-        clicks += 1;
+fn clicks_that_follow_fast_answer_a_new_request_after_a_second() -> Result<()> {
+    for first in [0.05, 0.2, 0.35] {
+        let (_dir, mut app, ctx) = asked(vec![approval(1), approval(2)], vec![])?;
+        let button = label_pos(&next_one(&mut app, &ctx, CLAUDE), "Allow once");
+        let came = ctx.input(|i| i.time);
+        let mut wait = first;
+        while !requests(&mut app, CLAUDE).is_empty() {
+            after(&mut app, &ctx, wait, mouse(button, true));
+            after(&mut app, &ctx, 0.05, mouse(button, false));
+            wait = 0.15;
+        }
+        let passed = ctx.input(|i| i.time) - came;
+        assert!((1. ..1.3).contains(&passed), "{first}: {passed}");
     }
-    assert_eq!(clicks, 3);
     Ok(())
 }
 
@@ -256,5 +256,57 @@ fn a_reason_goes_on_when_the_other_agent_asks_above_it() -> Result<()> {
     after(&mut app, &ctx, 0.5, stroke(Key::Enter));
     let left = BOTH.map(|p| requests(&mut app, p).len());
     assert_eq!(left, [1, 0]);
+    Ok(())
+}
+
+/// The first click closes what stands in front of the request.
+#[test]
+fn a_double_click_on_a_dialog_or_a_command_does_not_allow_what_is_behind_it() -> Result<()> {
+    for command in [false, true] {
+        let (_dir, mut app, ctx) = asked(vec![approval(1)], vec![])?;
+        let next = |app: &mut App, wait: f64, events| {
+            frame(app, &ctx, [1240, 800], ctx.input(|i| i.time) + wait, events)
+        };
+        app.focus_prompt = command;
+        next(&mut app, 0.5, vec![]);
+        if command {
+            next(&mut app, 0.1, typed("/"));
+        } else {
+            app.dialog = Dialog::Closing;
+        }
+        next(&mut app, 0.5, vec![]);
+        let button = label_pos(&next(&mut app, 0.5, vec![]), "Allow once");
+        let mut left = vec![];
+        // The last one is for the request, after a pause or as somebody goes on clicking.
+        let clicks = match command {
+            false => vec![(0.1, 0.), (0.15, 0.), (0.15, 5.), (0.5, 0.)],
+            true => vec![(0.15, 0.); 6],
+        };
+        let last = clicks.len() - 1;
+        for (wait, x) in clicks {
+            let open = app.dialog != Dialog::None || app.desk.session().draft.text == "/";
+            assert_eq!(open, left.is_empty(), "{command}");
+            let at = button + egui::vec2(x, 0.);
+            next(&mut app, wait, mouse(at, true));
+            next(&mut app, 0.05, mouse(at, false));
+            next(&mut app, 0.01, vec![]);
+            left.push(requests(&mut app, CLAUDE).len());
+        }
+        assert_eq!(left.iter().position(|n| *n == 0), Some(last), "{command}");
+    }
+    Ok(())
+}
+
+/// Nobody double-clicks two places that are far from each other.
+#[test]
+fn a_click_soon_after_one_elsewhere_answers_a_request() -> Result<()> {
+    let (_dir, mut app, ctx) = asked(vec![approval(1)], vec![])?;
+    let button = label_pos(&after(&mut app, &ctx, 0.5, vec![]), "Allow once");
+    for at in [egui::pos2(button.x, 200.), button] {
+        assert_eq!(requests(&mut app, CLAUDE).len(), 1);
+        after(&mut app, &ctx, 0.1, mouse(at, true));
+        after(&mut app, &ctx, 0.05, mouse(at, false));
+    }
+    assert!(requests(&mut app, CLAUDE).is_empty());
     Ok(())
 }

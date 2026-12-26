@@ -27,7 +27,7 @@ const DIM: u8 = 100;
 /// Longer than the time between the clicks of a double-click.
 pub(in crate::ui) const PAUSE: f64 = 0.4;
 /// Farther than the second one lands from the first.
-const NEAR: f32 = 24.;
+pub(in crate::ui) const NEAR: f32 = 24.;
 /// The longest a key is down before it repeats.
 const REPEAT: f64 = 2.;
 /// The keys that answer a question.
@@ -524,6 +524,21 @@ pub(in crate::ui) fn watch(ctx: &Context, input: &mut RawInput) {
             events.insert(n, Event::PointerMoved(pos + vec2(NEAR, 0.)));
         }
         input.events = events;
+    });
+}
+
+/// A page or a question came or went inside the dialog. A key that is down did that, and goes
+/// on repeating.
+pub(in crate::ui) fn turned(ctx: &Context) {
+    let time = ctx.input(|i| i.time);
+    with(ctx, |stage| {
+        let down = &mut stage.guard.down;
+        for key in ANSWERS {
+            if ctx.input(|i| i.key_down(key)) {
+                down.retain(|down| down.key != key);
+                down.push(Down::new(key, time, time));
+            }
+        }
     });
 }
 

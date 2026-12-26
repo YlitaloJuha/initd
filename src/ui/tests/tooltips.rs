@@ -252,6 +252,44 @@ fn a_tooltip_in_the_chat_stays_out_of_the_page_below_it() -> Result<()> {
     let (rect, text) = hand.waits(at).unwrap();
     assert_eq!(text, "Open in the built-in Browser");
     assert!(rect.bottom() < at.y, "{rect:?} is on the page below {at:?}");
+    assert_eq!(tooltip::shown(&hand.ctx).1.len(), 1);
+    // The page goes away behind a dialog, which it would cover too.
+    hand.app.dialog = Dialog::Closing;
+    hand.next(vec![]);
+    assert!(tooltip::shown(&hand.ctx).1.is_empty());
+    Ok(())
+}
+
+/// Buttons elsewhere may still have theirs over the rail, when there is no other place.
+#[test]
+fn the_buttons_beside_the_model_list_have_it_beside_them() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let out = settled(&mut app, &ctx, SIZE, 0.);
+    let at = label_below(&out, "Claude", 600.);
+    let mut hand = Hand {
+        app: &mut app,
+        ctx: ctx.clone(),
+        size: SIZE,
+        at,
+    };
+    hand.next(vec![primary(at, true)]);
+    hand.next(vec![primary(at, false)]);
+    let out = hand.next(vec![]);
+    let tree = out.platform_output.accesskit_update.as_ref().unwrap();
+    for name in ["Favorite models", "Claude models", "Codex models"] {
+        let mut nodes = tree.nodes.iter().map(|(_, node)| node);
+        let r = nodes.find(|n| n.label() == Some(name)).unwrap().bounds();
+        let r = r.unwrap();
+        let [left, right] = [r.x0, r.x1].map(|x| x as f32);
+        let at = pos2((left + right) / 2., (r.y0 + r.y1) as f32 / 2.);
+        let (rect, _) = hand.waits(at).unwrap();
+        assert!(
+            rect.left() > right || rect.right() < left,
+            "{name} {rect:?}"
+        );
+    }
+    assert!(tooltip::shown(&ctx).1.is_empty());
     Ok(())
 }
 
@@ -260,34 +298,38 @@ fn a_tooltip_in_the_chat_stays_out_of_the_page_below_it() -> Result<()> {
 #[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn the_plain_one_for_a_long_paste_has_room_beside_its_button() -> Result<()> {
-    let (_dir, mut app, ctx) = app()?;
-    ctx.enable_accesskit();
-    let _typed = app.dock.failed_terminal();
-    let out = settled(&mut app, &ctx, SMALL, 0.);
-    let shell = label_pos(&out, "$") + vec2(60., 60.);
-    click(&mut app, &ctx, SMALL, shell);
-    let time = ctx.input(|i| i.time) + 0.1;
-    let text = egui::Event::Paste("ls\n".repeat(200));
-    frame(&mut app, &ctx, SMALL, time, vec![text]);
-    let out = settled(&mut app, &ctx, SMALL, time + 0.1);
-    let paste = place(&buttons(&out), "Paste");
-    let mut hand = Hand {
-        app: &mut app,
-        ctx: ctx.clone(),
-        size: SMALL,
-        at: Pos2::ZERO,
-    };
-    for at in [paste.center(), paste.left_bottom() + vec2(10., 3.)] {
-        hand.waits(at);
-        let layers = ctx.memory(|m| m.areas().visible_layer_ids());
-        let mut layers = layers.iter().filter(|l| l.order == egui::Order::Tooltip);
-        let rect = layers.find_map(|l| egui::AreaState::load(&ctx, l.id));
-        let rect = rect.expect("a tooltip").rect();
-        assert!(ctx.content_rect().contains_rect(rect), "{rect:?}");
-        for n in 0..6 {
-            hand.next(vec![]);
-            let there = egui::Tooltip::seconds_since_last_tooltip(&ctx) == 0.;
-            assert!(there, "{at:?} {n}");
+    for lines in [200, 2] {
+        let more = "ls\n".repeat(lines.min(8)) + "…";
+        let (_dir, mut app, ctx) = app()?;
+        ctx.enable_accesskit();
+        let _typed = app.dock.failed_terminal();
+        let out = settled(&mut app, &ctx, SMALL, 0.);
+        let shell = label_pos(&out, "$") + vec2(60., 60.);
+        click(&mut app, &ctx, SMALL, shell);
+        let time = ctx.input(|i| i.time) + 0.1;
+        let text = egui::Event::Paste("ls\n".repeat(lines));
+        frame(&mut app, &ctx, SMALL, time, vec![text]);
+        let out = settled(&mut app, &ctx, SMALL, time + 0.1);
+        let paste = place(&buttons(&out), "Paste");
+        let mut hand = Hand {
+            app: &mut app,
+            ctx: ctx.clone(),
+            size: SMALL,
+            at: Pos2::ZERO,
+        };
+        for at in [paste.center(), paste.left_bottom() + vec2(10., 3.)] {
+            hand.waits(at);
+            assert_eq!(shows(&hand.next(vec![]), &more), lines > 8);
+            let layers = ctx.memory(|m| m.areas().visible_layer_ids());
+            let mut layers = layers.iter().filter(|l| l.order == egui::Order::Tooltip);
+            let rect = layers.find_map(|l| egui::AreaState::load(&ctx, l.id));
+            let rect = rect.expect("a tooltip").rect();
+            assert!(ctx.content_rect().contains_rect(rect), "{rect:?}");
+            for n in 0..6 {
+                hand.next(vec![]);
+                let there = egui::Tooltip::seconds_since_last_tooltip(&ctx) == 0.;
+                assert!(there, "{at:?} {n}");
+            }
         }
     }
     Ok(())

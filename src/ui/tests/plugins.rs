@@ -618,7 +618,7 @@ fn rows_switches_and_menus_work_from_the_keyboard() -> Result<()> {
     };
     let go = |app: &mut App, what: Key| {
         let now = ctx.input(|i| i.time);
-        frame(app, &ctx, SIZE, now + 0.1, vec![key(what)]);
+        frame(app, &ctx, SIZE, now + 0.1, stroke(what));
         wait_while(app, &ctx, |app| app.plugins.busy());
         look(app, &ctx)
     };
@@ -679,6 +679,34 @@ fn rows_switches_and_menus_work_from_the_keyboard() -> Result<()> {
     Ok(())
 }
 
+/// The question puts the keyboard on Cancel, and Cancel puts it on the switch again.
+#[test]
+fn a_held_key_asks_or_cancels_once() -> Result<()> {
+    let (_f, _dir, mut app, ctx) = opened(|dir| state(dir, &[("notes@directory", true)]))?;
+    let focused = |out: &egui::FullOutput| {
+        let update = out.platform_output.accesskit_update.as_ref().unwrap();
+        let mut nodes = update.nodes.iter();
+        let node = nodes.find(|(id, _)| *id == update.focus);
+        node.is_some_and(|(_, node)| node.label() == Some("Notes in Claude"))
+    };
+    while !focused(&look(&mut app, &ctx)) {
+        let now = ctx.input(|i| i.time);
+        frame(&mut app, &ctx, SIZE, now + 0.1, stroke(Key::Tab));
+    }
+    for (key, asks) in [(Key::Space, true), (Key::Enter, false), (Key::Enter, true)] {
+        for wait in [0.1, 0.4].into_iter().chain([0.03; 60]) {
+            let now = ctx.input(|i| i.time);
+            let down = key_with(key, true, Default::default());
+            frame(&mut app, &ctx, SIZE, now + wait, vec![down]);
+            assert_eq!(app.plugins.asking(), asks, "{key:?}");
+        }
+        let now = ctx.input(|i| i.time);
+        let up = key_with(key, false, Default::default());
+        frame(&mut app, &ctx, SIZE, now + 0.01, vec![up]);
+    }
+    Ok(())
+}
+
 #[test]
 fn the_keyboard_brings_a_row_beyond_the_edge_into_view() -> Result<()> {
     let (_f, _dir, mut app, ctx) = opened(|_| ())?;
@@ -720,20 +748,20 @@ fn the_keyboard_goes_on_in_the_question_about_a_command() -> Result<()> {
     };
     let to = |app: &mut App, name: &str| {
         for _ in 0..60 {
-            if focused(&go(app, vec![key(Key::Tab)])).as_deref() == Some(name) {
+            if focused(&go(app, stroke(Key::Tab))).as_deref() == Some(name) {
                 return;
             }
         }
         panic!("Tab does not reach {name}");
     };
     to(&mut app, "Install · builder · Claude");
-    let out = go(&mut app, vec![key(Key::Enter)]);
+    let out = go(&mut app, stroke(Key::Enter));
     assert_eq!(focused(&out).as_deref(), Some("Cancel"));
     to(&mut app, "Install");
-    let out = go(&mut app, vec![key(Key::Enter)]);
+    let out = go(&mut app, stroke(Key::Enter));
     label_pos(&out, "Run a command to install builder?");
     assert_eq!(focused(&out).as_deref(), Some("Cancel"));
-    let out = go(&mut app, vec![key(Key::Enter)]);
+    let out = go(&mut app, stroke(Key::Enter));
     assert!(!app.plugins.asking());
     assert_eq!(focused(&out).as_deref(), Some("Install · builder · Claude"));
     Ok(())
