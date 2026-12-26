@@ -304,6 +304,8 @@ struct Front {
     /// When they came there, and in which frame.
     since: f64,
     frame: u64,
+    /// The last frame that drew them.
+    seen: u64,
     /// The button went down too early, and is still down.
     begun: bool,
     /// When it last went down, and where.
@@ -327,7 +329,8 @@ fn just_changed(ctx: &Context, requests: Vec<(usize, Provider, u64)>) -> bool {
         let at = i.pointer.interact_pos().unwrap_or_default();
         (i.time, at, i.pointer.any_pressed(), up, key)
     });
-    if front.requests != requests {
+    // Behind a file that fills the window they are out of sight.
+    if front.requests != requests || frame > front.seen + 1 {
         front = Front {
             requests,
             since: now,
@@ -337,6 +340,7 @@ fn just_changed(ctx: &Context, requests: Vec<(usize, Provider, u64)>) -> bool {
         };
         ctx.request_repaint();
     }
+    front.seen = frame;
     // What the frame after it hears came while the first one was drawn, however long that took.
     let early = frame <= front.frame + 1 || now < front.since + motion::dialog::PAUSE;
     if pressed {

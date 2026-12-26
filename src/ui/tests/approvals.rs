@@ -310,3 +310,40 @@ fn a_click_soon_after_one_elsewhere_answers_a_request() -> Result<()> {
     assert!(requests(&mut app, CLAUDE).is_empty());
     Ok(())
 }
+
+/// A file fills the window, and the first click on a search result brings the chat back.
+#[test]
+fn a_double_click_on_a_result_does_not_allow_a_request_that_was_out_of_sight() -> Result<()> {
+    let (dir, mut app, ctx) = asked(vec![approval(1)], vec![])?;
+    let root = model::normalise(dir.path())?;
+    let path = root.join("example.rs");
+    std::fs::write(&path, "fn main() {}\n")?;
+    let s = app.desk.session_mut();
+    s.folders = vec![root.clone()];
+    let texts = (0..12).map(|n| Entry::output("Claude", format!("Needle {n}")));
+    s.history.extend(texts);
+    let ex = app.explorer.get_mut(&0).unwrap();
+    ex.docs
+        .push(Document::open(path, std::slice::from_ref(&root))?);
+    ex.active = Some(0);
+    for _ in 0..3 {
+        after(&mut app, &ctx, 0.5, vec![]);
+    }
+    let button = label_pos(&after(&mut app, &ctx, 0.5, vec![]), "Allow once");
+    app.hide_chat = true;
+    app.open_palette();
+    app.dialog = Dialog::Palette;
+    after(&mut app, &ctx, 0.5, vec![]);
+    after(&mut app, &ctx, 0.1, typed("Needle"));
+    after(&mut app, &ctx, 0.5, vec![]);
+    let out = after(&mut app, &ctx, 0.5, vec![]);
+    assert!(!shows(&out, "Allow once"));
+    for (wait, left) in [(0.1, 1), (0.15, 1), (0.5, 0)] {
+        after(&mut app, &ctx, wait, mouse(button, true));
+        after(&mut app, &ctx, 0.05, mouse(button, false));
+        after(&mut app, &ctx, 0.01, vec![]);
+        assert!(app.dialog == Dialog::None && !app.hide_chat);
+        assert_eq!(requests(&mut app, CLAUDE).len(), left, "{wait}");
+    }
+    Ok(())
+}
