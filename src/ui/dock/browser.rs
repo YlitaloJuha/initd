@@ -560,6 +560,12 @@ impl Browser {
             .err()
             .filter(|r| !matches!(r, Refusal::Unknown | Refusal::Filled))
     }
+    /// What opened this tab, such as a link chosen with the keyboard, leaves the
+    /// keyboard to the page that comes.
+    fn starts(&mut self, ctx: &Context, view: WebView) {
+        self.view = Some(view);
+        self.from = ctx.memory(|m| m.focused());
+    }
     fn let_agents_in(&self, site: &Site) {
         shared::let_in_again(site, !self.session_cookies);
     }
@@ -1821,8 +1827,7 @@ impl Browser {
             ) {
                 Ok(view) => {
                     view.blocking(&app.desk.blocking, &app.store.dir.join(webview::PROFILE));
-                    self.view = Some(view);
-                    self.from = ctx.memory(|m| m.focused());
+                    self.starts(&ctx, view);
                     if !self.address.is_empty() {
                         self.navigate(url(&self.address));
                     }
