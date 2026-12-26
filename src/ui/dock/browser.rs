@@ -416,7 +416,8 @@ pub(super) struct Browser {
     loading: bool,
     error: String,
     area: Option<Rect>,
-    /// The user has opened an address in this frame.
+    /// What the user pressed in this frame is for the page: it opens an address
+    /// or the list of logins.
     opens: bool,
     #[cfg(target_os = "macos")]
     fill: Fill,
@@ -1577,11 +1578,13 @@ impl Browser {
         let button = tool(ui, Icon::Key, None, colors().accent, "Choose a login").tip(format!(
             "Opens the Edit menu. Choose AutoFill, then Passwords, and a login for {site}."
         ));
-        if button.clicked()
-            && let Some(view) = &self.view
-            && let Some(at) = webview::pixels(ui.ctx(), Some(button.rect))
-        {
-            view.choose_login(at);
+        if button.clicked() {
+            self.opens = true;
+            if let Some(view) = &self.view
+                && let Some(at) = webview::pixels(ui.ctx(), Some(button.rect))
+            {
+                view.choose_login(at);
+            }
         }
     }
 

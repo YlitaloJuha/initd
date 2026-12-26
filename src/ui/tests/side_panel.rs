@@ -690,7 +690,16 @@ fn the_key_button_is_there_only_while_a_login_field_is_selected() -> Result<()> 
     assert!(seen(&mut app, Event::Login(true)));
     assert!(!seen(&mut app, Event::Loading(true)));
     assert!(seen(&mut app, Event::Loading(false)));
-    assert!(!seen(&mut app, Event::Login(false)));
+    // A quick tap comes in one frame, and the list opens for the page.
+    let out = settled(&mut app, &ctx, size, 10.);
+    let at = button_pos(&out, KEY);
+    let tap = vec![primary(at, true), primary(at, false)];
+    frame(&mut app, &ctx, size, 11., tap);
+    assert!(!app.dock.away_from_page());
+    app.dock.browser_event(&ctx, Event::Login(false));
+    let out = settled(&mut app, &ctx, size, 12.);
+    let update = out.platform_output.accesskit_update.as_ref().unwrap();
+    assert!(!update.nodes.iter().any(|(_, n)| n.label() == Some(KEY)));
     Ok(())
 }
 
