@@ -167,12 +167,14 @@ impl State {
                         COREWEBVIEW2_SCRIPT_DIALOG_KIND_PROMPT => Ask::Prompt {
                             default: default.chars().take(2000).collect(),
                         },
-                        COREWEBVIEW2_SCRIPT_DIALOG_KIND_BEFOREUNLOAD => Ask::Leave,
+                        COREWEBVIEW2_SCRIPT_DIALOG_KIND_BEFOREUNLOAD => {
+                            Ask::Leave { closes: false }
+                        }
                         _ => Ask::Alert,
                     };
                     // The browser's own words are not those of the page.
                     let said = match ask {
-                        Ask::Leave => String::new(),
+                        Ask::Leave { .. } => String::new(),
                         _ => text(|p| args.Message(p))?,
                     };
                     let from = text(|p| args.Uri(p))?;

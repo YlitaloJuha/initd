@@ -15,7 +15,9 @@ fn dialog(id: u64, ask: Ask, text: &str, from: &str) -> Event {
 
 fn later(app: &mut App, ctx: &Context, size: [u32; 2]) -> egui::FullOutput {
     let t = ctx.input(|i| i.time);
-    settled(app, ctx, size, t + 0.1)
+    // A click just after it came up would not count.
+    settled(app, ctx, size, t + 0.1);
+    settled(app, ctx, size, t + 0.6)
 }
 
 #[test]
@@ -31,8 +33,24 @@ fn every_dialog_names_its_site_and_gives_the_answer_of_its_button() -> Result<()
         (Ask::Confirm, "asks-you.test asks", "Cancel", "no"),
         (prompt(), "asks-you.test asks", "OK", "Anna"),
         (prompt(), "asks-you.test asks", "Cancel", "no"),
-        (Ask::Leave, "Leave asks-you.test?", "Leave", "yes"),
-        (Ask::Leave, "Leave asks-you.test?", "Stay", "no"),
+        (
+            Ask::Leave { closes: false },
+            "Leave asks-you.test?",
+            "Leave",
+            "yes",
+        ),
+        (
+            Ask::Leave { closes: false },
+            "Leave asks-you.test?",
+            "Stay",
+            "no",
+        ),
+        (
+            Ask::Leave { closes: true },
+            "Close asks-you.test?",
+            "Close",
+            "yes",
+        ),
         (
             sign(true, false),
             "asks-you.test wants you to sign in",
@@ -101,6 +119,30 @@ fn the_text_of_a_page_cannot_hide_anything_and_leaves_room_for_the_page() -> Res
     assert!(!shows(&later(&mut app, &ctx, size), "second"));
     app.dock.browser_event(&ctx, Event::Answered(1));
     label_pos(&later(&mut app, &ctx, size), "second");
+    Ok(())
+}
+
+#[test]
+fn a_click_for_one_dialog_never_answers_the_next() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let size = [790, 570];
+    let site = "https://two-in-a-row.test";
+    app.dock.loaded_browser(site);
+    settled(&mut app, &ctx, size, 0.);
+    let camera = Ask::Permission("use your camera");
+    app.dock
+        .browser_event(&ctx, dialog(1, Ask::Confirm, "", site));
+    app.dock.browser_event(&ctx, dialog(2, camera, "", site));
+    let at = label_pos(&later(&mut app, &ctx, size), "OK");
+    // A double click, and the button of the second one is in the same place.
+    for _ in 0..2 {
+        tap(&mut app, &ctx, size, at, egui::PointerButton::Primary);
+    }
+    assert_eq!(app.dock.dialogs_said(), [(1, "yes".to_owned())]);
+    let out = later(&mut app, &ctx, size);
+    click(&mut app, &ctx, size, label_pos(&out, "Allow once"));
+    assert_eq!(app.dock.dialogs_said(), [(2, "yes".to_owned())]);
     Ok(())
 }
 

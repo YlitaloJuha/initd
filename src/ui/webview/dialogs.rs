@@ -303,7 +303,12 @@ impl Delegate {
         objects(&view, &self.ivars().world, move |stay| {
             let Some(state) = weak.upgrade() else { return };
             if stay {
-                state.ask(Ask::Leave, "", page, Way::Leave(Box::new(go)));
+                state.ask(
+                    Ask::Leave { closes: false },
+                    "",
+                    page,
+                    Way::Leave(Box::new(go)),
+                );
             } else {
                 go(true);
             }
@@ -482,7 +487,12 @@ impl WebView {
                 }
             };
             if stay {
-                state.ask(Ask::Leave, "", page, Way::Leave(Box::new(close)));
+                state.ask(
+                    Ask::Leave { closes: true },
+                    "",
+                    page,
+                    Way::Leave(Box::new(close)),
+                );
             } else {
                 close(true);
             }

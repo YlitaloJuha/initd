@@ -34,13 +34,14 @@ const APPROVAL: Duration = Duration::from_secs(600);
 const CALLS: usize = 16;
 /// The tools of a shared tab. The CLIs run them without a question of their
 /// own, because initd decides about each call.
-pub(crate) const TOOLS: [&str; 6] = [
+pub(crate) const TOOLS: [&str; 7] = [
     "inspect",
     "screenshot",
     "navigate",
     "click",
     "type",
     "scroll",
+    "answer_dialog",
 ];
 type Answer = Result<String, String>;
 
@@ -49,10 +50,28 @@ type Answer = Result<String, String>;
 pub enum Action {
     Inspect,
     Screenshot,
-    Navigate { url: String },
-    Click { selector: String },
-    Type { selector: String, text: String },
-    Scroll { x: i32, y: i32 },
+    Navigate {
+        url: String,
+    },
+    Click {
+        selector: String,
+    },
+    Type {
+        selector: String,
+        text: String,
+    },
+    Scroll {
+        x: i32,
+        y: i32,
+    },
+    #[serde(rename = "answer_dialog")]
+    AnswerDialog {
+        dialog: u64,
+        accept: bool,
+        /// Only for a prompt.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
 }
 
 impl Action {
@@ -80,7 +99,12 @@ impl Action {
                 x.unsigned_abs() <= 10_000 && y.unsigned_abs() <= 10_000,
                 "Scroll by up to 10000 pixels"
             ),
-            _ => {}
+            Self::AnswerDialog { accept, text, .. } => ensure!(
+                text.as_ref()
+                    .is_none_or(|text| *accept && text.len() <= 4096 && !text.contains('\0')),
+                "Only a prompt that you accept takes a text"
+            ),
+            Self::Inspect | Self::Screenshot => {}
         }
         Ok(())
     }

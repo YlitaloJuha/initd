@@ -254,7 +254,10 @@ fn leaving(lab: &mut Lab) -> Result<()> {
                 lab.type_name()?;
                 go(lab, &away);
                 let dialog = lab.asked(case)?;
-                ensure!(dialog.ask == Ask::Leave, "{case}: {dialog:?}");
+                ensure!(
+                    dialog.ask == Ask::Leave { closes: false },
+                    "{case}: {dialog:?}"
+                );
                 ensure!(dialog.from == page, "{case}: {dialog:?}");
                 // It is only a question. The page goes on behind it.
                 lab.page("return 1")?;
@@ -295,6 +298,7 @@ fn leaving(lab: &mut Lab) -> Result<()> {
         for close in [false, true] {
             ensure!(!lab.view.may_close(), "closed without a question");
             let dialog = lab.asked("closing")?;
+            ensure!(dialog.ask == Ask::Leave { closes: true }, "{dialog:?}");
             lab.view
                 .answer(dialog.id, if close { Said::Yes } else { Said::No });
             let closes = lab.wait("", Duration::from_millis(300), |e| {

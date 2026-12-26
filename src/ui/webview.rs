@@ -52,14 +52,17 @@ pub(super) enum Ask {
         default: String,
     },
     /// The page has something unsaved.
-    Leave,
+    Leave {
+        /// The user closes its tab.
+        closes: bool,
+    },
     SignIn {
         /// Nobody on the way can read the password.
         secure: bool,
         /// The one before was wrong.
         again: bool,
     },
-    #[cfg_attr(windows, expect(dead_code))]
+    #[cfg_attr(all(windows, not(test)), expect(dead_code))]
     Files {
         many: bool,
         folders: bool,
@@ -73,6 +76,10 @@ impl Ask {
     /// it has an answer.
     pub(super) fn is_message(&self) -> bool {
         matches!(self, Self::Alert | Self::Confirm | Self::Prompt { .. })
+    }
+    /// Agents get this one in place of the page.
+    pub(super) fn blocks(&self) -> bool {
+        self.is_message() || matches!(self, Self::Leave { .. })
     }
 }
 

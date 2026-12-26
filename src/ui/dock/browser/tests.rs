@@ -1,6 +1,8 @@
 //! An agent's action on a page and a site where a password was entered. There
 //! is no web view here, so each test plays its part. Every test has its own
 //! site, because all tabs share the locks.
+mod dialogs;
+
 use super::*;
 use crate::browser_tools::Asked;
 use crate::shared::access::Rights;
@@ -34,6 +36,8 @@ fn every_action() -> Vec<Task> {
             | Task::Click { .. }
             | Task::Type { .. }
             | Task::Scroll { .. } => {}
+            // It needs an open dialog. See `dialogs`.
+            Task::AnswerDialog { .. } => {}
         }
     }
     all
