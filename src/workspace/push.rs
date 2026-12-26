@@ -232,7 +232,10 @@ impl Way {
         };
         let asked = ["ls-remote", "--get-url", "--"];
         let remotes = git.read(&["remote"], 10)?;
-        let listed = remotes.lines().any(|name| name == remote);
+        // Git does not list one that is a file in `.git/remotes` or `.git/branches`, as was usual
+        // long ago. It knows no address by such a name.
+        let listed = remotes.lines().any(|name| name == remote)
+            || git.read(&["remote", "get-url", "--", remote], 10).is_ok();
         let (mut ask, address) = (remote.to_owned(), remote);
         let address = if listed {
             let from = line(git, &["remote", "get-url", "--", address])?;
@@ -893,6 +896,17 @@ mod tests {
         }
         assert!(shop.why().contains("several push addresses"));
         shop.git(&["remote", "remove", "work"])?;
+        // Git still pushes to all addresses in such a file, and does not list the remote.
+        let old = shop.root.join(".git/remotes");
+        fs::create_dir(&old)?;
+        fs::write(old.join("old"), "URL: ../server\nURL: ../fork\n")?;
+        shop.git(&["config", "branch.main.remote", "old"])?;
+        assert!(shop.why().contains("old has several push addresses"));
+        fs::write(old.join("old"), "URL: ../fork\n")?;
+        let plan = shop.plan();
+        assert_eq!((&*plan.place(), &*plan.address), ("old/main", "../fork"));
+        fs::remove_file(old.join("old"))?;
+        shop.git(&["config", "--unset", "branch.main.remote"])?;
         assert!(shop.why().contains("This repository has no remote."));
         Ok(())
     }
@@ -919,6 +933,16 @@ mod tests {
         assert!(matches!(shop.push(plan)?, Done::Pushed { .. }));
         assert!(shop.on_server("fix").is_some());
         shop.git(&["config", "--unset", instead])?;
+
+        // The settings can also bring the token, and a server can repeat it.
+        let instead = format!("url.ssh://{token}@git.example.com/.insteadOf");
+        shop.git(&["config", &instead, "work:"])?;
+        shop.git(&["config", "branch.fix.pushRemote", "work:shop"])?;
+        shop.git(&["config", "initd.server", &format!("no {token}")])?;
+        let why = shop.why();
+        assert!(why.contains("no •••") && !why.contains(&token), "{why}");
+        shop.git(&["config", "--unset", &instead])?;
+        shop.git(&["config", "--unset", "initd.server"])?;
 
         // Only a push goes elsewhere. Git cannot be asked where, so initd refuses.
         shop.git(&["config", "branch.fix.pushRemote", "../server"])?;
@@ -967,6 +991,38 @@ mod tests {
         );
         assert_eq!(shop.on_server("main"), before);
         assert_eq!(fixture_git(&shop.dir.join("fork"), &["branch"])?, "");
+        Ok(())
+    }
+
+    /// The check can take minutes, and both sides go on meanwhile.
+    #[test]
+    fn what_comes_during_the_check_is_neither_sent_nor_overwritten() -> Result<()> {
+        let shop = Shop::new()?;
+        shop.pushed();
+        let shown = shop.commit("shown")?;
+        let order = shop.order(shop.plan());
+        let mine: Check = |root, _, _, _| {
+            fixture_git(root, &["commit", "-q", "--allow-empty", "-m", "later"])?;
+            Ok(Report::default())
+        };
+        let done = push_with(&order, own_git::shell(), Some(mine), &false.into())?;
+        assert!(matches!(done, Done::Pushed { .. }), "{done:?}");
+        assert_eq!(shop.on_server("main"), Some(shown));
+
+        let order = shop.order(shop.plan());
+        let theirs: Check = |root, _, _, _| {
+            let args = ["commit-tree", "-p", "HEAD~1", "-m", "theirs", "HEAD^{tree}"];
+            let id = fixture_git(root, &args)?;
+            fixture_git(root, &["push", "-q", "../server", &format!("{id}:main")])?;
+            fixture_git(root, &["branch", "theirs", &id])?;
+            Ok(Report::default())
+        };
+        let done = push_with(&order, own_git::shell(), Some(theirs), &false.into())?;
+        assert!(matches!(done, Done::Refused(_)), "{done:?}");
+        assert_eq!(
+            shop.on_server("main"),
+            Some(shop.git(&["rev-parse", "theirs"])?)
+        );
         Ok(())
     }
 

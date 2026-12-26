@@ -476,6 +476,8 @@ fn a_plugin_that_changed_since_the_user_looked_is_not_installed() -> Result<()> 
     };
     assert!(matches!(&now.source, Source::Folder(dir) if dir.ends_with("sly")));
     assert!(!now.find.is_empty());
+    // Also when there were no details to compare.
+    assert!(refused(run(&review(named(&plugins, "notes"), None))));
     f.offer(serde_json::json!([]));
     // Other files in the same folder, of the plugin or of one that it needs.
     let market = f.path().join("market");

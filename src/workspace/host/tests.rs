@@ -790,6 +790,18 @@ mod with_tools {
         order.title = "--title \"@file\" \u{1f600}".into();
         order.text = "@/etc/passwd\n`$(id)`".into();
         order.draft = true;
+        // Only a place that the page names, and never into itself.
+        let mut elsewhere = order.clone();
+        elsewhere.into.name = "acme/other".into();
+        let own = Order {
+            into: order.page.into[1].clone(),
+            base: order.plan.name.clone(),
+            ..order.clone()
+        };
+        for (odd, why) in [(elsewhere, "somewhere else"), (own, "into itself")] {
+            let error = create(&odd, &NO).unwrap_err().to_string();
+            assert!(error.contains(why), "{error}");
+        }
         let Done::Made(made) = create(&order, &NO)? else {
             panic!("it was created");
         };
@@ -828,6 +840,39 @@ mod with_tools {
         let error = create(&order, &NO).unwrap_err().to_string();
         assert!(error.contains("has changed"), "{error}");
         assert_eq!(sent(&tool).len(), 1);
+        Ok(())
+    }
+
+    /// `gh auth switch` in a terminal, after the person has read who it is from.
+    #[test]
+    fn nothing_is_created_from_another_account_than_the_one_shown() -> Result<()> {
+        for (kind, address, name) in [
+            (Kind::GitHub, "git@github.com:mira/shop.git", "login"),
+            (Kind::GitLab, "git@gitlab.com:mira/shop.git", "username"),
+        ] {
+            let shop = Shop::new(address, "fix")?;
+            let mut order = order(shop.plan()?, shop.look(Tools::default())?);
+            let host = order.page.host.clone();
+            let who = format!("GET {host} user");
+            let answers = ["mira", "work"].map(|who_is| (&*who, 0, json!({ name: who_is })));
+            let tool = shop.tool("tool", &[&host], answers.into())?;
+            let api = Api {
+                kind,
+                tool: tool.clone(),
+                host,
+                env: vec![],
+                patience: 60,
+            };
+            order.page.account = api.account(&NO);
+            assert_eq!(order.page.account, "mira");
+            order.page.api = Some(api);
+            let error = create(&order, &NO).unwrap_err().to_string();
+            assert_eq!(
+                error,
+                "It would be from work now, not from mira. Look again first."
+            );
+            assert!(sent(&tool).is_empty());
+        }
         Ok(())
     }
 

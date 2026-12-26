@@ -163,6 +163,14 @@ impl State {
         }
     }
 
+    /// The user turns to something else. A page that they opened and that is
+    /// still on its way gets no keyboard either.
+    fn elsewhere(&self) {
+        self.held.set(true);
+        self.by_user.set(false);
+        self.users.take();
+    }
+
     /// What the user types next must not land where an agent wants it.
     fn take_keyboard(&self, view: &WKWebView) {
         self.held.set(true);
@@ -789,13 +797,13 @@ fn heard(view: &WKWebView, state: &State, event: &NSEvent) -> bool {
     let key = event.r#type() == NSEventType::KeyDown;
     if !key {
         let at = view.convertPoint_fromView(event.locationInWindow(), None);
-        let inside = view.mouse_inRect(at, view.bounds());
-        if inside {
+        if view.mouse_inRect(at, view.bounds()) {
             state.lead.end();
             state.by_hand();
+            state.held.set(false);
+        } else {
+            state.elsewhere();
         }
-        // Once the user is elsewhere, the page may not select a field of its own.
-        state.held.set(!inside);
     }
     if !holds_keyboard(view) {
         return false;
@@ -1093,7 +1101,7 @@ impl WebView {
         }
         // Without the keyboard, the page gets nothing any more, and cannot take it back.
         let state = self.delegate.ivars();
-        state.held.set(true);
+        state.elsewhere();
         state.choosing(false);
     }
 
@@ -1110,11 +1118,10 @@ impl WebView {
     /// it gets what the user is typing.
     pub(in crate::ui) fn before_agent(&self) {
         let state = self.delegate.ivars();
+        state.elsewhere();
         state.take_keyboard(&self.view);
         state.agent.set(Agent::Acts);
         state.pressed.set(None);
-        state.by_user.set(false);
-        state.users.take();
     }
 
     /// The user opens the next address. The page on show gets no keyboard for

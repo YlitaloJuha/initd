@@ -354,8 +354,13 @@ fn find(text: &[u8], lines: Option<&Regex>, locks: bool) -> Vec<Find> {
                     }
                     HEADER => random(bytes) && !PLACEHOLDER.is_match(bytes),
                     "AWS access key ID" => !bytes.ends_with(b"EXAMPLE") && !filler(bytes),
-                    // Names of styles and branches can begin like one.
-                    "OpenAI key" => random(bytes) && bytes.iter().any(u8::is_ascii_uppercase),
+                    // Names of styles and branches can begin like one. Others who use the form
+                    // have one long hexadecimal number.
+                    "OpenAI key" => {
+                        let last = bytes.rsplit(|b| *b == b'-').next().unwrap_or_default();
+                        let number = last.len() >= 32 && last.iter().all(u8::is_ascii_hexdigit);
+                        random(bytes) && (number || bytes.iter().any(u8::is_ascii_uppercase))
+                    }
                     _ => !filler(bytes),
                 };
                 if real {
@@ -442,6 +447,11 @@ pub(crate) mod tests {
         }
         for line in fine {
             assert_eq!(shown(super::text(line.as_bytes())), [""; 0], "{line}");
+        }
+        // Others give out keys in the form of OpenAI, in small letters only.
+        for start in ["sk", "sk-or-v1"] {
+            let key = format!("{start}-{}", "3f9a1c7e5b2d4046".repeat(2));
+            assert_eq!(shown(super::text(key.as_bytes())), ["1 OpenAI key"]);
         }
         for line in [
             // In parts, because the stricter script for this repository stops on them.

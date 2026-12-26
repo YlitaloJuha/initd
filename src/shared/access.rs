@@ -389,8 +389,13 @@ mod tests {
         assert!(!mine.may_follow("https://start.test/", "http://start.test/next"));
     }
 
+    /// A password on a local page ends the answer for local pages in every
+    /// session, so tests about that answer run one after the other.
+    static LOCAL: Mutex<()> = Mutex::new(());
+
     #[test]
     fn one_answer_covers_all_local_pages_and_nothing_else() {
+        let _alone = LOCAL.lock().unwrap_or_else(PoisonError::into_inner);
         let provider = Provider::Claude;
         let mut mine = agent("local", provider, "manual");
         let local = [
@@ -462,6 +467,7 @@ mod tests {
 
     #[test]
     fn a_password_ends_every_answer_for_its_site() {
+        let _alone = LOCAL.lock().unwrap_or_else(PoisonError::into_inner);
         for provider in BOTH {
             for address in [
                 "https://accounts.ends-here.test/",

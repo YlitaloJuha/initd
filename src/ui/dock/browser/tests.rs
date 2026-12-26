@@ -398,9 +398,45 @@ fn agents_do_nothing_while_the_user_chooses_a_login() {
 #[test]
 fn a_page_still_loading_does_not_lend_its_name_to_the_one_on_show() {
     let mut tab = Tab::on("https://on-show.test/");
+    tab.send(Event::Loading(true));
+    let asked = tab.ask(Task::Inspect);
+    assert!(asked.answer().unwrap_err().contains("finish loading"));
+    tab.send(Event::Loading(false));
     // WebKit names the next page as soon as it starts to load.
-    tab.send(Event::Source("https://coming-next.test/".into()));
+    let next = "https://coming-next.test/";
+    tab.send(Event::Source(next.into()));
     assert_eq!(tab.browser.site(), Some(site("https://on-show.test/")));
+    // An answer for the next one says nothing about this one.
+    access::allow(&tab.session, Provider::Claude, Place::of(next).unwrap());
+    let asked = tab.ask(Task::Inspect);
+    assert!(asked.answer().unwrap_err().contains("finish loading"));
+}
+
+#[test]
+fn a_page_that_does_not_answer_the_check_gives_an_agent_nothing() {
+    let ago = |secs| Instant::now().checked_sub(Duration::from_secs(secs));
+    let long = ago(2).expect("a machine that has just started");
+    let steps: [fn(Instant) -> Step; 3] = [Step::Check, Step::Probe, |at| {
+        Step::CheckAgain(at, Ok("what was read".into()))
+    }];
+    for step in steps {
+        let mut tab = Tab::on("https://no-answer.test/");
+        let asked = tab.allow(Task::Inspect);
+        tab.browser.running.as_mut().unwrap().step = step(long);
+        tab.tend();
+        assert!(asked.answer().unwrap_err().contains("did not answer"));
+        assert_eq!(tab.step(), "none");
+    }
+}
+
+#[test]
+fn an_agent_waits_while_the_user_marks_the_page() {
+    let mut tab = Tab::on("https://marks-page.test/");
+    tab.browser.capture = Some(1);
+    for action in every_action() {
+        let asked = tab.allow(action);
+        assert!(asked.answer().unwrap_err().contains("annotating"));
+    }
 }
 
 #[test]
@@ -453,6 +489,11 @@ fn session_access_reads_until_it_is_removed_and_clicks_always_ask() {
             }
         }
     }
+    // An answer for the session that the question did not offer is no answer.
+    let asked = tab.ask(every_action().remove(3));
+    tab.look(json!({"kind":"button", "label":"Pay"}));
+    tab.say(Said::ApproveSession);
+    assert!(asked.answer().unwrap_err().contains("declined"));
     // The other agent and another session are asked for themselves.
     let _asked = tab.ask(Task::Inspect);
     assert_eq!(tab.step(), "check");

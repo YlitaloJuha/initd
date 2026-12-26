@@ -550,6 +550,15 @@ impl Api {
         Ok(Some(visible(own_git::readable(&text).trim(), &['\n'])))
     }
 
+    /// Who the tool is signed in as. Some tokens may not ask this. Then nobody is named.
+    fn account(&self, stop: &AtomicBool) -> String {
+        let who = self.call("GET", "user", None, stop).unwrap_or_default();
+        text(match self.kind {
+            Kind::GitHub => &who["login"],
+            _ => &who["username"],
+        })
+    }
+
     /// Both tools take the same options.
     fn call(
         &self,
@@ -899,15 +908,7 @@ pub(crate) fn look(look: &Look, stop: &AtomicBool) -> Result<Page> {
         }
     }
     if let Some(api) = &page.api {
-        // Some tokens may not ask this. Then nobody is named.
-        let who = api.call("GET", "user", None, stop).unwrap_or_default();
-        page.account = text(
-            &who[if kind == Kind::GitHub {
-                "login"
-            } else {
-                "username"
-            }],
-        );
+        page.account = api.account(stop);
         match find(api, &page.into, &page.repo, &plan.name, stop) {
             Ok(found) => page.found = found,
             Err(e) => page.trouble = Some(e.to_string()),
@@ -1238,6 +1239,13 @@ fn create_with(order: &Order, check: Option<Check>, stop: &AtomicBool) -> Result
     ensure!(
         push::stands(plan, stop)?,
         "The branch on the server has changed. Look again first."
+    );
+    // Another account can be chosen in a terminal at any time.
+    let who = api.account(stop);
+    ensure!(
+        who.is_empty() || page.account.is_empty() || who == page.account,
+        "It would be from {who} now, not from {}. Look again first.",
+        page.account
     );
     let made = match api.kind {
         Kind::GitHub => github::create(api, order, stop),

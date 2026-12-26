@@ -25,7 +25,7 @@ const RISE: f32 = 6.;
 /// How dark the window behind a dialog gets, of 255.
 const DIM: u8 = 100;
 /// Longer than the time between the clicks of a double-click.
-const PAUSE: f64 = 0.4;
+pub(in crate::ui) const PAUSE: f64 = 0.4;
 /// Farther than the second one lands from the first.
 const NEAR: f32 = 24.;
 /// The longest a key is down before it repeats.
@@ -459,11 +459,15 @@ struct Guard {
     /// It takes no click before this, and no key.
     clicks: f64,
     keys: f64,
+    /// What waits for the next frame came while this one drew the question, however long it took.
+    new: bool,
     /// Whether that is only for clicks near the last one.
     near: bool,
     /// The keys that were down when the question changed.
     down: Vec<Down>,
     pressed: Option<(f64, Pos2)>,
+    /// A button went down on another question, and is still down.
+    begun: bool,
     /// What came after an answer in the same frame.
     later: Vec<Event>,
 }
@@ -493,6 +497,10 @@ pub(in crate::ui) fn watch(ctx: &Context, input: &mut RawInput) {
     let now = input.time.unwrap_or_else(|| ctx.input(|i| i.time));
     with(ctx, |stage| {
         let guard = &mut stage.guard;
+        if std::mem::take(&mut guard.new) {
+            guard.clicks = guard.clicks.max(now.next_up());
+            guard.keys = guard.keys.max(now.next_up());
+        }
         let mut events = std::mem::take(&mut guard.later);
         events.append(&mut input.events);
         // One answer in a frame. The next is for what stands there then.
@@ -504,6 +512,15 @@ pub(in crate::ui) fn watch(ctx: &Context, input: &mut RawInput) {
             ctx.request_repaint();
         }
         events.retain(|event| guard.hears(event, now));
+        let released = |event: &Event| matches!(event, Event::PointerButton { pressed: false, .. });
+        if guard.begun
+            && let Some(n) = events.iter().position(released)
+            && let Event::PointerButton { pos, .. } = events[n]
+        {
+            // To egui a button that goes up elsewhere is no click.
+            guard.begun = false;
+            events.insert(n, Event::PointerMoved(pos + vec2(NEAR, 0.)));
+        }
         input.events = events;
     });
 }
@@ -535,8 +552,14 @@ impl Guard {
             return;
         }
         let replaced = self.question.is_some() || unasked;
+        // It came with the answer, and was for the same question.
+        self.later
+            .retain(|event| !answers(event) && !presses(event));
+        self.begun = self.question.is_some() && ctx.input(|i| i.pointer.any_down());
         self.question = question;
         let time = ctx.input(|i| i.time);
+        let mut down = std::mem::take(&mut self.down);
+        down.retain(|down| down.held && time - down.heard < REPEAT);
         self.down = ctx.input(|i| {
             let down = ANSWERS.into_iter().filter(|key| i.key_down(*key));
             // Escape twice closes two things.
@@ -544,7 +567,11 @@ impl Guard {
             down.map(|key| Down::new(key, time, time + twice(key)))
                 .collect()
         });
+        // One that went down in the pause is unknown to egui.
+        down.retain(|old| self.down.iter().all(|new| new.key != old.key));
+        self.down.extend(down);
         self.near = !replaced;
+        self.new = replaced && question.is_some();
         if question.is_none() {
             // Whatever is behind it hears everything at once.
             (self.clicks, self.keys) = (time, time);
@@ -552,6 +579,7 @@ impl Guard {
         }
         if replaced {
             (self.clicks, self.keys) = (time + PAUSE, time + PAUSE);
+            ctx.request_repaint();
         } else {
             // The second click of a double-click on what has opened it.
             self.clicks = self.pressed.map_or(time, |(pressed, _)| pressed + PAUSE);

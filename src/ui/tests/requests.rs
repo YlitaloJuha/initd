@@ -1,5 +1,5 @@
 //! Pull requests in the Push view, with stand-ins for the tools and a folder for the server.
-use super::commit_files::{now, place, press};
+use super::commit_files::{now, place, press, twice};
 use super::commits::{SIZE, wait_for};
 use super::pushes::served;
 use super::*;
@@ -486,8 +486,8 @@ fn a_key_in_the_text_stays_here_until_the_person_agrees() -> Result<()> {
     wait_for(&mut app, &ctx, "Create pull request");
     fill(&mut app, &ctx, "Title", &format!(" {}", token("01")));
     fill(&mut app, &ctx, "Description", &format!("\n{}", token("02")));
-    press(&mut app, &ctx, SIZE, "Create pull request");
-    let out = wait_for(&mut app, &ctx, held);
+    let out = twice(&mut app, &ctx, "Create pull request", "Create anyway");
+    label_pos(&out, held);
     label_pos(&out, "title   GitHub token");
     label_pos(&out, "description, line 2   GitHub token");
     label_pos(&out, "Create anyway");

@@ -290,6 +290,19 @@ pub(super) fn server_links(report: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// Such as when initd was started from a hook.
+    #[test]
+    fn the_environment_of_initd_never_names_another_repository() -> Result<()> {
+        let stop = AtomicBool::new(false);
+        let git = OwnGit::new(Path::new("."), vec![], &stop)?;
+        let cmd = git.command(&["status"]);
+        for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+            let gone = (std::ffi::OsStr::new(name), None);
+            assert!(cmd.get_envs().any(|env| env == gone), "{name}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn no_sign_in_is_left_in_a_report_or_an_address() {
         for (address, secret) in [

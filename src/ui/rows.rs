@@ -213,7 +213,8 @@ impl<'a> Line<'a> {
         let mut resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         if let End::Web(page) = end {
             resp = resp.on_hover_text(page);
-            if resp.clicked() {
+            // The second click of a double-click was for what stood here before.
+            if resp.clicked() && !repeated(ui) {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(page));
             }
         }

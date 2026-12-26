@@ -1250,7 +1250,8 @@ mod tests {
             std::io::copy(&mut std::io::repeat(0x55).take(129 << 20), &mut file).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
         drop(file);
-        assert!(fs2::available_space(&volume)? < 4096);
+        // One block can be left, which no file gets.
+        assert!(fs2::available_space(&volume)? <= 4096);
         resume.send(())?;
         // A metadata-only rename may still succeed on a full filesystem.
         let result = store.finish(&mut desk);

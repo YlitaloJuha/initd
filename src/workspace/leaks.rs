@@ -184,6 +184,8 @@ fn log(root: &Path, env: &Env, ids: &[String]) -> Result<(Command, Stdio)> {
         .args(["-c", "core.quotePath=false"])
         .args(["-c", "log.showRoot=true"])
         .args(["-c", "diff.suppressBlankEmpty=false"])
+        // With one file alone it would go on below the earlier name, and call nothing new.
+        .args(["-c", "log.follow=false"])
         .args(["log", "--no-walk=unsorted", "--stdin"])
         .args(["--encoding=UTF-8", "--no-color", "--no-notes"])
         .args(["--no-show-signature", "--no-ext-diff", "--no-textconv"])
@@ -217,7 +219,9 @@ fn read(
         let (mut git, input) = log(root, env, ids)?;
         // Without a line around each change, Git 2.54 can count wrong at the end of a merged
         // file. Three show where a private key begins whose other lines changed.
-        git.args(["--format=%x00%H%x00%B%x00", "-p", "--unified=3", "--text"])
+        // The raw rows name what a merge only moved, which has no patch.
+        git.args(["--format=%x00%H%x00%B%x00", "--raw", "-p"])
+            .args(["--unified=3", "--text"])
             .args([
                 "--inter-hunk-context=0",
                 "--src-prefix=a/",
@@ -427,6 +431,16 @@ impl Reader {
             self.file = name.strip_prefix("b/").unwrap_or(&name).into();
         } else if self.line.starts_with(b"@@") {
             self.lines(out)?;
+        } else if let Some(row) = self.line.strip_prefix(b"::") {
+            // Of a merge: one letter for each parent, a tab and the new name.
+            let mut row = row.splitn(2, |b| *b == b'\t');
+            let how = row.next().and_then(|row| row.rsplit(|b| *b == b' ').next());
+            let moved = how.is_some_and(|how| how.contains(&b'R'));
+            let file = row.next().map(named).unwrap_or_default();
+            if moved && scan::renamed("", &file) {
+                let part = Part::Moved(self.commit.clone(), file);
+                self.found.push_back(part);
+            }
         } else if self.line.starts_with(b"Binary files ") {
             // The other commits are still read.
             let file = visible(&self.file, &[]);
@@ -673,6 +687,7 @@ mod tests {
                 ("diff.mnemonicPrefix", "true"),
                 ("diff.interHunkContext", "9"),
                 ("diff.suppressBlankEmpty", "true"),
+                ("log.follow", "true"),
                 ("log.showRoot", "false"),
                 ("log.diffMerges", "off"),
                 ("color.ui", "always"),
@@ -977,18 +992,56 @@ mod tests {
             format!("id_rsa:1 {FILE}"),
         ];
         assert_eq!(shop.found("HEAD~1..HEAD")?, moved);
+        // One file alone too, whatever Git is set to follow.
+        shop.git(&["mv", "id_rsa", "id_ed25519"])?;
+        shop.git(&["mv", "a.p12", "b"])?;
+        shop.commit("Another name")?;
+        assert_eq!(shop.found("HEAD~1..HEAD")?, [""; 0]);
+        shop.git(&["mv", "b", "a.p12"])?;
+        shop.commit("Back")?;
+        assert_eq!(shop.found("HEAD~1..HEAD")?, [format!("a.p12:1 {FILE}")]);
         // From one folder to another it is the same file.
         shop.write("web/x", "1\n")?;
         shop.git(&["mv", ".env", "web/.env"])?;
         shop.commit("Folder")?;
         assert_eq!(shop.found("HEAD~1..HEAD")?, [""; 0]);
-        let first = shop.check("HEAD~2")?.leaks.remove(0).id;
+        let first = shop.check("HEAD~4")?.leaks.remove(0).id;
         shop.write("a.p12", [1, 0, 9, 9])?;
         shop.commit("New key")?;
         let report = shop.check("HEAD~1..HEAD")?;
         assert_eq!(rows(&report), [format!("a.p12:1 {FILE}")]);
         // What was no secret about the old one says nothing about this one.
         assert_ne!(report.leaks[0].id, first);
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_that_only_a_merge_moved_counts_like_a_new_file() -> Result<()> {
+        let shop = Shop::new()?;
+        shop.write("conf", "PORT=1\nDB_PASSWORD=made-up1\n")?;
+        shop.write("a", "1\n")?;
+        shop.commit("Start")?;
+        shop.git(&["switch", "-qc", "side"])?;
+        shop.write("b", "1\n")?;
+        shop.git(&["mv", "a", "id_rsa"])?;
+        shop.commit("Side")?;
+        shop.git(&["switch", "-q", "main"])?;
+        shop.write("c", "1\n")?;
+        shop.commit("Main")?;
+        shop.git(&["merge", "-q", "--no-commit", "--no-ff", "side"])?;
+        shop.git(&["mv", "conf", ".env"])?;
+        shop.commit("Merge")?;
+        // What a side moved is found in its own commit.
+        let merge = [shop.git(&["rev-parse", "HEAD"])?];
+        let report = commits(&shop.root, &merge, &Fine::default(), &false.into())?;
+        let found = [
+            ".env:2 password or token",
+            ".env:1 a file that usually holds a key or password",
+        ];
+        assert_eq!(
+            (rows(&report), report.unread.len()),
+            (found.map(str::to_owned).into(), 0)
+        );
         Ok(())
     }
 

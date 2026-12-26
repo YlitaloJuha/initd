@@ -317,7 +317,7 @@ fn a_running_push_holds_back_what_would_get_in_its_way() -> Result<()> {
     label_pos(&out, "Off while a push runs in this folder.");
 
     assert!(!app.ready_to_exit());
-    app.dialog = Dialog::Closing;
+    commit_files::closing(&mut app, &ctx);
     press(&mut app, &ctx, SIZE, "Stop the push");
     wait_while(&mut app, &ctx, |app| !app.ready_to_exit());
     let said = "Not on the server yet. It may still arrive.";

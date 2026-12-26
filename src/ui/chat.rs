@@ -11,6 +11,8 @@ struct Keyboard {
     enter: bool,
     was_here: bool,
     here: bool,
+    /// The requests in front have only just changed. A click was meant for what stood there before.
+    early: bool,
 }
 
 impl Keyboard {
@@ -279,7 +281,7 @@ fn provider_request(
         no.request_focus();
         return None;
     }
-    if no.clicked() || typing && ui.input(|i| i.key_pressed(Key::Enter)) {
+    let reply = if no.clicked() || typing && ui.input(|i| i.key_pressed(Key::Enter)) {
         Some(if told.is_empty() {
             Reply::Decline
         } else {
@@ -293,7 +295,30 @@ fn provider_request(
         Some(Reply::ApproveSession)
     } else {
         None
+    };
+    // `was_here` already keeps a key from the wrong request.
+    let key = ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space));
+    reply.filter(|_| key || !keyboard.early)
+}
+
+/// The requests in front of the user, and when they came there.
+#[derive(Clone, Default)]
+struct Front(Vec<(usize, Provider, u64)>, f64, bool);
+
+/// Whether they are other ones than a moment ago.
+fn just_changed(ctx: &Context, front: Vec<(usize, Provider, u64)>) -> bool {
+    let id = egui::Id::new("requests in front");
+    let now = ctx.input(|i| i.time);
+    let old: Front = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
+    let new = old.0 != front;
+    let since = if new { now } else { old.1 };
+    // What the frame after it hears came while the first one was drawn, however long that took.
+    let early = new || old.2 || now < since + motion::dialog::PAUSE;
+    if new {
+        ctx.request_repaint();
     }
+    ctx.data_mut(|d| d.insert_temp(id, Front(front, since, new)));
+    early
 }
 
 pub(super) fn mode_button(ui: &mut Ui, icon: Icon, name: &str, active: bool, hint: &str) -> bool {
@@ -1122,6 +1147,12 @@ impl App {
             });
         }
         let mut link = None;
+        let front = BOTH.into_iter().filter_map(|p| {
+            let job = self.jobs.get(&idx).filter(|j| j.route.provider() == p);
+            let job = job.or_else(|| self.background_jobs.get(&(idx, p)))?;
+            Some((idx, p, job.sides[p as usize].requests.front()?.id))
+        });
+        let early = just_changed(ctx, front.collect());
         for p in BOTH {
             if let Some(job) = self
                 .jobs
@@ -1137,6 +1168,7 @@ impl App {
                         enter: std::mem::take(&mut enter),
                         was_here: asked == Some(this),
                         here: false,
+                        early,
                     };
                     let shown = ui.push_id(("request", this), |ui| {
                         let height = max_question_height;

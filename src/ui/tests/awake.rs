@@ -26,7 +26,8 @@ fn a_queue_keeps_the_computer_awake_without_a_gap_until_it_asks_or_ends() -> Res
         });
         assert!(!app.agents_work() && app.desk.sessions[0].queue.len() == 1);
         app.activate(&ctx, 0);
-        let out = settled(&mut app, &ctx, size, 1.);
+        settled(&mut app, &ctx, size, 1.);
+        let out = settled(&mut app, &ctx, size, 1.5);
         click(&mut app, &ctx, size, label_pos(&out, "Deny"));
         until(&mut app, &ctx, |a| {
             awake(a);

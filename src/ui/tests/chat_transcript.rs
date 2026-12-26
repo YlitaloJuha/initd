@@ -1505,7 +1505,8 @@ fn deny_and_allow_answer_the_request_in_front() -> Result<()> {
     {
         let front = app.jobs[&0].sides[1].requests.front();
         assert!(front.is_some_and(|r| r.detail.contains(file)));
-        let out = settled(&mut app, &ctx, size, n as f64);
+        settled(&mut app, &ctx, size, 2. * n as f64);
+        let out = settled(&mut app, &ctx, size, 2. * n as f64 + 1.);
         // No frame after the click, which could already take in the end.
         let at = label_pos(&out, button);
         tap(&mut app, &ctx, size, at, egui::PointerButton::Primary);

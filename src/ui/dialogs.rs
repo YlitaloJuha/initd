@@ -137,10 +137,13 @@ impl App {
         } else if !compact && prompt.is_none() {
             frame = frame.inner_margin(16);
         }
-        #[cfg(any(windows, target_os = "macos"))]
-        let unasked = matches!(dialog, Dialog::SetUp(..));
-        #[cfg(not(any(windows, target_os = "macos")))]
-        let unasked = false;
+        // The system can ask initd to close, such as when the computer shuts down.
+        let unasked = match dialog {
+            Dialog::Closing => true,
+            #[cfg(any(windows, target_os = "macos"))]
+            Dialog::SetUp(..) => true,
+            _ => false,
+        };
         let modal = motion::dialog::Dialog::new(id, question)
             .area(area)
             .frame(frame)

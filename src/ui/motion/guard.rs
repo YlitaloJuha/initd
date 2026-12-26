@@ -85,6 +85,8 @@ const RULES: &[Rule] = &[
             ("plugins/question.rs", 1),
             ("settings.rs", 1),
             ("terminal/find.rs", 1),
+            // How long a request has been in front.
+            ("chat.rs", 1),
             // "Copied" for a moment.
             ("dock/browser.rs", 2),
             ("info.rs", 1),
@@ -115,12 +117,14 @@ const RULES: &[Rule] = &[
             "with_visual_transform",
             "TSTransform",
             "motion::page",
+            "page::{",
+            "page::Slide",
         ],
         instead: "a page of the settings, App::open_page or Sheet::show",
         fine: &[
             // The page itself, and what is behind it.
             ("dialogs.rs", 1),
-            ("sheet.rs", 3),
+            ("sheet.rs", 4),
             // Shadows.
             ("preferences.rs", 1),
             ("stacks/cards.rs", 1),
@@ -133,9 +137,10 @@ const RULES: &[Rule] = &[
         left: &[],
     },
     Rule {
-        find: &["Modal::new"],
+        find: &["egui::Modal", "Modal::new", "Modal {", "Window::new"],
         instead: "motion::dialog::Dialog",
-        fine: &[],
+        // Where a dialog stands.
+        fine: &[("dialogs.rs", 1)],
         left: &[],
     },
 ];

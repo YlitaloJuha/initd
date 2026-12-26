@@ -1,5 +1,5 @@
 //! What looks like a key or password holds a commit and a push. Every key here is made up.
-use super::commit_files::{now, place, press, shop, write};
+use super::commit_files::{now, press, shop, twice, write};
 use super::commits::{SIZE, wait_for};
 use super::*;
 use crate::workspace::fixture_git;
@@ -31,10 +31,8 @@ fn a_commit_with_a_key_waits_for_a_second_button() -> Result<()> {
     let head = || fixture_git(&shop, &["rev-parse", "HEAD"]);
     let before = head()?;
     // The second click of a double-click never agrees to what nobody has read.
-    let button = place(&mut app, &ctx, SIZE, "Commit 1 file");
-    click(&mut app, &ctx, SIZE, button);
-    click(&mut app, &ctx, SIZE, button);
-    let out = wait_for(&mut app, &ctx, HELD);
+    let out = twice(&mut app, &ctx, "Commit 1 file", "Commit anyway");
+    label_pos(&out, HELD);
     label_pos(&out, "price list.txt:2   GitHub token");
     label_pos(&out, "price list.txt:3   GitHub token");
     label_pos(&out, "Commit anyway");
@@ -121,8 +119,8 @@ fn a_key_from_a_hook_is_told_and_then_holds_the_push() -> Result<()> {
     };
     app.open_push(&ctx, shop.clone());
     wait_for(&mut app, &ctx, "New branch on origin   ·   1 commit");
-    press(&mut app, &ctx, SIZE, "Push 1 commit");
-    let out = wait_for(&mut app, &ctx, PUSH_HELD);
+    let out = twice(&mut app, &ctx, "Push 1 commit", "Push anyway");
+    label_pos(&out, PUSH_HELD);
     let id = git(&["rev-parse", "HEAD"])?;
     label_pos(&out, &format!("{}   made.txt:1   GitHub token", &id[..7]));
     label_pos(&out, "Push anyway");

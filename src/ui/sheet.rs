@@ -10,15 +10,15 @@ const MARGIN: f32 = 22.;
 /// Points of the window in one pixel of the picture.
 const CELL: f32 = 3.;
 /// The picture comes a few frames after it was asked for, and with a slow renderer maybe too late
-/// to come in with the page.
-const PATIENCE: f32 = 0.1;
+/// to come in with the page. One slow frame, as the first picture has, is no reason to give up.
+const PATIENCE: (f32, u32) = (0.1, 2);
 
 #[derive(Default)]
 enum Behind {
     #[default]
     Closed,
-    /// For which picture.
-    Waiting(u64),
+    /// For which picture, and for how many frames.
+    Waiting(u64, u32),
     /// Without a picture, the settings are only dimmed, but more.
     Plain(Move),
     /// With the size and the colour of the window when it was taken.
@@ -46,13 +46,10 @@ impl Sheet {
         self.focus = back.is_some();
         self.slide.open(ctx);
         self.list.clear();
-        if !motion::on(ctx) {
-            // The page is there before a picture could be.
-            self.behind = Behind::Plain(Move::resting(1.));
-        } else if matches!(self.behind, Behind::Closed) {
+        if matches!(self.behind, Behind::Closed) {
             // Otherwise the last page is still on its way out, and so is the picture.
             self.asked += 1;
-            self.behind = Behind::Waiting(self.asked);
+            self.behind = Behind::Waiting(self.asked, 0);
             let which = egui::UserData::new(self.asked);
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(which));
         }
@@ -106,14 +103,12 @@ impl Sheet {
             return false;
         }
         self.step(ctx);
-        if !self.slide.moving(ctx) {
-            self.list.clear();
-        }
         let since = self.slide.since(ctx);
         let rest = Move::new(ctx, (COME - since).max(0.));
         match &mut self.behind {
             Behind::Closed => {}
-            Behind::Waiting(asked) => {
+            Behind::Waiting(asked, frames) => {
+                *frames += 1;
                 let picture = ctx.input(|i| {
                     i.events.iter().find_map(|event| match event {
                         egui::Event::Screenshot {
@@ -130,14 +125,16 @@ impl Sheet {
                     self.behind = match blurred(&picture, screen, bounds) {
                         Some(picture) => Behind::Picture(
                             ctx.load_texture("settings", picture, egui::TextureOptions::LINEAR),
-                            bounds.size(),
-                            colors().canvas,
+                            self.look.0,
+                            self.look.1,
                             rest,
                         ),
                         None => Behind::Plain(rest),
                     };
-                } else if since > PATIENCE {
+                } else if since > PATIENCE.0 && *frames > PATIENCE.1 {
                     self.behind = Behind::Plain(rest);
+                } else {
+                    ctx.request_repaint();
                 }
             }
             // It would show another size or other colours than the window has now.
@@ -148,6 +145,9 @@ impl Sheet {
             }
             Behind::Plain(_) | Behind::Picture(..) => {}
         }
+        if !self.stands(ctx) {
+            self.list.clear();
+        }
         true
     }
 
@@ -157,12 +157,17 @@ impl Sheet {
         }
     }
 
+    /// Whether the page is still on its way, or the picture is.
+    fn stands(&self, ctx: &Context) -> bool {
+        self.slide.moving(ctx) || matches!(self.behind, Behind::Waiting(..))
+    }
+
     /// Stand in for the settings, which then have to be neither drawn nor used.
     pub fn instead(&self, ui: &Ui, bounds: Rect) -> bool {
         let ctx = ui.ctx();
         let hidden = self.veil(ctx)[0] >= 1.;
         let same = self.look == (bounds.size(), colors().canvas);
-        if !hidden && self.slide.moving(ctx) && same && !self.list.is_empty() {
+        if !hidden && self.stands(ctx) && same && !self.list.is_empty() {
             // Afterwards they are drawn as something that is off.
             let off = lerp(1. ..=ui.visuals().disabled_alpha(), self.veil(ctx)[1]);
             self.list.paint(ui, off);
@@ -175,7 +180,7 @@ impl Sheet {
     fn veil(&self, ctx: &Context) -> [f32; 2] {
         let shown = self.slide.shown(ctx);
         match &self.behind {
-            Behind::Closed | Behind::Waiting(_) => [0.; 2],
+            Behind::Closed | Behind::Waiting(..) => [0.; 2],
             Behind::Plain(more) => [0., more.at(ctx) * shown],
             Behind::Picture(.., more) => [more.at(ctx) * shown, 0.],
         }
