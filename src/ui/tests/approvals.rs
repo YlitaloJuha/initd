@@ -159,6 +159,24 @@ fn the_request_of_the_other_agent_waits_too() -> Result<()> {
     Ok(())
 }
 
+/// The button is still down on Codex's request when the one of Claude above it changes.
+#[test]
+fn a_press_too_early_stays_so_when_the_other_agent_goes_on() -> Result<()> {
+    let claude = vec![approval(1), approval(2)];
+    let (_dir, mut app, ctx) = asked(claude, vec![approval(3), approval(4)])?;
+    let button = label_pos(&next_one(&mut app, &ctx, CODEX), "Allow once");
+    after(&mut app, &ctx, 0.1, mouse(button, true));
+    next_one(&mut app, &ctx, CLAUDE);
+    after(&mut app, &ctx, 0.01, vec![]);
+    after(&mut app, &ctx, 0.5, mouse(button, false));
+    assert_eq!(requests(&mut app, CODEX).len(), 1);
+    after(&mut app, &ctx, 0.5, vec![]);
+    click(&mut app, &ctx, SIZE, button);
+    let left = BOTH.map(|p| requests(&mut app, p).len());
+    assert_eq!(left, [1, 0]);
+    Ok(())
+}
+
 /// The user has gone there with the keyboard, so the key is for what stands there.
 #[test]
 fn a_key_answers_a_new_request_at_once() -> Result<()> {

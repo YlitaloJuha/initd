@@ -335,6 +335,8 @@ fn just_changed(ctx: &Context, requests: Vec<(usize, Provider, u64)>) -> bool {
             requests,
             since: now,
             frame,
+            // The other agent's request may have stayed, with the button down on it.
+            begun: front.begun,
             kept: now + BURST,
             ..Default::default()
         };
