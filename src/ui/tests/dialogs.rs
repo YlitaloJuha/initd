@@ -310,6 +310,32 @@ fn the_keyboard_is_in_the_dialog_at_once_and_back_as_soon_as_it_leaves() -> Resu
 }
 
 #[test]
+fn whoever_does_not_quit_goes_on_writing() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    app.focus_prompt = true;
+    running(&mut app, &ctx, Provider::Claude, working(), 3);
+    let out = rest(&mut app, &ctx);
+    assert_eq!(focused(&out).as_deref(), Some("Message"));
+    let mut input = egui::RawInput {
+        screen_rect: Some(ctx.content_rect()),
+        time: Some(ctx.input(|i| i.time) + FRAME),
+        ..Default::default()
+    };
+    let window = input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+    window.events.push(egui::ViewportEvent::Close);
+    let _ = ctx.run(input, |ctx| app.render(ctx));
+    assert!(app.dialog == Dialog::Closing);
+    rest(&mut app, &ctx);
+    next(&mut app, &ctx, escape());
+    assert!(app.dialog == Dialog::None);
+    rest(&mut app, &ctx);
+    next(&mut app, &ctx, typed("Go on."));
+    assert_eq!(app.desk.session().draft.text, "Go on.");
+    Ok(())
+}
+
+#[test]
 fn a_viewer_keeps_its_picture_until_it_has_left() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     let path = media::store(&app.store.media, image::RgbaImage::new(40, 30))?;
