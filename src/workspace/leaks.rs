@@ -219,8 +219,9 @@ fn read(
         let (mut git, input) = log(root, env, ids)?;
         // Without a line around each change, Git 2.54 can count wrong at the end of a merged
         // file. Three show where a private key begins whose other lines changed.
-        // The raw rows name what a merge only moved, which has no patch.
+        // The raw rows name what a merge only moved, which has no patch, with its earlier names.
         git.args(["--format=%x00%H%x00%B%x00", "--raw", "-p"])
+            .arg("--combined-all-paths")
             .args(["--unified=3", "--text"])
             .args([
                 "--inter-hunk-context=0",
@@ -410,6 +411,7 @@ impl Reader {
         let named = |name| String::from_utf8_lossy(&unquoted(name)).into_owned();
         if self.line.starts_with(b"diff --") {
             self.scan();
+            self.new = true;
             // Only a merge has the name here alone.
             let name = self.line.strip_prefix(b"diff --cc ");
             let name = name.or(self.line.strip_prefix(b"diff --combined "));
@@ -422,8 +424,9 @@ impl Reader {
                 let part = Part::Moved(self.commit.clone(), file);
                 self.found.push_back(part);
             }
-        } else if self.line == b"--- /dev/null" {
-            self.new = true;
+        } else if let Some(name) = self.line.strip_prefix(b"--- ") {
+            // A merge has one of these for each parent.
+            self.new &= name == b"/dev/null";
         } else if let Some(name) = self.line.strip_prefix(b"+++ ") {
             // Git ends a name with a space in it by a tab.
             let name = name.strip_suffix(b"\t").unwrap_or(name);
@@ -432,12 +435,14 @@ impl Reader {
         } else if self.line.starts_with(b"@@") {
             self.lines(out)?;
         } else if let Some(row) = self.line.strip_prefix(b"::") {
-            // Of a merge: one letter for each parent, a tab and the new name.
-            let mut row = row.splitn(2, |b| *b == b'\t');
+            // Of a merge: one letter and then one name for each parent, and the new name. A side
+            // can have moved the file, while the other one changed it.
+            let mut row = row.split(|b| *b == b'\t');
             let how = row.next().and_then(|row| row.rsplit(|b| *b == b' ').next());
-            let moved = how.is_some_and(|how| how.contains(&b'R'));
-            let file = row.next().map(named).unwrap_or_default();
-            if moved && scan::renamed("", &file) {
+            let mut names: Vec<_> = row.map(named).collect();
+            let file = names.pop().unwrap_or_default();
+            let mut sides = how.unwrap_or_default().iter().zip(&names);
+            if sides.any(|(how, from)| *how == b'R' && scan::renamed(from, &file)) {
                 let part = Part::Moved(self.commit.clone(), file);
                 self.found.push_back(part);
             }
@@ -1042,6 +1047,39 @@ mod tests {
             (rows(&report), report.unread.len()),
             (found.map(str::to_owned).into(), 0)
         );
+        Ok(())
+    }
+
+    /// The server can have that change already, and nobody added it in the merge.
+    #[test]
+    fn a_change_in_a_file_that_the_other_side_moved_is_not_new_in_the_merge() -> Result<()> {
+        for (from, to, found) in [
+            ("app.yml", "web/app.yml", ""),
+            (".env", "web/.env", ""),
+            ("a.p12", "b.p12", ""),
+            // Nobody looked for a value without quotes under the earlier name.
+            ("conf", ".env", ".env:9 password or token"),
+        ] {
+            let shop = Shop::new()?;
+            let lines: String = (1..9).map(|n| format!("{n}\n")).collect();
+            shop.write(from, &lines)?;
+            shop.commit("Start")?;
+            shop.git(&["switch", "-qc", "side"])?;
+            fs::create_dir(shop.root.join("web"))?;
+            shop.git(&["mv", from, to])?;
+            shop.commit("Move")?;
+            shop.git(&["switch", "-q", "main"])?;
+            shop.write(from, lines + "DB_PASSWORD=Zq7Rk2Wm9Xc4Vb8N\n")?;
+            shop.commit("Change")?;
+            for (into, other) in [("side", "main"), ("main", "side")] {
+                shop.git(&["switch", "-q", into])?;
+                shop.git(&["merge", "-q", "--no-ff", "--no-edit", other])?;
+                let merge = [shop.git(&["rev-parse", "HEAD"])?];
+                let report = commits(&shop.root, &merge, &Fine::default(), &false.into())?;
+                assert_eq!(rows(&report).join(", "), found, "{to} in {into}");
+                shop.git(&["reset", "-q", "--hard", "HEAD~1"])?;
+            }
+        }
         Ok(())
     }
 
