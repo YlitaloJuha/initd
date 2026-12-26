@@ -7,7 +7,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use std::{
-    collections::{BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque, hash_map::Entry},
     ffi::OsString,
     fs,
     io::{BufRead, Seek, Write},
@@ -158,11 +158,11 @@ fn check(root: &Path, env: &Env, ids: &[String], fine: &Fine, stop: &AtomicBool)
     if done.is_ok() && !near.more && !near.unread.iter().any(hidden) {
         report.leaks.retain(|leak| !file(leak));
         report.leaks.extend(near.leaks.into_iter().filter(file));
-        let at: HashMap<_, _> = ids.iter().zip(0..).collect();
-        report
-            .leaks
-            .sort_by_key(|leak| at.get(&leak.commit).copied());
     }
+    let at: HashMap<_, _> = ids.iter().zip(0..).collect();
+    report
+        .leaks
+        .sort_by_key(|leak| at.get(&leak.commit).copied());
     Ok(report)
 }
 
@@ -252,7 +252,9 @@ fn read(
     stop: &AtomicBool,
     report: &mut Report,
 ) -> Result<()> {
-    let mut seen = HashSet::new();
+    let at: HashMap<_, _> = ids.iter().zip(0..).collect();
+    let at = |leak: &Leak| at.get(&leak.commit).copied();
+    let mut seen = HashMap::new();
     let mut some = |ids: &[String], files: &[String], report: &mut Report| {
         let mut moved = vec![];
         // These are read as new ones, also when another of them is the earlier name.
@@ -288,10 +290,21 @@ fn read(
         };
         let code = process::stream(&mut git, input, until, stop, next, |part| {
             match part {
-                // The same value again in a file is one thing to look at.
-                Part::Found(leak) if !seen.insert((leak.id, leak.text.clone())) => {}
-                Part::Found(_) if report.leaks.len() == scan::MOST => report.more = true,
-                Part::Found(leak) => report.leaks.push(leak),
+                Part::Found(leak) => match seen.entry((leak.id, leak.text.clone())) {
+                    // The same value again in a file is one thing to look at. Files that only
+                    // moved come last, and one of them can have had it first.
+                    Entry::Occupied(n) => {
+                        let first: &mut Leak = &mut report.leaks[*n.get()];
+                        if at(&leak) < at(first) {
+                            *first = leak;
+                        }
+                    }
+                    Entry::Vacant(_) if report.leaks.len() == scan::MOST => report.more = true,
+                    Entry::Vacant(new) => {
+                        new.insert(report.leaks.len());
+                        report.leaks.push(leak);
+                    }
+                },
                 Part::Hidden(what) => report.unread.push(what),
                 Part::Moved(commit, file) => moved.push((commit, file)),
                 Part::Failed(e) => failed = Some(e),
@@ -1344,6 +1357,34 @@ mod tests {
                 "app.conf:31 GitHub token",
             ];
             assert_eq!(found, new, "{more:?}");
+        }
+        Ok(())
+    }
+
+    /// Nothing says it in the first name, and in the last commit it only comes back.
+    #[test]
+    fn a_password_in_a_file_that_moved_away_and_back_is_found_where_it_came_first() -> Result<()> {
+        let lines: String = (1..30).map(|n| format!("line {n}\n")).collect();
+        let text = lines + "password: Zq7Rk2Wm9Xc4Vb8N\n";
+        for back in ["", "more\n"] {
+            let shop = Shop::new()?;
+            shop.commit("Start")?;
+            shop.write("notes.txt", &text)?;
+            shop.commit("Notes")?;
+            let mut ids = vec![];
+            for (from, to) in [
+                ("notes.txt", "a.yml"),
+                ("a.yml", "b.yml"),
+                ("b.yml", "a.yml"),
+            ] {
+                shop.git(&["mv", from, to])?;
+                let more = if ids.len() == 2 { back } else { "" };
+                shop.write(to, text.clone() + more)?;
+                ids.push(shop.commit(to)?);
+            }
+            let report = shop.check("HEAD~4..HEAD")?;
+            assert_eq!(rows(&report), ["a.yml:30 password or token"], "{back:?}");
+            assert_eq!(report.leaks[0].commit, ids[0], "{back:?}");
         }
         Ok(())
     }
