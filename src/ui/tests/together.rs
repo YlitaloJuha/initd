@@ -23,6 +23,17 @@ fn press(app: &mut App, ctx: &Context, key: Key, held: egui::Modifiers) {
     }
 }
 
+// As fast as a hand does it, with some frames in between.
+fn double(app: &mut App, ctx: &Context, at: egui::Pos2) {
+    next(app, ctx, hover(at));
+    for down in [true, false, true, false] {
+        for _ in 0..5 {
+            next(app, ctx, vec![]);
+        }
+        next(app, ctx, vec![primary(at, down)]);
+    }
+}
+
 #[test]
 fn a_menu_does_not_stay_open_behind_a_dialog() -> Result<()> {
     let menus: [(&str, egui::PointerButton, &str); 2] = [
@@ -53,5 +64,31 @@ fn a_menu_does_not_stay_open_behind_a_dialog() -> Result<()> {
             rest(&mut app, &ctx);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn a_double_click_removes_one_waiting_prompt() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    app.sidebar = false;
+    let s = app.desk.session_mut();
+    s.paused = true;
+    for text in ["one", "two", "three", "four"] {
+        s.queue.push_back(Pending::plain(s.order.clone(), text));
+    }
+    let left = |app: &App| {
+        let texts = app.desk.session().queue.iter();
+        texts.map(|p| &*p.draft.text).collect::<Vec<_>>().join(" ")
+    };
+    let out = rest(&mut app, &ctx);
+    let role = egui::accesskit::Role::Button;
+    let at = chat_transcript::controls(&out, role, "Remove from queue")[2];
+    double(&mut app, &ctx, at);
+    assert_eq!(left(&app), "one two four");
+    // One click after the other still takes one after the other.
+    rest(&mut app, &ctx);
+    tap(&mut app, &ctx, SIZE, at, egui::PointerButton::Primary);
+    assert_eq!(left(&app), "one four");
     Ok(())
 }

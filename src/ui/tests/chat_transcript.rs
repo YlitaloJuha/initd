@@ -1285,7 +1285,8 @@ fn change(app: &mut App, ctx: &Context, at: egui::Pos2) -> egui::FullOutput {
     assert!(app.save_at.take().is_none());
     tap(app, ctx, size, at, egui::PointerButton::Primary);
     assert!(app.save_at.take().is_some());
-    render(app, ctx, size, ctx.input(|i| i.time) + 0.13)
+    // The next click is one of its own, and not the second of a double-click.
+    render(app, ctx, size, ctx.input(|i| i.time) + 0.4)
 }
 
 #[test]
