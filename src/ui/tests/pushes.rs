@@ -165,6 +165,16 @@ fn commits_that_the_server_may_have_already_are_not_called_new() -> Result<()> {
     open(&mut app, &ctx);
     let out = wait_for(&mut app, &ctx, "New branch on work   ·   1 commit");
     assert!(!mentions(&out, "at the last fetch"));
+    press(&mut app, &ctx, SIZE, "Close dialog");
+    // One of them, when another branch there has the rest.
+    git(&["push", "-q", "work", "main:base"])?;
+    git(&["merge", "-q", "--no-edit", "work/main"])?;
+    fixture_git(&mate, &["commit", "-q", "--allow-empty", "-m", "More"])?;
+    fixture_git(&mate, &["push", "-q", "origin", "main"])?;
+    open(&mut app, &ctx);
+    let hint = "1 of them was on the server at the last fetch, and it has changed since. \
+                Run git fetch work in a terminal, then look again.";
+    wait_for(&mut app, &ctx, hint);
     Ok(())
 }
 
