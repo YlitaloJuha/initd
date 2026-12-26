@@ -44,6 +44,21 @@ pub(super) fn press(app: &mut App, ctx: &Context, size: [u32; 2], name: &str) ->
     now(app, ctx, size)
 }
 
+/// A double-click whose first half has its answer on the screen before the second one comes.
+pub(super) fn twice(app: &mut App, ctx: &Context, name: &str, answer: &str) -> egui::FullOutput {
+    let (size, button) = (commits::SIZE, egui::PointerButton::Primary);
+    let at = place(app, ctx, size, name);
+    tap(app, ctx, size, at, button);
+    let time = ctx.input(|i| i.time);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !shows(&frame(app, ctx, size, time, vec![]), answer) {
+        assert!(Instant::now() < deadline, "no {answer}");
+        thread::sleep(Duration::from_millis(5));
+    }
+    tap(app, ctx, size, at, button);
+    now(app, ctx, size)
+}
+
 pub(super) fn write(app: &mut App, ctx: &Context, size: [u32; 2], text: &str) {
     press(app, ctx, size, "Commit message");
     frame(app, ctx, size, ctx.input(|i| i.time) + 0.1, typed(text));
