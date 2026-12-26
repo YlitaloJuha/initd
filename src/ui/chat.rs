@@ -332,21 +332,20 @@ fn just_changed(ctx: &Context, requests: Vec<(usize, Provider, u64)>) -> bool {
             requests,
             since: now,
             frame,
-            begun: false,
-            pressed: front.pressed,
             kept: now + BURST,
+            ..Default::default()
         };
         ctx.request_repaint();
     }
     // What the frame after it hears came while the first one was drawn, however long that took.
     let early = frame <= front.frame + 1 || now < front.since + motion::dialog::PAUSE;
     if pressed {
-        // The third click of a triple-click can come after the pause. The clicks of someone
-        // who only began after the request came are for it, however fast they are.
+        // The second click of a double-click can come after the pause. Where the first one came
+        // too early, nobody had read the request.
         let again = |(last, old): (f64, egui::Pos2)| {
             now < last + motion::dialog::PAUSE && at.distance(old) < motion::dialog::NEAR
         };
-        if !front.pressed.is_some_and(again) {
+        if !early && !front.pressed.is_some_and(again) {
             front.kept = 0.;
         }
         front.pressed = Some((now, at));
