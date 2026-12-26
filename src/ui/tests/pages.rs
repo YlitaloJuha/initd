@@ -377,6 +377,12 @@ fn a_held_key_opens_or_closes_a_page_once() -> Result<()> {
             film.after(0.01, vec![key_with(key, false, Default::default())]);
             film.next();
         }
+        // Pressed again, it counts at once.
+        film.app.open_page(CODEX, None, &film.ctx);
+        for down in [true, false, true] {
+            film.after(0.05, vec![key_with(Key::Escape, down, Default::default())]);
+        }
+        assert!(film.app.dialog == Dialog::None);
     }
     Ok(())
 }
@@ -804,6 +810,23 @@ fn a_picture_in_the_old_colors_does_not_stay_behind_a_page() -> Result<()> {
     film.after(0.01, vec![picture]);
     film.rest();
     assert_eq!(behind(&film), None);
+    Ok(())
+}
+
+/// It was drawn for the size before.
+#[test]
+fn what_is_kept_of_the_settings_goes_when_the_window_gets_another_size() -> Result<()> {
+    let left = |film: &Film| film.text("Check for updates daily").unwrap().0;
+    let mut film = Film::new(Dialog::Setup, SIZE)?;
+    let before = left(&film);
+    film.open("Codex");
+    film.next();
+    film.next();
+    assert_eq!(left(&film), before);
+    film.size = SMALL;
+    film.next();
+    let small = left(&Film::new(Dialog::Setup, SMALL)?);
+    assert!(small != before && left(&film) == small);
     Ok(())
 }
 
