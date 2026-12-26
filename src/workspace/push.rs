@@ -495,7 +495,7 @@ fn look_with(root: &Path, want: &Want, env: Env, stop: &AtomicBool) -> Result<Lo
 
     let tips = server.tips.values().map(String::as_str);
     let commits = missing(root, &head, tips.clone(), stop)?;
-    let before = fetched(root, &remote, &server).unwrap_or_default();
+    let before = fetched(&git, &way, &server).unwrap_or_default();
     let old = match commits.is_empty() || before.is_empty() {
         true => 0,
         false => {
@@ -542,12 +542,17 @@ fn contains(root: &Path, head: &str, tip: &str) -> bool {
 }
 
 /// Where branches of the server were at the last fetch that are somewhere else now.
-fn fetched(root: &Path, remote: &str, server: &Server) -> Result<Vec<String>> {
-    let mut git = history::git(root)?;
-    let place = format!("refs/remotes/{remote}/");
-    git.args(["for-each-ref", "--format=%(objectname) %(refname)", &place]);
-    let refs = process::output(&mut git, 10, 16 * 1024 * 1024)?;
-    let refs = String::from_utf8_lossy(&refs);
+fn fetched(git: &OwnGit, way: &Way, server: &Server) -> Result<Vec<String>> {
+    // A push can go to a fork while a fetch asks the original. The same place often has one
+    // address for HTTPS and one for SSH.
+    let from = git.read(&["remote", "get-url", "--", &way.remote], 10)?;
+    let place = |address: &str| known_as(address.trim_end()).replace(':', "/");
+    if place(&from) != place(&way.address) {
+        return Ok(vec![]);
+    }
+    let place = format!("refs/remotes/{}/", way.remote);
+    let format = "--format=%(objectname) %(refname)";
+    let refs = git.read(&["for-each-ref", format, &place], 10)?;
     let refs = refs.lines().filter_map(|line| line.split_once(' '));
     let moved = refs.filter(|(id, name)| {
         let name = name.strip_prefix(&place).unwrap_or_default();
@@ -1355,6 +1360,39 @@ mod tests {
         shop.git(&["switch", "-qc", "else"])?;
         let error = shop.push(plan).unwrap_err().to_string();
         assert!(error.contains("not on fix any more"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_fetch_from_the_same_place_says_what_the_server_had() -> Result<()> {
+        let shop = Shop::new()?;
+        shop.pushed();
+        shop.git(&["fetch", "-q"])?;
+        // A fork that is behind gets the push, and the original has more by now.
+        fixture_git(&shop.dir, &["clone", "-q", "--bare", "server", "fork"])?;
+        shop.commit("theirs")?;
+        shop.git(&["push", "-q", "origin", "main"])?;
+        shop.git(&["config", "remote.origin.pushurl", "../fork"])?;
+        shop.git(&["switch", "-qc", "fix"])?;
+        shop.commit("fix")?;
+        let plan = shop.plan();
+        assert_eq!((subjects(&plan), plan.old), (vec!["fix", "theirs"], 0));
+        // Two addresses of one server, which someone else added to.
+        let server = shop.dir.join("server");
+        fixture_git(&shop.dir, &["clone", "-q", "server", "mate"])?;
+        let mate = shop.dir.join("mate");
+        fixture_git(&mate, &["commit", "-q", "--allow-empty", "-m", "more"])?;
+        fixture_git(&mate, &["push", "-q", "origin", "main"])?;
+        for (key, value) in [
+            ("initd.server", server.to_str().unwrap()),
+            ("remote.origin.url", "https://git.example.com/mira/shop.git"),
+            ("remote.origin.pushurl", "git@git.example.com:mira/shop"),
+        ] {
+            shop.git(&["config", key, value])?;
+        }
+        let plan = shop.plan();
+        let all = vec!["fix", "theirs", "base"];
+        assert_eq!((subjects(&plan), plan.old), (all, 2));
         Ok(())
     }
 
