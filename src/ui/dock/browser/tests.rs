@@ -270,6 +270,33 @@ fn a_session_only_tab_does_not_leave_the_name_of_its_site() {
 }
 
 #[test]
+fn only_a_tab_with_saved_cookies_leaves_the_name_of_a_site_in_several_tabs() {
+    let ending = site("https://netlify.app/");
+    let (url, here) = (
+        "https://several-tabs.netlify.app/",
+        site("https://several-tabs.netlify.app/"),
+    );
+    // An older version of initd closed the whole ending.
+    shared::lock(ending, true);
+    let mut tabs = [Tab::on(url), Tab::on(url), Tab::on(url)];
+    tabs[0].browser.session_cookies = true;
+    let closed = |tabs: &[Tab]| tabs.iter().filter(|t| t.browser.closed().is_some()).count();
+    assert_eq!(closed(&tabs), 3);
+    tabs[0].browser.let_agents_in(&here);
+    assert!(closed(&tabs) == 0 && !shared::kept(&here));
+    // A password there closes the others as well, and leaves no name either.
+    let _asked = tabs[0].allow(Task::Screenshot);
+    tabs[0].check("1");
+    assert!(closed(&tabs) == 3 && !shared::kept(&here));
+    tabs[0].open(url);
+    tabs[0].send(CLEAN);
+    tabs[0].browser.let_agents_in(&here);
+    assert!(closed(&tabs) == 0 && !shared::kept(&here));
+    tabs[1].browser.let_agents_in(&here);
+    assert!(closed(&tabs) == 0 && shared::kept(&here));
+}
+
+#[test]
 fn a_result_that_arrives_after_a_password_is_thrown_away() {
     for action in [Task::Screenshot, Task::Inspect] {
         let mut tab = Tab::on("https://late-result.test/");

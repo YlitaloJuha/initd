@@ -5,7 +5,7 @@ use Provider::{Claude, Codex};
 const IDLE: &str = "Shared with the main chat · Questions appear there";
 
 /// A page that is shared, while a turn of this agent runs.
-fn shared(size: [u32; 2], p: Provider) -> Result<(tempfile::TempDir, App, Context)> {
+pub(super) fn shared(size: [u32; 2], p: Provider) -> Result<(tempfile::TempDir, App, Context)> {
     let (dir, mut app, ctx) = app()?;
     ctx.enable_accesskit();
     app.dock.loaded_browser("https://www.agent-bar.test/orders");

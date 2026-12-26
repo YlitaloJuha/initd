@@ -21,6 +21,14 @@ pub(super) fn run(lab: &mut Lab, dir: &Path, ctx: &eframe::egui::Context) -> Res
     lab.view.open_for(agent, Arc::downgrade(&process), &address);
     lab.loaded()?;
     ensure!(lab.view.view.isHidden(), "it came to the front");
+    // The tab in front is in the same place. A press there is not for this one.
+    lab.view.tell_use();
+    let press = fill::press(&lab.view.view, fill::LEFT_DOWN, 50., 50.)?;
+    heard(&lab.view.view, lab.view.delegate.ivars(), &press);
+    ensure!(
+        lab.view.delegate.ivars().held.get() && !lab.view.delegate.ivars().used.get(),
+        "a press on the tab in front counts here"
+    );
     ensure!(
         lab.page("return innerWidth + ' ' + innerHeight")? == "\"1024 768\"",
         "a page without any room"
@@ -43,6 +51,7 @@ pub(super) fn run(lab: &mut Lab, dir: &Path, ctx: &eframe::egui::Context) -> Res
         .map_err(anyhow::Error::msg)?;
     ensure!(png.len() > 1000, "an empty picture");
     keyboard(lab)?;
+    passwords(lab)?;
     lab.view = front;
 
     lab.open("second")?;
@@ -107,4 +116,34 @@ fn keyboard(lab: &mut Lab) -> Result<()> {
     ensure!(lab.page("return said")? == "true", "no answer");
     ensure!(!lab.key()? && chat(lab), "an answer took the keyboard");
     Ok(())
+}
+
+/// What closes a site in the user's own tab does so in one that an agent opened.
+fn passwords(lab: &mut Lab) -> Result<()> {
+    let process = Arc::new(());
+    let agent = Agent {
+        session: "tabs".into(),
+        provider: Provider::Claude,
+        rights: Rights::of(Provider::Claude, "bypassPermissions"),
+        local: false,
+    };
+    let long = Duration::from_secs(20);
+    for name in ["passord", "words", "carousel", "drawer", "pushed", "rooted"] {
+        lab.open("second")?;
+        lab.view.view.setHidden(true);
+        let address = format!("http://127.0.0.1:{}/show/{name}", lab.port);
+        lab.view.before_agent();
+        lab.view
+            .open_for(agent.clone(), Arc::downgrade(&process), &address);
+        lab.loaded()?;
+        ensure!(!lab.check(long)?.password, "{name}: nothing is typed yet");
+        // The user takes the tab over, opens the field and types.
+        lab.view.view.setHidden(false);
+        lab.page("document.getElementById('t')?.click()")?;
+        lab.rest(Duration::from_millis(200));
+        lab.enter(show::FIELD, "made-up-word")?;
+        lab.closed(name)?;
+        ensure!(lab.check(long)?.password, "{name}: the check says nothing");
+    }
+    lab.open("second")
 }

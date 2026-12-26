@@ -228,6 +228,52 @@ fn a_tooltip_of_the_browser_bar_stays_out_of_the_page() -> Result<()> {
     Ok(())
 }
 
+/// The bar of an agent and the question of a page stand right above the page.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn a_tooltip_above_a_shared_page_or_its_question_stays_out_of_the_page() -> Result<()> {
+    use webview::{Ask, Dialog, Event};
+    for size in [SIZE, SMALL] {
+        let (_dir, mut app, ctx) = agent_bar::shared(size, Provider::Claude)?;
+        app.dock.agent_clicked(Provider::Claude, "Save");
+        let mut tall = f32::INFINITY;
+        for asks in [false, true] {
+            if asks {
+                app.dock.browser_event(
+                    &ctx,
+                    Event::Dialog(Dialog {
+                        id: 1,
+                        ask: Ask::Confirm,
+                        text: "Go on?".into(),
+                        from: "https://www.agent-bar.test".into(),
+                        again: false,
+                    }),
+                );
+            }
+            let t = ctx.input(|i| i.time);
+            let out = settled(&mut app, &ctx, size, t + 0.1);
+            assert_eq!(shows(&out, "Go on?"), asks);
+            let page = app.dock.page_area().context("no page")?;
+            assert!(page.height() < tall, "the question takes its place");
+            tall = page.height();
+            let all = buttons(&out);
+            let mut hand = Hand {
+                app: &mut app,
+                ctx: ctx.clone(),
+                size,
+                at: Pos2::ZERO,
+            };
+            for name in ["Take over", "Stop", "Copy link", "Browser settings"] {
+                let (rect, _) = hand.waits(place(&all, name).center()).unwrap();
+                assert!(!rect.intersects(page), "{name}: {rect:?} is on {page:?}");
+                let (_, clear) = tooltip::shown(&ctx);
+                assert!(clear.contains(&page), "{name}: {clear:?} without {page:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The page of a preview in the chat covers what is painted there too.
 #[cfg(any(windows, target_os = "macos"))]
 #[test]
