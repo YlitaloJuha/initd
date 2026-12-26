@@ -1669,9 +1669,11 @@ impl Browser {
                         "Finish existing background work before changing agent access.",
                     );
                 });
-                ui.label(label(
-                    "Share this tab before sending. initd asks in the chat before an agent opens or reads a site, except in Bypass and Full access. Clicks and entries always ask.",
-                ));
+                ui.label(label(if cfg!(windows) {
+                    "Share this tab before sending. initd asks in the chat before an agent opens or reads a site, except in Bypass and Full access. Clicks and entries always ask."
+                } else {
+                    "Share this tab before sending. initd asks in the chat before an agent opens or reads a site, clicks or types, except in Bypass and Full access."
+                }));
                 if preferences::setting_switch(
                     ui,
                     &mut app.desk.local_pages,
@@ -1682,7 +1684,7 @@ impl Browser {
                     app.changed(ui.ctx());
                 }
                 ui.label(label(
-                    "Agents may read pages from this computer, such as localhost. Clicks and entries still ask.",
+                    "Agents may read pages from this computer, such as localhost. This does not cover clicks and entries.",
                 ));
                 access_list(ui, &app.desk.session().id);
                 if closed.is_none() && self.page == Page::Filled {
