@@ -349,7 +349,9 @@ pub(super) fn run(lab: &mut Lab, dir: &Path, view: WebView) -> Result<()> {
 
     // An address that brings no page leaves this one as it was.
     ads.lab.view.navigate("http://www.other.example/none");
-    ads.lab.rest(Duration::from_millis(500));
+    ads.lab.wait("no page", Duration::from_secs(20), |event| {
+        matches!(event, Event::Loading(false)).then_some(())
+    })?;
     ensure!(
         ads.lab.opened == "http://demo.test/page",
         "{}",
