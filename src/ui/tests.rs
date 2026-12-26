@@ -56,6 +56,7 @@ mod side_panel;
 mod skillopt;
 mod slider;
 mod text_keys;
+mod together;
 mod tooltips;
 mod turns;
 use crate::provider::{Signal, StepUpdate};

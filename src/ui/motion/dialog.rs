@@ -550,6 +550,8 @@ impl Guard {
             (self.clicks, self.keys) = (time, time);
             return;
         }
+        // Of what is behind it now.
+        Popup::close_all(ctx);
         if replaced {
             (self.clicks, self.keys) = (time + PAUSE, time + PAUSE);
         } else {
