@@ -393,6 +393,8 @@ struct Reader {
     edge: Option<(Vec<u8>, usize)>,
     /// Whether that key can go on.
     open: bool,
+    /// The end of a line that was there before, right above an added line, when it names a secret.
+    above: Option<(Vec<u8>, usize)>,
     /// The earlier name of a file that only moved.
     from: String,
     found: VecDeque<Part>,
@@ -562,16 +564,24 @@ impl Reader {
                     self.lines.push(at);
                     self.open = true;
                 }
+                if let Some((name, at)) = self.above.take() {
+                    self.text.extend(name);
+                    self.text.push(b'\n');
+                    self.lines.push(at);
+                }
                 narrow(text, &mut self.text);
                 self.text.push(b'\n');
                 self.lines.push(at);
-            } else if let Some((begins, edge)) = scan::edge(text) {
-                self.edge = begins.then(|| (edge.into(), at));
-                self.close(at);
+            } else {
+                self.above = scan::above(text).map(|name| (name.into(), at));
+                if let Some((begins, edge)) = scan::edge(text) {
+                    self.edge = begins.then(|| (edge.into(), at));
+                    self.close(at);
+                }
             }
             at += 1;
         }
-        self.edge = None;
+        (self.edge, self.above) = (None, None);
         self.close(at);
         Ok(())
     }
@@ -1385,6 +1395,36 @@ mod tests {
             let report = shop.check("HEAD~4..HEAD")?;
             assert_eq!(rows(&report), ["a.yml:30 password or token"], "{back:?}");
             assert_eq!(report.leaks[0].commit, ids[0], "{back:?}");
+        }
+        Ok(())
+    }
+
+    /// Tools that lay out code put a long value on a line of its own.
+    #[test]
+    fn a_new_value_below_the_same_name_is_found() -> Result<()> {
+        let lines: String = (1..30).map(|n| format!("line {n}\n")).collect();
+        let text = |value: &str| {
+            format!(
+                "{lines}export const sessionSecret: string =\n  \"{value}\";\nh.set(\n  \
+                 'Authorization',\n  'Bearer {value}');\nconst id =\n  \"{value}x\";\n"
+            )
+        };
+        let shop = Shop::new()?;
+        shop.write("a.ts", text("process.env.SECRET"))?;
+        shop.commit("Start")?;
+        let new = "Zq7Rk2Wm9Xc4Vb8Nj3Lp6Tf1Hd5Gs0Ya";
+        for name in ["a.ts", "b.ts"] {
+            fs::remove_file(shop.root.join("a.ts"))?;
+            shop.write(name, text(new))?;
+            shop.commit("Value")?;
+            let found = ["30 password or token", "33 token in a header"];
+            let found = found.map(|row| format!("{name}:{row}"));
+            // One value is one thing to look at.
+            assert_eq!(shop.found("HEAD~1..HEAD")?, found[..1]);
+            shop.write(name, text(new).replacen(new, "process.env.SECRET", 1))?;
+            shop.git(&["commit", "-qam", "Value", "--amend"])?;
+            assert_eq!(shop.found("HEAD~1..HEAD")?, found[1..]);
+            shop.git(&["reset", "-q", "--hard", "HEAD~1"])?;
         }
         Ok(())
     }

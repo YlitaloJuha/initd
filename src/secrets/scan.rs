@@ -243,6 +243,21 @@ pub(crate) fn edge(line: &[u8]) -> Option<(bool, &[u8])> {
     Some((all.get(2).is_some(), all.get(1)?.as_bytes()))
 }
 
+/// The end of a line that names a secret, when the value can be on the next line. Tools that lay
+/// out code break a long one there.
+pub(crate) fn above(line: &[u8]) -> Option<&[u8]> {
+    static ABOVE: LazyLock<Regex> = LazyLock::new(|| {
+        regex(
+            r#"(?i)[\w.-]*(?:(?:passw(?:or)?d|secret|token|api_?key|access_?key|private_?key|credentials?)\w*["']?\s*(?::[^=\n"']{0,30}=|[:=]|=>)|(?:authorization|x-api-key)["']?\s*[:=,])\s*$"#,
+        )
+    });
+    // Most lines end otherwise, and one can be very long.
+    let last = line.trim_ascii_end().last()?;
+    let end = &line[line.len().saturating_sub(300)..];
+    let name = b"=:>,".contains(last).then(|| ABOVE.find(end))?;
+    Some(name?.as_bytes())
+}
+
 static DATE: LazyLock<Regex> = LazyLock::new(|| regex(r"^\d{4}-\d\d-\d\dT"));
 
 /// Whether the text looks made by a machine, unlike a name, a path or a time.
