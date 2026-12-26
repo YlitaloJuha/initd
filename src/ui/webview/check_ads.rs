@@ -73,6 +73,10 @@ fn answer(mut socket: TcpStream, asked: &Asked) -> std::io::Result<()> {
              <iframe src='http://cdn.example/inner'></iframe>"
                 .to_owned(),
         ),
+        "/late" => {
+            thread::sleep(Duration::from_millis(500));
+            ("200 OK", "text/html", "<!doctype html><title>late</title>".to_owned())
+        }
         "/inner" => (
             "200 OK",
             "text/html",
@@ -350,6 +354,16 @@ pub(super) fn run(lab: &mut Lab, dir: &Path, view: WebView) -> Result<()> {
     let asked = ads.visit("http://demo.test/page")?;
     ensure!(asked == with("demo.test/page", &ALL), "local: {asked:?}");
     ads.shield(Shield::Set(Cover::Local))?;
+
+    // Another address may be asked for just before this page is there.
+    let view = ads.lab.view.view.clone();
+    ads.lab.view.navigate("http://www.other.example/late");
+    ads.lab.settle(|lab| lab.view.shield() == blocked);
+    let state = ads.lab.view.delegate.ivars();
+    state.protect(&view, "http://demo.test/page");
+    ads.lab.loaded()?;
+    ads.shield(blocked)?;
+    ads.visit("http://demo.test/page")?;
 
     // An address that brings no page leaves this one as it was.
     ads.lab.view.navigate("http://www.other.example/none");
