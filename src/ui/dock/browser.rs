@@ -747,7 +747,17 @@ impl Browser {
             view.return_keyboard();
         }
     }
+    /// Whether the user is choosing a login now.
+    #[cfg(target_os = "macos")]
+    fn choosing(&self) -> bool {
+        self.fill.choosing || self.view.as_ref().is_some_and(WebView::is_choosing)
+    }
     fn start(&mut self, mut run: Running, step: Step) {
+        // It may have begun since the check.
+        #[cfg(target_os = "macos")]
+        if matches!(step, Step::Act) && self.choosing() {
+            return run.request.reply(Err(CHOOSING.into()));
+        }
         if matches!(step, Step::Act)
             && !matches!(
                 run.request.action,
@@ -1069,7 +1079,7 @@ impl Browser {
         // What the user chooses goes to the field with the keyboard. An agent
         // must not move that to another one.
         #[cfg(target_os = "macos")]
-        if self.fill.choosing {
+        if self.choosing() {
             return Some(CHOOSING.into());
         }
         if self.annotation.is_some() || self.capture.is_some() {

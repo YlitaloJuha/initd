@@ -271,6 +271,7 @@ impl Lab {
         if !focus.is_empty() {
             self.page(&format!("{focus}.focus()"))?;
         }
+        self.view.delegate.ivars().held.set(false);
         // SAFETY: a web view takes text input, and both objects are alive.
         unsafe {
             let _: bool = msg_send![&self.window, makeFirstResponder: &*self.view.view];
@@ -518,13 +519,16 @@ fn frames(lab: &mut Lab) -> Result<()> {
 
 /// The control that the user was asked about, and no other one.
 fn controls(lab: &mut Lab) -> Result<()> {
-    lab.open("second")?;
-    lab.page(
+    let page = |lab: &mut Lab| {
+        lab.open("second")?;
+        lab.page(
         "document.body.insertAdjacentHTML('beforeend', '<button id=pay onclick=\"document.title += 1\"><svg><title>Eye</title></svg> Show\\n   password</button><label>Your name <input id=name></label><input type=submit id=send value=Send aria-label=Search>\
          <p onclick=\"event.preventDefault(); document.title += 1\"><a id=away href=\"/next?q=1\"><b id=inner>Next</b></a></p>\
          <form id=form action=\"/save\" onsubmit=\"event.preventDefault(); document.title += 1\"><input name=action><input name=getAttribute><button id=save>Save</button><button id=other formaction=\"/other\">Other</button><button id=plain type=button>Plain</button></form>'); \
          document.querySelectorAll = () => [document.body]; HTMLElement.prototype.click = () => {}",
-    )?;
+        )
+    };
+    page(lab)?;
     let look =
         |lab: &mut Lab, selector: &str| lab.action(&json!({"action":"look", "selector":selector}));
     let port = lab.port;
@@ -584,7 +588,15 @@ fn controls(lab: &mut Lab) -> Result<()> {
         let error = answer["error"].as_str().unwrap_or_default();
         ensure!(error.contains("password field"), "{action}: {answer}");
     }
-    lab.page("secret.remove()")?;
+    // Also one that only watch.js can see.
+    for mode in ["open", "closed"] {
+        page(lab)?;
+        lab.page(&format!("const box = document.createElement('div'); document.body.append(box); box.attachShadow({{mode:'{mode}'}}).innerHTML = '<input type=password>'"))?;
+        let answer = lab.action(&free("#pay"))?;
+        let error = answer["error"].as_str().unwrap_or_default();
+        ensure!(error.contains("password field"), "{mode}: {answer}");
+    }
+    page(lab)?;
     for selector in ["#pay", "#away", "#save"] {
         let seen = look(lab, selector)?;
         let before = lab.page("return document.title")?;
@@ -712,6 +724,29 @@ fn keyboard(lab: &mut Lab) -> Result<()> {
         let _: bool = msg_send![&lab.window, makeFirstResponder: &*lab.view.view];
     }
     ensure!(!lab.key()? && !chat(lab), "the user's own page lost a key");
+
+    // Back in the chat, the user is not taken to a field that the page selects.
+    let dialog = "setTimeout(() => { const d = document.createElement('dialog'); d.innerHTML = '<input>'; document.body.append(d); d.showModal() }, 300)";
+    for then in ["setTimeout(() => user.focus(), 300)", dialog] {
+        lab.press_mouse()?;
+        fill::hand(&lab.view);
+        lab.page(&format!("note.focus(); {then}"))?;
+        ensure!(!chat(lab), "{then}: too early");
+        // It only takes the keyboard from a window that has it, unlike this one.
+        lab.view.focus_parent();
+        to_chat(lab);
+        lab.rest(Duration::from_millis(700));
+        ensure!(chat(lab), "{then}: the page took the keyboard");
+    }
+    // The same with a press beside the page, whatever gets it.
+    lab.open("second")?;
+    lab.press_mouse()?;
+    fill::hand(&lab.view);
+    lab.page("document.body.innerHTML = '<input id=user>'; setTimeout(() => user.focus(), 300)")?;
+    fill::press_beside(&lab.view)?;
+    to_chat(lab);
+    lab.rest(Duration::from_millis(700));
+    ensure!(chat(lab), "a press beside the page");
     Ok(())
 }
 

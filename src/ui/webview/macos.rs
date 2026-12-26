@@ -680,10 +680,12 @@ fn heard(view: &WKWebView, state: &State, event: &NSEvent) -> bool {
     let key = event.r#type() == NSEventType::KeyDown;
     if !key {
         let at = view.convertPoint_fromView(event.locationInWindow(), None);
-        if view.mouse_inRect(at, view.bounds()) {
+        let inside = view.mouse_inRect(at, view.bounds());
+        if inside {
             state.lead.end();
-            state.held.set(false);
         }
+        // Once the user is elsewhere, the page may not select a field of its own.
+        state.held.set(!inside);
     }
     if !holds_keyboard(view) {
         return false;
@@ -957,8 +959,15 @@ impl WebView {
         {
             window.makeFirstResponder(Some(&self.parent));
         }
-        // Without the keyboard, the page gets nothing any more.
-        self.delegate.ivars().choosing(false);
+        // Without the keyboard, the page gets nothing any more, and cannot take it back.
+        let state = self.delegate.ivars();
+        state.held.set(true);
+        state.choosing(false);
+    }
+
+    /// Known here before the event for it is read.
+    pub(in crate::ui) fn is_choosing(&self) -> bool {
+        self.delegate.ivars().choosing.get()
     }
 
     pub(in crate::ui) fn lead(&self) -> &Lead {

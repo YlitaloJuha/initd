@@ -119,8 +119,9 @@
                 if (!request.free && (window.initdTarget !== el || Object.keys(now).some(key => now[key] !== request.look?.[key])))
                     return {error:"The control changed after the user was asked about it. Inspect the page again."};
                 window.initdTarget = null;
-                // One may have come up since watch.js looked.
-                if ([...document.querySelectorAll("input[type=password]")].some(el => el.getClientRects().length))
+                // One may have come up since watch.js looked. It also sees into shadow roots.
+                if (Number(window.initdWatch?.()) & 17 ||
+                    [...document.querySelectorAll("input[type=password]")].some(el => el.getClientRects().length))
                     return {error:"Agents cannot click or type beside a password field."};
                 if (request.action === "click") {
                     if (el.closest("label")?.control?.matches("input[type=file],input[type=password]"))

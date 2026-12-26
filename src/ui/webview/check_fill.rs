@@ -307,12 +307,12 @@ pub(super) fn run(lab: &mut Lab, dir: &Path, view: WebView) -> Result<()> {
     menu(opens);
     ensure!(!lab.choosing(), "a menu while the page has no keyboard");
     menu(closes);
-    window.makeFirstResponder(Some(&lab.view.view));
+    hand(&lab.view);
     menu(opens);
     menu(closes);
     ensure!(lab.choosing(), "a menu on a login field");
     lab.view.focus_parent();
-    window.makeFirstResponder(Some(&lab.view.view));
+    hand(&lab.view);
     lab.select("note", false)?;
     menu(opens);
     ensure!(!lab.choosing(), "a menu on another field");
@@ -321,7 +321,7 @@ pub(super) fn run(lab: &mut Lab, dir: &Path, view: WebView) -> Result<()> {
     ensure!(lab.choosing(), "a field that the right click selected");
     menu(closes);
     lab.view.focus_parent();
-    window.makeFirstResponder(Some(&lab.view.view));
+    hand(&lab.view);
     lab.select("note", false)?;
     lab.select("pass", true)?;
     ensure!(!lab.choosing(), "after the menu");
@@ -354,7 +354,7 @@ pub(super) fn run(lab: &mut Lab, dir: &Path, view: WebView) -> Result<()> {
         const LEFT_DOWN: usize = 1;
         let event = press(&lab.view.view, LEFT_DOWN, 300., 300.)?;
         app.sendEvent(&event);
-        window.makeFirstResponder(Some(&lab.view.view));
+        hand(&lab.view);
         lab.rest(Duration::from_millis(50));
         ensure!(focused_in(lab), "a click gives the page no keyboard");
         Ok(())
@@ -399,7 +399,7 @@ pub(super) fn run(lab: &mut Lab, dir: &Path, view: WebView) -> Result<()> {
         Default::default(),
         true,
     )?;
-    window.makeFirstResponder(Some(&other.view));
+    hand(&other);
     ensure!(holds_keyboard(&other.view), "the other pane");
     load(&lab.view.view, page, PAGE);
     lab.loaded()?;
@@ -551,6 +551,22 @@ pub(super) fn run(lab: &mut Lab, dir: &Path, view: WebView) -> Result<()> {
     }
     plain.removeFromSuperview();
     Ok(())
+}
+
+/// The user presses something else in the window.
+pub(super) fn press_beside(view: &WebView) -> Result<()> {
+    const LEFT_DOWN: usize = 1;
+    let right = view.view.bounds().size.width + 5.;
+    let event = press(&view.view, LEFT_DOWN, right, 5.)?;
+    heard(&view.view, view.delegate.ivars(), &event);
+    Ok(())
+}
+
+/// The keyboard goes to the page, as after a click of the user in it.
+pub(super) fn hand(view: &WebView) {
+    view.delegate.ivars().held.set(false);
+    let window = view.view.window().unwrap();
+    window.makeFirstResponder(Some(&view.view));
 }
 
 fn focused_in(lab: &Lab) -> bool {
