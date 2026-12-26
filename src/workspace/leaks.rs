@@ -138,10 +138,8 @@ const HALF: &str = "-M50%";
 fn check(root: &Path, env: &Env, ids: &[String], fine: &Fine, stop: &AtomicBool) -> Result<Report> {
     let mut report = whole(root, env, ids, fine, stop)?;
     // A file that moved and changed at once passes for a new one, with all that it had before.
-    let some = report
-        .leaks
-        .iter()
-        .filter(|leak| leak.text != Text::Message);
+    let file = |leak: &Leak| leak.text != Text::Message;
+    let some = report.leaks.iter().filter(|leak| file(leak));
     let some: HashSet<_> = some.map(|leak| leak.commit.clone()).collect();
     if some.is_empty() || report.more {
         return Ok(report);
@@ -158,8 +156,8 @@ fn check(root: &Path, env: &Env, ids: &[String], fine: &Fine, stop: &AtomicBool)
     // Beside an earlier file with zero bytes, Git does not show what a merge has.
     let hidden = |what| !report.unread.contains(what);
     if done.is_ok() && !near.more && !near.unread.iter().any(hidden) {
-        report.leaks.retain(|leak| !some.contains(&leak.commit));
-        report.leaks.extend(near.leaks);
+        report.leaks.retain(|leak| !file(leak));
+        report.leaks.extend(near.leaks.into_iter().filter(file));
         let at: HashMap<_, _> = ids.iter().zip(0..).collect();
         report
             .leaks
@@ -1218,6 +1216,10 @@ mod tests {
         let mut found = shop.found("HEAD~2..HEAD")?;
         // The commits stay in order.
         assert_eq!(found.pop().as_deref(), Some("last:1 GitHub token"));
+        // A key in several messages is one thing to look at.
+        shop.write("last", key("74"))?;
+        shop.commit(&format!("Same\n\n{}", key("72")))?;
+        assert_eq!(shop.found("HEAD~3..HEAD")?.len(), found.len() + 2);
         found.sort();
         let new = [
             format!(".env:1 {FILE}"),
