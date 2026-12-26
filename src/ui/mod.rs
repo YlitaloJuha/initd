@@ -8,8 +8,10 @@ mod code;
 mod palette;
 mod trees;
 use art::{Flick, Icon};
+use motion::dots::{self, Sign};
 mod automation;
 mod awake;
+mod caret;
 mod dialogs;
 #[cfg(any(windows, target_os = "macos"))]
 mod dock;
@@ -18,17 +20,25 @@ mod editor;
 mod find;
 mod hints;
 mod history;
+mod info;
 mod mascot;
+mod motion;
+mod notices;
 mod onboarding;
 use hints::KeyHint;
 mod paint;
 mod panels;
+mod plugins;
 mod preferences;
 mod prompt_preview;
 mod provider_status;
+mod providers;
 mod rank;
+mod rows;
 mod session_labels;
 mod session_tabs;
+mod settings;
+mod sheet;
 mod skillopt;
 mod stacks;
 mod stats;
@@ -41,6 +51,7 @@ mod theme;
 mod transcript;
 #[cfg(any(windows, target_os = "macos"))]
 mod webview;
+pub(crate) use notices::Notices;
 #[cfg(all(target_os = "macos", debug_assertions))]
 pub(crate) use webview::check_webview;
 #[cfg(target_os = "macos")]
@@ -52,7 +63,7 @@ use crate::{
     model::{self, BOTH, Command, Draft, Entry, Pending, Provider, Route, Schedule},
     news, process,
     provider::{self, Installation},
-    store::{Desk, Store},
+    store::{Desk, Notify, Store},
     text,
     workspace::{self, Document, Page, Workspace},
 };
@@ -94,8 +105,31 @@ enum Message {
     Saved(usize, PathBuf, Reply<Document>),
     UpdatedDocs(usize, u64, Vec<(PathBuf, Reply<Document>)>),
     Texture(PathBuf, bool, Reply<image::RgbaImage>),
-    Committed(workspace::commit::Order, Reply<Option<String>>),
+    /// Where the lines of comments are, just before they are sent.
+    Looked(Vec<crate::review::Found>, Vec<String>),
+    Committed(workspace::commit::Order, Reply<workspace::commit::Done>),
+    Pushed(Box<workspace::push::Order>, Reply<workspace::push::Done>),
+    /// Whether an earlier push is on the server now, and whether that was the last look.
+    Landed(
+        PathBuf,
+        Box<workspace::push::Plan>,
+        workspace::push::There,
+        bool,
+    ),
+    Requested(
+        PathBuf,
+        Box<workspace::host::Order>,
+        Reply<workspace::host::Done>,
+    ),
     Restored(String, bool, Reply<workspace::turns::Outcome>),
+    Plugins(Provider, plugins::Event),
+    /// How the folders and files of a chat look now, and when to look again.
+    Glanced(
+        String,
+        Vec<PathBuf>,
+        Box<workspace::glance::Glance>,
+        Duration,
+    ),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -122,7 +156,10 @@ enum Dialog {
     Macro(Provider, String),
     PromptPreview,
     Appearance,
+    Chat,
+    Notifications,
     Learning,
+    Plugins,
     About,
     Stack,
     Setup,
@@ -130,6 +167,7 @@ enum Dialog {
     Stats,
     Commit,
     Review,
+    Push,
     Reply,
     Schedule,
     GitHub,
@@ -144,6 +182,21 @@ enum Dialog {
     Unsafe(Provider, String),
     Closing,
     Remove(usize),
+}
+impl Dialog {
+    /// Whether it is one of the pages in the settings window.
+    fn settings(&self) -> bool {
+        matches!(
+            self,
+            Self::Appearance
+                | Self::Chat
+                | Self::Notifications
+                | Self::Setup
+                | Self::Plugins
+                | Self::Learning
+                | Self::About
+        )
+    }
 }
 #[derive(Default)]
 struct GithubView {
@@ -181,6 +234,10 @@ struct Setup {
     jump_to_updates: bool,
     pins_only: bool,
     desktop_only: bool,
+    /// The release that is open in the list, by its address and title.
+    release: Option<(String, String)>,
+    /// Reads the latest versions. Tests stay offline.
+    latest: fn(Provider, &Path, bool) -> Result<Option<news::Channels>>,
 }
 impl Setup {
     // The CLI binary can stay unchanged when the provider rejects a cached
@@ -210,6 +267,12 @@ impl Default for Setup {
             jump_to_updates: false,
             pins_only: false,
             desktop_only: false,
+            release: None,
+            latest: if cfg!(test) {
+                |_, _, _| anyhow::bail!("Tests do not ask npm")
+            } else {
+                news::versions
+            },
         }
     }
 }
@@ -305,6 +368,12 @@ pub struct App {
     /// The repositories where files of a reply are being put back.
     undoing: Option<Vec<PathBuf>>,
     drafts: HashMap<PathBuf, history::Draft>,
+    outbox: history::Outbox,
+    pushes: HashMap<PathBuf, history::Push>,
+    /// The checkout in the Push view.
+    pushing: Option<PathBuf>,
+    /// The tools of Git hosts. None looks for them when they are needed.
+    tools: Option<workspace::host::Tools>,
     explorer: HashMap<usize, Explorer>,
     tab: Tab,
     sidebar: bool,
@@ -312,6 +381,11 @@ pub struct App {
     schedule: ScheduleForm,
     macro_form: MacroForm,
     learning: skillopt::Learning,
+    plugins: plugins::View,
+    sheet: sheet::Sheet,
+    /// What the sheet shows, unless it is a plugin.
+    page: Option<settings::Page>,
+    info: info::Info,
     session_editor: session_labels::Editor,
     dialog: Dialog,
     documents: documents::Documents,
@@ -326,6 +400,8 @@ pub struct App {
     save_at: Option<Instant>,
     tick: i64,
     awake: awake::Awake,
+    /// Made before the window, so that a click cannot come too early.
+    pub(crate) notices: Notices,
     ready_to_close: bool,
     show_history: HashMap<usize, usize>,
     focus_prompt: bool,
@@ -341,6 +417,9 @@ pub struct App {
     closed: Vec<(usize, Option<PathBuf>)>,
     /// A press of the mouse button for back, or else forward, and its place.
     side_button: Option<(bool, egui::Pos2)>,
+    /// The pointer is on a tab, where a drag must not move the window.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    on_tab: bool,
     suggestions: suggest::Suggestions,
     hide_editor: bool,
     hide_chat: bool,
@@ -360,6 +439,14 @@ impl App {
         desk.appearance.code_size = desk.appearance.code_size.clamp(10, 22);
         desk.appearance.width = desk.appearance.width.clamp(640, 1160);
         desk.appearance.glow = desk.appearance.glow.min(140);
+        // Settled once. The alert has its own switch from then on.
+        let notify = if desk.appearance.alerts {
+            Notify::Away
+        } else {
+            Notify::Never
+        };
+        desk.appearance.notify_done.get_or_insert(notify);
+        desk.appearance.notify_asks.get_or_insert(notify);
         if desk.appearance.theme != theme::JETBRAINS_GREY
             && desk.appearance.theme >= theme::PRESETS.len() + desk.themes.len()
         {
@@ -388,6 +475,10 @@ impl App {
             past: None,
             undoing: None,
             drafts: Default::default(),
+            outbox: Default::default(),
+            pushes: Default::default(),
+            pushing: None,
+            tools: None,
             explorer: HashMap::new(),
             tab: Tab::Files,
             sidebar: true,
@@ -397,6 +488,10 @@ impl App {
             },
             macro_form: Default::default(),
             learning: Default::default(),
+            plugins: Default::default(),
+            sheet: Default::default(),
+            page: None,
+            info: Default::default(),
             schedule: ScheduleForm::default(),
             session_editor: Default::default(),
             dialog: Dialog::None,
@@ -410,6 +505,7 @@ impl App {
             save_at: None,
             tick: 0,
             awake: Default::default(),
+            notices: Default::default(),
             ready_to_close: false,
             show_history: HashMap::new(),
             focus_prompt: false,
@@ -420,6 +516,7 @@ impl App {
             dialog_return_focus: None,
             closed: vec![],
             side_button: None,
+            on_tab: false,
             suggestions: Default::default(),
             hide_editor: false,
             hide_chat: false,
@@ -447,9 +544,13 @@ impl App {
         ctx.request_repaint();
     }
     /// Start a save that is due. Edits during a save wait for it and then go
-    /// together, so there is never more than one copy on its way.
+    /// together, so there is never more than one copy on its way. A slider
+    /// saves once, when it is let go.
     fn save_due(&mut self, ctx: &Context) {
-        if self.save_at.is_some_and(|t| Instant::now() >= t) && !self.store.saving() {
+        if self.save_at.is_some_and(|t| Instant::now() >= t)
+            && !self.store.saving()
+            && !motion::slider::held(ctx)
+        {
             self.start_save(ctx);
         }
     }
@@ -533,11 +634,9 @@ impl App {
         // Only reuse an ETag when this session received its matching data.
         let cached = matches!(self.setup.versions[i], VersionCheck::Checked(_));
         self.setup.versions[i] = VersionCheck::Checking;
+        let latest = self.setup.latest;
         self.background(ctx, move || {
-            Message::Versions(
-                p,
-                news::versions(p, &cache, cached).map_err(|e| format!("{e:#}")),
-            )
+            Message::Versions(p, latest(p, &cache, cached).map_err(|e| format!("{e:#}")))
         });
     }
     fn update_available(&self, p: Provider) -> bool {
@@ -715,10 +814,28 @@ impl App {
         self.show_tab(ctx, Tab::Files);
     }
     fn messages(&mut self, ctx: &Context) {
+        self.check_pushes(ctx);
         while let Ok(m) = self.rx.try_recv() {
             match m {
                 Message::Trees(result) => self.tree_result(ctx, result),
+                Message::Plugins(p, event) => {
+                    if matches!(event, plugins::Event::SignedIn(Ok(()))) {
+                        self.forget_connectors(p);
+                    }
+                    self.plugin_event(ctx, p, event)
+                }
+                Message::Glanced(id, folders, glance, pause) => {
+                    self.glanced(ctx, (id, folders), *glance, pause)
+                }
                 Message::Committed(order, result) => self.committed(ctx, order, result),
+                Message::Looked(found, failed) => self.looked(ctx, &found, &failed),
+                Message::Pushed(order, result) => self.pushed(ctx, order, result),
+                Message::Landed(root, plan, landed, last) => {
+                    self.landed(ctx, root, plan, landed, last)
+                }
+                Message::Requested(root, order, result) => {
+                    self.requested(ctx, root, &order, result)
+                }
                 Message::Restored(id, redo, result) => self.restored(ctx, &id, redo, result),
                 Message::Imported(p, result) => self.stats.finish_import(p, result),
                 Message::Quota(result) => self.stats.finish_quota(result),
@@ -1174,6 +1291,7 @@ impl App {
                 match action {
                     Command::Settings => self.dialog = Dialog::Appearance,
                     Command::Providers => self.dialog = Dialog::Setup,
+                    Command::Plugins => self.dialog = Dialog::Plugins,
                     Command::Stats | Command::Limits => {
                         self.stats.section = if action == Command::Limits {
                             stats::Section::Limits
@@ -1196,6 +1314,29 @@ impl App {
             draft: s.chat_draft(&order),
             order,
         };
+        self.send(self.desk.active, pending, None, enqueue)?;
+        self.desk.session_mut().draft = Draft::default();
+        self.focus_prompt = true;
+        self.notice.clear();
+        ctx.request_repaint();
+        self.changed(ctx);
+        Ok(())
+    }
+
+    /// Starts a finished prompt in a chat, or adds it to the queue. Messages and comments
+    /// on changes both come through here, so this is the place to check them for secrets.
+    /// `check` follows it and looks at the result. An error leaves everything as it was.
+    fn send(
+        &mut self,
+        i: usize,
+        pending: Pending,
+        check: Option<Pending>,
+        enqueue: bool,
+    ) -> Result<()> {
+        let s = &self.desk.sessions[i];
+        if let Some(check) = &check {
+            Prepared::from(check, s, &self.setup.info)?;
+        }
         if !pending.order.clear {
             Prepared::from(&pending, s, &self.setup.info)?;
             if let Some(guest) = pending.guest() {
@@ -1206,11 +1347,8 @@ impl App {
                 Prepared::from(&guest, s, &self.setup.info)?;
             }
         }
-        let idle = !self.jobs.contains_key(&self.desk.active)
-            && s.queue.is_empty()
-            && !s.interrupted
-            && !s.paused;
-        if !enqueue && self.prompt_must_wait() {
+        let idle = !self.jobs.contains_key(&i) && s.queue.is_empty() && !s.interrupted && !s.paused;
+        if !enqueue && self.must_wait(i) {
             let queue = shortcut("Enter");
             bail!(if s.paused {
                 format!(
@@ -1220,8 +1358,11 @@ impl App {
                 format!("A turn is running. Press {queue} to queue this prompt.")
             });
         }
-        let s = self.desk.session_mut();
-        if enqueue {
+        let s = &mut self.desk.sessions[i];
+        if let Some(check) = check {
+            s.push_checked(pending, check, !enqueue)?;
+            s.staged |= enqueue && idle;
+        } else if enqueue {
             s.push(pending)?;
             // On an idle chat the prompt waits for Send now or Enter.
             s.staged |= idle;
@@ -1229,11 +1370,6 @@ impl App {
             // Ahead of any prompts held with Ctrl+Enter.
             s.send_now(pending)?;
         }
-        s.draft = Draft::default();
-        self.focus_prompt = true;
-        self.notice.clear();
-        ctx.request_repaint();
-        self.changed(ctx);
         Ok(())
     }
     fn compact(&mut self, ctx: &Context) -> Result<()> {
@@ -1312,7 +1448,10 @@ impl App {
     /// Whether Enter would leave the prompt waiting. Then only Ctrl+Enter
     /// adds it, so nothing is queued without the user choosing to.
     pub(super) fn prompt_must_wait(&self) -> bool {
-        self.jobs.contains_key(&self.desk.active) || self.desk.session().must_wait()
+        self.must_wait(self.desk.active)
+    }
+    fn must_wait(&self, i: usize) -> bool {
+        self.jobs.contains_key(&i) || self.desk.sessions[i].must_wait()
     }
     fn prepare(&self, i: usize, pending: &Pending) -> Result<Prepared> {
         let s = &self.desk.sessions[i];
@@ -1335,12 +1474,12 @@ impl App {
         let Some(next) = s.queue.front() else {
             return false;
         };
-        if self.committing(&s.folders) || self.undoing(&s.folders) {
+        if self.git_work(&s.folders).is_some() || self.undoing(&s.folders) {
             return true;
         }
         let p = next.order.primary();
         let job = self.background_jobs.get(&(i, p));
-        if next.draft.peer.is_some() {
+        if next.draft.peer.is_some() || next.draft.check {
             return BOTH
                 .iter()
                 .any(|q| self.background_jobs.contains_key(&(i, *q)));
@@ -1424,6 +1563,7 @@ impl App {
     }
 
     fn dispatch(&mut self, ctx: &Context) {
+        self.follow_sign_ins();
         self.poll_save(ctx);
         let closing =
             self.dialog == Dialog::Closing || ctx.input(|i| i.viewport().close_requested());
@@ -1729,6 +1869,7 @@ impl App {
                 ex.code = code::View::default();
             }
         }
+        self.follow_click(ctx);
         let before = self.activity();
         self.dispatch(ctx);
         self.alert(ctx, &before);
@@ -1768,6 +1909,7 @@ impl App {
             // The final snapshot is durable. Freeze edits through Drop so
             // another save cannot rotate the recovery copy away.
             self.ready_to_close = true;
+            self.notices.quit();
             return;
         }
         let behind_dialog = (self.dialog == Dialog::None).then(|| ctx.memory(|m| m.focused()));
@@ -1814,6 +1956,7 @@ impl App {
             && self.explorer.values().all(|ex| ex.saving.is_empty())
             && !self.paint.busy()
             && !self.setup.updating.contains(&true)
+            && !self.plugins.changing()
             && !self
                 .setup
                 .connections
@@ -1821,6 +1964,8 @@ impl App {
                 .any(onboarding::Connection::running)
             && !self.github.busy
             && !self.drafts.values().any(history::Draft::running)
+            && !self.pushes.values().any(history::Push::running)
+            && !self.pushes.values().any(history::Push::asking_host)
             && self.undoing.is_none()
     }
     fn dirty(&self) -> bool {
@@ -1851,7 +1996,13 @@ pub(super) fn scroll_speed(input: &mut egui::RawInput, percent: u16) {
 }
 
 impl eframe::App for App {
-    fn raw_input_hook(&mut self, _ctx: &Context, raw_input: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &Context, raw_input: &mut egui::RawInput) {
+        // Windows reports the button also when it goes up outside. The tests have
+        // no real button.
+        #[cfg(all(target_os = "macos", not(test)))]
+        motion::reorder::watch(ctx, raw_input, webview::button_down);
+        #[cfg(any(not(target_os = "macos"), test))]
+        motion::reorder::watch(ctx, raw_input, || true);
         scroll_speed(raw_input, self.desk.appearance.scroll);
         // Taken out here, or a press would move the caret of the text below it.
         use egui::PointerButton::{Extra1, Extra2};
@@ -1886,6 +2037,8 @@ impl eframe::App for App {
             }
         }
         self.render(ctx);
+        #[cfg(target_os = "macos")]
+        webview::window_moves(self.dock.native_parent, !self.on_tab);
         let awake = self.stay_awake();
         self.awake.set(awake);
     }
@@ -1893,6 +2046,8 @@ impl eframe::App for App {
 impl Drop for App {
     fn drop(&mut self) {
         self.learning.stop();
+        self.notices.quit();
+        self.plugins.finish();
         if self.ready_to_close {
             return;
         }

@@ -23,6 +23,9 @@ $app = Join-Path $temp 'Installed app'
 $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$($id)_is1"
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) "$id.lnk"
 $uninstaller = "$app\unins000.exe"
+# initd writes these before its first notification.
+$activator = [guid]::NewGuid().ToString().ToUpper()
+$notices = "HKCU:\Software\Classes\AppUserModelId\$id", "HKCU:\Software\Classes\CLSID\{$activator}"
 
 function Invoke-SetupTest([string]$file, [string]$action, [bool]$success = $true) {
     $log = "$temp\$action.log"
@@ -92,18 +95,22 @@ function Invoke-LockRecoveryTest([string]$file, [string]$action, [switch]$Backgr
 }
 
 function Assert-Uninstalled {
-    if ((Test-Path $key) -or (Test-Path $shortcut) -or (Test-Path "$app\initd.exe") -or
+    if ((Test-Path $key) -or ((Test-Path $notices) -contains $true) -or (Test-Path $shortcut) -or (Test-Path "$app\initd.exe") -or
         (Test-Path "$app\LICENSE.txt") -or (Test-Path "$app\THIRD-PARTY.txt") -or (Test-Path "$app\COPYRIGHT-library.html") -or
         (Get-Content "$app\keep.txt") -ne 'unrelated') { throw 'Uninstall validation failed.' }
 }
 
 try {
     foreach ($version in '0.2.9', '0.2.10') {
-        & $Compiler /Q "/O$temp" "/F$version" "/DProductId=$id" "/DReleaseVersion=$version" "/DArch=$Architecture" "/DRustNotice=$rustNotice" "/DAppExe=$source" "/DAppIcon=$($icon.FullName)" "$PSScriptRoot\windows.iss"
+        & $Compiler /Q "/O$temp" "/F$version" "/DProductId=$id" "/DActivator=$activator" "/DReleaseVersion=$version" "/DArch=$Architecture" "/DRustNotice=$rustNotice" "/DAppExe=$source" "/DAppIcon=$($icon.FullName)" "$PSScriptRoot\windows.iss"
         if ($LASTEXITCODE) { throw 'Compilation failed.' }
     }
     Invoke-SetupTest "$temp\0.2.9.exe" Install
     Set-Content "$app\keep.txt" 'unrelated'
+    # As initd does. Installing alone must not make them.
+    if ((Test-Path $notices) -contains $true) { throw 'Setup registered notifications.' }
+    New-Item -Path $notices[0] -Force | Out-Null
+    New-Item -Path "$($notices[1])\LocalServer32" -Force -Value 'initd test' | Out-Null
     Set-Content "$app\initd.exe" 'broken'
     Set-Content "$app\THIRD-PARTY.txt" 'broken'
     Remove-Item -LiteralPath "$app\COPYRIGHT-library.html"
@@ -181,6 +188,7 @@ try {
         throw 'Removal touched an unrelated uninstaller slot.'
     }
 } finally {
+    foreach ($entry in $notices) { if (Test-Path $entry) { Remove-Item -LiteralPath $entry -Recurse } }
     # An orphan has no uninstall data. Never execute it during cleanup.
     if ((Test-Path $key) -and (Test-Path $uninstaller) -and
         (Test-Path ([IO.Path]::ChangeExtension($uninstaller, '.dat')))) {

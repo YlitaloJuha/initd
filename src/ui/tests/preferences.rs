@@ -130,14 +130,21 @@ fn settings_navigation_stays_put_and_providers_includes_updates() -> Result<()> 
     }
     let origin = label_pos(&out, "Settings");
     assert!(close.x - origin.x > 1100.);
-    for name in ["Providers", "Learning", "About", "Appearance"] {
+    for name in [
+        "Chat",
+        "Notifications",
+        "Providers",
+        "Plugins",
+        "Learning",
+        "About",
+        "Appearance",
+    ] {
         out = click(&mut app, &ctx, size, label_pos(&out, name));
         assert_eq!(settings_close_pos(&out), close);
         assert_eq!(label_pos(&out, "Settings"), origin);
         if name == "Providers" {
-            label_pos(&out, "Check now");
-            assert!(label_pos(&out, "Provider updates").x > origin.x + 180.);
-            label_pos(&out, "Check again");
+            label_pos(&out, "Check for updates daily");
+            assert!(label_pos(&out, "Release notes").x > origin.x + 180.);
             for text in ["New chats", "FreeHand", "Use custom defaults"] {
                 assert!(!shows(&out, text));
             }
@@ -223,8 +230,16 @@ fn appearance_changes_are_live_and_restore_neutral() -> Result<()> {
     assert_eq!(colors().control, Color32::from_rgb(24, 125, 108));
     let out = click(&mut app, &ctx, size, label_pos(&out, "Dark"));
     assert_eq!(colors().control, Color32::from_rgb(63, 217, 174));
+    // The pages beside it keep their choices.
+    app.desk.appearance.agents = false;
+    app.desk.appearance.notify_names = true;
     click(&mut app, &ctx, size, label_pos(&out, "Restore defaults"));
-    assert!(app.desk.appearance == crate::store::Appearance::default());
+    let kept = crate::store::Appearance {
+        agents: false,
+        notify_names: true,
+        ..Default::default()
+    };
+    assert!(app.desk.appearance == kept);
     assert!(!colors().light);
     Ok(())
 }
@@ -232,43 +247,34 @@ fn appearance_changes_are_live_and_restore_neutral() -> Result<()> {
 #[test]
 fn appearance_switches_and_width_slider_update_the_saved_values() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
-    let size = [1100, 970];
+    ctx.enable_accesskit();
+    let size = [1100, 1070];
     app.dialog = Dialog::Appearance;
     render(&mut app, &ctx, size, 0.);
     let mut out = render(&mut app, &ctx, size, 0.2);
     for name in [
-        "Reduce motion",
-        "Show thumbnail stack",
-        "Show agent list",
-        "Save tool output and reasoning summaries",
-        if cfg!(target_os = "macos") {
-            "Dock alert when a chat finishes or needs you"
-        } else {
-            "Taskbar alert when a chat finishes or needs you"
-        },
+        "Chat",
+        "Thumbnails",
+        "Agent list",
+        "Save tool output",
         #[cfg(any(windows, target_os = "macos"))]
-        "Keep the computer awake while agents work",
+        "Stay awake while agents work",
+        "Notifications",
+        if cfg!(target_os = "macos") {
+            "Bounce Dock icon"
+        } else {
+            "Flash taskbar button"
+        },
+        "Appearance",
+        "Reduce motion",
     ] {
         out = click(&mut app, &ctx, size, label_pos(&out, name));
     }
-    let y = label_pos(&out, "Chat width").y;
-    let rail = out
-        .shapes
-        .iter()
-        .find_map(|s| match &s.shape {
-            egui::Shape::Rect(r)
-                if (r.rect.center().y - y).abs() < 2. && (r.rect.width() - 148.).abs() < 4. =>
-            {
-                Some(r.rect)
-            }
-            _ => None,
-        })
-        .expect("chat width slider");
     click(
         &mut app,
         &ctx,
         size,
-        rail.right_center() - egui::vec2(4., 0.),
+        slider::step(&out, "Chat width", 26, 27),
     );
     let prefs = app.desk.appearance;
     assert!(prefs.reduce_motion && !prefs.thumbnails && !prefs.agents && !prefs.keep_details);
@@ -301,14 +307,21 @@ fn about_shows_the_version_owner_and_credits_at_minimum_size() -> Result<()> {
     for text in [
         concat!("Version ", env!("CARGO_PKG_VERSION")),
         "© 2026 Juha Ylitalo",
-        "initd on GitHub",
-        "Licenses and notices",
-        "JetBrains Mono license",
-        "Inter license",
-        "Lucide icon licenses",
+        "GitHub",
     ] {
         label_pos(&out, text);
     }
+    click(&mut app, &ctx, size, label_pos(&out, "Licenses"));
+    settled(&mut app, &ctx, size, 1.);
+    let out = settled(&mut app, &ctx, size, 1.5);
+    for text in ["initd", "JetBrains Mono", "Lucide"] {
+        label_pos(&out, text);
+    }
+    assert!(!mentions(&out, "SIL OPEN FONT LICENSE"));
+    let out = click(&mut app, &ctx, size, label_pos(&out, "Inter"));
+    assert!(mentions(&out, "SIL OPEN FONT LICENSE"));
+    app.leave_page(&ctx);
+    let out = settled(&mut app, &ctx, size, 2.5);
     let out = click(&mut app, &ctx, size, label_pos(&out, "Providers"));
     assert!(app.dialog == Dialog::Setup);
     click(&mut app, &ctx, size, settings_close_pos(&out));
@@ -337,11 +350,7 @@ fn about_update_results_keep_the_check_button_and_credits_in_place() -> Result<(
             app.initd_check_failed = failed;
             app.desk.news.app.latest = latest.map(str::to_owned);
             let out = render(&mut app, &ctx, size, 0.3 + i as f64 * 0.2);
-            for name in [
-                "Check for updates now",
-                "Licenses and notices",
-                "JetBrains Mono license",
-            ] {
+            for name in ["Check for updates", "Check daily", "Licenses"] {
                 assert_eq!(
                     label_pos(&out, name),
                     label_pos(&baseline, name),
@@ -365,8 +374,8 @@ fn initd_update_controls_share_one_opt_in() -> Result<()> {
     assert!(app.desk.news.app.daily);
     app.dialog = Dialog::About;
     let out = settled(&mut app, &ctx, size, 0.6);
-    label_pos(&out, "Check for updates now");
-    click(&mut app, &ctx, size, label_pos(&out, toggle));
+    label_pos(&out, "Check for updates");
+    click(&mut app, &ctx, size, label_pos(&out, "Check daily"));
     assert!(!app.desk.news.app.daily);
     assert!(!app.desk.news.watch);
     app.tx
@@ -374,7 +383,7 @@ fn initd_update_controls_share_one_opt_in() -> Result<()> {
         .unwrap();
     app.messages(&ctx);
     let out = render(&mut app, &ctx, size, 1.);
-    label_pos(&out, "initd 100.0.0 is available · View release");
+    label_pos(&out, "100.0.0 is out");
     app.tx.send(Message::InitdVersion(None)).unwrap();
     app.messages(&ctx);
     assert!(app.initd_check_failed && app.desk.news.app.available().is_some());
@@ -388,12 +397,7 @@ fn manual_initd_check_works_with_automatic_checks_disabled() -> Result<()> {
     let size = [790, 570];
     app.dialog = Dialog::About;
     let out = settled(&mut app, &ctx, size, 0.);
-    click(
-        &mut app,
-        &ctx,
-        size,
-        label_pos(&out, "Check for updates now"),
-    );
+    click(&mut app, &ctx, size, label_pos(&out, "Check for updates"));
     assert!(app.desk.news.app.checked.is_some());
     for _ in 0..220 {
         app.messages(&ctx);
@@ -417,10 +421,12 @@ fn search_links_to_updates_inside_providers() -> Result<()> {
     let out = render(&mut app, &ctx, size, 0.4);
     let at = label_pos(&out, "Provider updates");
     click(&mut app, &ctx, size, at);
-    let out = render(&mut app, &ctx, size, 1.);
+    settled(&mut app, &ctx, size, 1.);
+    let out = settled(&mut app, &ctx, size, 2.);
     assert!(app.dialog == Dialog::Setup);
     assert!(!app.setup.jump_to_updates);
-    assert!(label_pos(&out, "Provider updates").x > 175.);
+    assert!(app.page == Some(settings::Page::Notes(None)));
+    label_pos(&out, "Pinned only");
     assert!(label_pos(&out, "Check now").y < 520.);
     assert!(!app.desk.news.watch);
     assert!(app.jobs.is_empty());
@@ -452,7 +458,7 @@ fn action_buttons_follow_the_current_scheme() -> Result<()> {
 }
 
 #[test]
-fn appearance_rows_align_and_the_footer_stays_visible() -> Result<()> {
+fn appearance_rows_align_and_fit_most_windows() -> Result<()> {
     for scheme in [Scheme::Light, Scheme::Dark] {
         let (_dir, mut app, ctx) = app()?;
         app.dialog = Dialog::Appearance;
@@ -471,20 +477,15 @@ fn appearance_rows_align_and_the_footer_stays_visible() -> Result<()> {
                 let t = texts(&out).find(|t| t.galley.text() == text);
                 t.unwrap().pos.x
             };
-            let restore = label_pos(&out, "Restore defaults");
-            assert!(restore.y < size[1] as f32 - 24.);
+            for name in ["Mode", "Frame glow", "Reduce motion", "Interface scale"] {
+                assert!((left(name) - left("Mode")).abs() < 1., "{name}");
+            }
             if size[1] >= 713 {
-                for name in [
-                    "Frame glow",
-                    "Chat text",
-                    "Code and editor",
-                    "Chat width",
-                    "Scroll speed",
-                ] {
-                    assert!((left(name) - left("Interface scale")).abs() < 1., "{name}");
+                for name in ["Chat text", "Code", "Chat width", "Scroll speed"] {
+                    assert!((left(name) - left("Mode")).abs() < 1., "{name}");
                 }
-                let last = label_pos(&out, "Save tool output and reasoning summaries");
-                assert!(restore.y - last.y >= 30.);
+                let restore = label_pos(&out, "Restore defaults");
+                assert!(restore.y < size[1] as f32 - 24.);
             }
         }
     }
@@ -498,6 +499,8 @@ fn settings_frame_clears_the_tab_strip_and_uses_one_heading_column() -> Result<(
         app.desk.appearance.scale = scale;
         for (page, name) in [
             (Dialog::Appearance, "Appearance"),
+            (Dialog::Chat, "Chat"),
+            (Dialog::Notifications, "Notifications"),
             (Dialog::Setup, "Providers"),
             (Dialog::Learning, "Learning"),
             (Dialog::About, "About"),
@@ -516,8 +519,12 @@ fn settings_frame_clears_the_tab_strip_and_uses_one_heading_column() -> Result<(
                 bounds.bottom() <= ctx.content_rect().bottom() - 10.,
                 "{bounds:?}"
             );
-            let title = label_pos(&out, name);
-            assert!((title.y - label_pos(&out, "Settings").y).abs() < 1.);
+            let line = label_pos(&out, "Settings").y;
+            let heading = texts(&out).any(|t| {
+                let y = t.pos.y + t.galley.size().y / 2.;
+                t.galley.text() == name && (y - line).abs() < 1.
+            });
+            assert!(heading, "{name}");
         }
     }
     Ok(())
@@ -589,6 +596,362 @@ fn neutral_controls_and_focus_stay_achromatic_in_both_schemes() -> Result<()> {
         let pair = theme::theme_at(0, &[]);
         neutral(theme::rgb(pair.light));
         neutral(theme::rgb(pair.dark));
+    }
+    Ok(())
+}
+
+fn releases(app: &mut App) {
+    let of = |provider: Provider, title: &str, page: &str, date: &str| news::Item {
+        provider,
+        title: title.into(),
+        url: format!("https://{page}"),
+        date: date.into(),
+        published: 0,
+        summary: String::new(),
+        desktop_mention: false,
+        pinned: false,
+        unread: true,
+        note: String::new(),
+    };
+    let codex = "developers.openai.com/codex/changelog/";
+    let mut items = vec![
+        of(Provider::Codex, "Codex CLI 0.178.0", codex, "21 Dec"),
+        of(
+            Provider::Claude,
+            "Claude Code 2.1.0",
+            "claude.com/changelog",
+            "19 Dec",
+        ),
+        of(
+            Provider::Codex,
+            "Worktrees in the desktop app",
+            codex,
+            "16 Dec",
+        ),
+        of(Provider::Codex, "Codex CLI 0.177.4", codex, "12 Dec"),
+    ];
+    items[0].summary =
+        "Resume picks up where an interrupted turn stopped, and review reads whole files.".into();
+    items[2].pinned = true;
+    items[2].note = "Compare with worktrees in initd.".into();
+    items[2].unread = false;
+    items[3].unread = false;
+    app.desk.news.items = items;
+    app.desk.news.changes = vec!["Codex · codex-cli 0.176.2 → codex-cli 0.177.4".into()];
+}
+
+#[test]
+fn a_provider_and_its_release_notes_open_over_the_settings_and_lead_back() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let size = [790, 570];
+    provider_versions(&mut app);
+    app.setup.info[1].exe = "/opt/tools/codex".into();
+    releases(&mut app);
+    app.dialog = Dialog::Setup;
+    let go = |app: &mut App, name: &str| {
+        let t = ctx.input(|i| i.time);
+        let out = settled(app, &ctx, size, t + 0.5);
+        let at = label_pos(&out, name);
+        click(app, &ctx, size, at);
+        let t = ctx.input(|i| i.time);
+        settled(app, &ctx, size, t + 0.5)
+    };
+    let out = settled(&mut app, &ctx, size, 0.);
+    label_pos(&out, "2 new");
+    let out = go(&mut app, "Codex");
+    for text in ["Signed in · 0.177.4", "/opt/tools/codex", "1 new"] {
+        label_pos(&out, text);
+    }
+    go(&mut app, "Models");
+    assert!(app.page == Some(settings::Page::Provider(Provider::Codex, true)));
+    let out = go(&mut app, "What’s new");
+    label_pos(&out, "Codex release notes");
+    // Only its own, and what changed in the installed one.
+    let changed = "0.176.2 → 0.177.4 · Latest 0.178.0";
+    label_pos(&out, changed);
+    assert!(!shows(&out, "Claude Code 2.1.0") && !shows(&out, "Claude changelog"));
+    let out = go(&mut app, "Codex CLI");
+    label_pos(&out, "0.176.2");
+    let out = go(&mut app, "Codex CLI 0.178.0");
+    assert!(!app.desk.news.items[0].unread);
+    assert!(mentions(&out, "Resume picks up"));
+    label_pos(&out, "Open release notes");
+    let pin = button_pos(&out, "Pin · Codex CLI 0.178.0");
+    click(&mut app, &ctx, size, pin);
+    assert!(app.desk.news.items[0].pinned);
+    let out = go(&mut app, "Pinned only");
+    label_pos(&out, "Codex CLI 0.178.0");
+    assert!(!shows(&out, "Codex CLI 0.177.4") && !shows(&out, changed));
+    go(&mut app, "Pinned only");
+    // What is new in Claude stays new.
+    go(&mut app, "Mark all read");
+    assert!(app.desk.news.changes.is_empty() && app.desk.news.items[1].unread);
+    let back = |app: &mut App| {
+        let t = ctx.input(|i| i.time);
+        frame(app, &ctx, size, t + 0.1, vec![key(Key::Escape)]);
+        settled(app, &ctx, size, t + 0.5)
+    };
+    let out = back(&mut app);
+    assert!(app.page == Some(settings::Page::Provider(Provider::Codex, false)));
+    label_pos(&out, "Program");
+    let out = back(&mut app);
+    assert!(app.page.is_none() && app.dialog == Dialog::Setup);
+    label_pos(&out, "1 new");
+    let out = go(&mut app, "Release notes");
+    label_pos(&out, "Claude Code 2.1.0");
+    assert!(shows(&out, "Claude changelog"));
+    // Another page of the settings does not keep it open.
+    app.dialog = Dialog::Chat;
+    render(&mut app, &ctx, size, 90.);
+    assert!(app.page.is_none());
+    Ok(())
+}
+
+#[test]
+fn the_keyboard_stays_on_models_and_the_version_is_checked_behind_a_picture() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let size = [790, 570];
+    provider_versions(&mut app);
+    app.dialog = Dialog::Setup;
+    settled(&mut app, &ctx, size, 0.);
+    let codex = Provider::Codex;
+    let page = settings::Page::Provider(codex, false);
+    app.open_page(page, Some(egui::Id::new("a line")), &ctx);
+    let out = render(&mut app, &ctx, size, 0.2);
+    let mut commands = out.viewport_output.values().flat_map(|v| &v.commands);
+    let which = commands.find_map(|command| match command {
+        egui::ViewportCommand::Screenshot(which) => Some(which.clone()),
+        _ => None,
+    });
+    let window = egui::ColorImage::filled(size.map(|side| side as usize), Color32::GRAY);
+    let picture = egui::Event::Screenshot {
+        viewport_id: egui::ViewportId::ROOT,
+        user_data: which.unwrap(),
+        image: window.into(),
+    };
+    frame(&mut app, &ctx, size, 0.3, vec![picture]);
+    let focus = |out: &egui::FullOutput| {
+        let tree = out.platform_output.accesskit_update.as_ref().unwrap();
+        let node = tree.nodes.iter().find(|(id, _)| *id == tree.focus);
+        let name = node.and_then(|(_, n)| n.label().map(str::to_owned));
+        name.unwrap_or_default()
+    };
+    let mut time = 0.4;
+    let mut hit = |app: &mut App, k: Key| {
+        time += 0.1;
+        frame(app, &ctx, size, time, vec![key(k)]);
+        time += 0.1;
+        render(app, &ctx, size, time)
+    };
+    for _ in 0..12 {
+        if focus(&hit(&mut app, Key::Tab)).starts_with("Models") {
+            break;
+        }
+    }
+    for open in [true, false] {
+        let out = hit(&mut app, Key::Enter);
+        assert!(app.page == Some(settings::Page::Provider(codex, open)));
+        assert!(focus(&out).starts_with("Models"), "{}", focus(&out));
+    }
+    // The list of the providers is not drawn now, so this is up to the page.
+    app.setup.versions = Default::default();
+    render(&mut app, &ctx, size, 9.);
+    let [claude, codex] = &app.setup.versions;
+    assert!(matches!(claude, VersionCheck::Unchecked));
+    assert!(matches!(codex, VersionCheck::Checking));
+    Ok(())
+}
+
+#[test]
+fn the_updater_waits_for_running_tasks() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let size = [790, 570];
+    provider_versions(&mut app);
+    let codex = Provider::Codex;
+    running(&mut app, &ctx, codex, working(), 42);
+    app.dialog = Dialog::Setup;
+    settled(&mut app, &ctx, size, 0.);
+    app.open_page(settings::Page::Provider(codex, false), None, &ctx);
+    app.setup.confirm_update = Some(codex);
+    render(&mut app, &ctx, size, 0.5);
+    let out = settled(&mut app, &ctx, size, 1.);
+    click(&mut app, &ctx, size, label_pos(&out, "Run updater"));
+    assert!(!app.setup.updating[1] && app.setup.confirm_update == Some(codex));
+    // Without the task it starts. There is no such program here.
+    app.jobs.clear();
+    app.setup.info[1].exe = "/absent/codex".into();
+    let time = ctx.input(|i| i.time);
+    let out = settled(&mut app, &ctx, size, time + 0.5);
+    click(&mut app, &ctx, size, label_pos(&out, "Run updater"));
+    // It may have failed already.
+    let started = app.setup.updating[1] || app.setup.update_result[1].is_some();
+    assert!(started && app.setup.confirm_update.is_none());
+    Ok(())
+}
+
+#[test]
+fn the_line_of_a_provider_says_what_is_wrong_and_has_the_button_for_it() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let size = [790, 570];
+    provider_versions(&mut app);
+    app.dialog = Dialog::Setup;
+    let mut time = 0.;
+    let mut look = |app: &mut App, texts: &[&str]| {
+        time += 1.;
+        let out = settled(app, &ctx, size, time);
+        for text in texts {
+            label_pos(&out, text);
+        }
+    };
+    app.setup.info[0].signed_in = false;
+    app.setup.info[0].exe = "/opt/tools/claude".into();
+    app.setup.info[1].models.clear();
+    look(
+        &mut app,
+        &[
+            "Check sign-in",
+            "Sign in to Claude…",
+            "No models",
+            "Load models…",
+        ],
+    );
+    app.setup.info[0] = Default::default();
+    app.setup.info[1].models = vec![model::Model::default()];
+    app.setup.info[1].notice = "Model list unavailable".into();
+    look(
+        &mut app,
+        &[
+            "Not found",
+            "Set up Claude Code…",
+            "Model list unavailable",
+            "Update to 0.178.0…",
+        ],
+    );
+    app.setup.info[1].notice.clear();
+    app.setup.info[1].exe = "/Applications/Codex.app/Contents/Resources/codex".into();
+    look(&mut app, &["0.178.0 is out"]);
+    Ok(())
+}
+
+/// Every page of the settings, with what opens over some of them.
+pub(super) fn pictures(
+    ctx: &Context,
+    mut draw: impl FnMut(&mut App, &str, [u32; 2]) -> Result<()>,
+) -> Result<()> {
+    let (size, small) = ([1100, 720], [790, 570]);
+    for (scheme, end) in [(Scheme::Dark, ""), (Scheme::Light, "-light")] {
+        let (_dir, mut app, clicks) = app()?;
+        app.desk.appearance.scheme = scheme;
+        app.changed(ctx);
+        let mut shot = |app: &mut App, name: &str| -> Result<()> {
+            for (size, tail) in [(size, ""), (small, "-small")] {
+                // The picture behind a page is of the window in this size.
+                if let Some(page) = app.page.take() {
+                    let ask = app.setup.confirm_update;
+                    draw(app, &format!("settings-before-{name}{end}{tail}"), size)?;
+                    app.open_page(page, None, ctx);
+                    app.setup.confirm_update = ask;
+                }
+                draw(app, &format!("settings-{name}{end}{tail}"), size)?;
+            }
+            Ok(())
+        };
+        for (name, page) in [
+            ("appearance", Dialog::Appearance),
+            ("chat", Dialog::Chat),
+            ("notifications", Dialog::Notifications),
+        ] {
+            app.dialog = page;
+            #[cfg(target_os = "macos")]
+            notifications::attach(&mut app, false);
+            shot(&mut app, name)?;
+        }
+        provider_versions(&mut app);
+        for (info, names) in app.setup.info.iter_mut().zip([
+            ["Opus", "Sonnet", "Haiku"],
+            ["GPT-5.5", "GPT-5.5 Codex", "GPT-5.5 mini"],
+        ]) {
+            info.models = names
+                .map(|name| model::Model {
+                    name: name.into(),
+                    ..Default::default()
+                })
+                .into();
+        }
+        for (info, cli) in app.setup.info.iter_mut().zip(["claude", "codex"]) {
+            info.exe = format!("/opt/homebrew/bin/{cli}").into();
+        }
+        releases(&mut app);
+        app.desk.news.checked = jiff::Timestamp::now().as_second() - 120;
+        app.dialog = Dialog::Setup;
+        shot(&mut app, "providers")?;
+        let codex = Provider::Codex;
+        let pages = [
+            ("provider", settings::Page::Provider(codex, false)),
+            ("provider-models", settings::Page::Provider(codex, true)),
+            ("releases", settings::Page::Notes(None)),
+        ];
+        for (name, page) in pages {
+            if name == "releases" {
+                let first = &app.desk.news.items[0];
+                app.setup.release = Some((first.url.clone(), first.title.clone()));
+            }
+            app.page = Some(page);
+            shot(&mut app, name)?;
+        }
+        let page = settings::Page::Provider(codex, false);
+        app.page = Some(page);
+        app.setup.confirm_update = Some(codex);
+        shot(&mut app, "provider-update")?;
+        app.setup.confirm_update = None;
+        app.setup.checking[1] = true;
+        app.page = Some(page);
+        shot(&mut app, "provider-busy")?;
+        app.page = None;
+        shot(&mut app, "providers-busy")?;
+        app.setup.checking[1] = false;
+        app.setup.info[0].signed_in = false;
+        app.setup.info[1] = Default::default();
+        shot(&mut app, "providers-setup")?;
+        app.dialog = Dialog::Learning;
+        shot(&mut app, "learning-off")?;
+        skillopt::storefront(&mut app);
+        shot(&mut app, "learning")?;
+        app.edit_learning(Provider::Codex);
+        app.page = Some(settings::Page::Suggestions);
+        shot(&mut app, "learning-suggestions")?;
+        app.page = Some(settings::Page::Learning);
+        shot(&mut app, "learning-help")?;
+        app.page = None;
+        skillopt::storefront_idle(&mut app);
+        skillopt::storefront_proposal(&mut app);
+        shot(&mut app, "learning-idle")?;
+        app.edit_learning(Provider::Codex);
+        app.page = Some(settings::Page::Rules);
+        shot(&mut app, "learning-rules")?;
+        app.page = None;
+        #[cfg(target_os = "macos")]
+        {
+            app.dialog = Dialog::Notifications;
+            notifications::attach(&mut app, true);
+            shot(&mut app, "notifications-blocked")?;
+        }
+        app.dialog = Dialog::About;
+        shot(&mut app, "about")?;
+        app.page = Some(settings::Page::Licenses);
+        shot(&mut app, "licenses")?;
+        app.page = None;
+        app.desk.news.app.latest = Some("0.4.0".into());
+        shot(&mut app, "about-update")?;
+        app.dialog = Dialog::None;
+        clicks.enable_accesskit();
+        app.dock.loaded_browser("https://example.org/");
+        let out = settled(&mut app, &clicks, size, 0.);
+        let settings = button_pos(&out, "Browser settings");
+        click(&mut app, &clicks, size, settings);
+        shot(&mut app, "browser")?;
     }
     Ok(())
 }

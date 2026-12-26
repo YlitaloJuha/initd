@@ -1,11 +1,15 @@
 //! Uncommitted changes in one repository. They follow each refresh of the
 //! working folder.
+use super::comments::Notes;
 use super::commit::{Ask, Draft};
-use super::files::Files;
+use super::diff::Page;
+use super::files::{Files, Listing};
+use super::outbox::Offer;
 use super::*;
+use crate::review::{self, Index, Source, Subject};
 
 pub(in crate::ui) struct Review {
-    pub(super) root: PathBuf,
+    pub(in crate::ui) root: PathBuf,
     opened: u64,
     version: u64,
     pub(super) changes: Vec<(String, String)>,
@@ -37,6 +41,7 @@ impl Review {
         draft: &mut Draft,
         unsaved: &[PathBuf],
         off: Option<&str>,
+        (notes, offer): (&mut Notes, &Offer),
     ) -> Option<Ask> {
         let repo = ex.workspace.repos.iter().find(|r| r.root == self.root);
         let Some(repo) = repo else {
@@ -80,6 +85,14 @@ impl Review {
         let note = unsaved
             .contains(&file)
             .then_some("Unsaved edits in the editor are not included.");
+        let subject = |file: &str| Subject {
+            root: root.clone(),
+            file: file.into(),
+            source: Source::Working {
+                base: String::new(),
+            },
+        };
+        let mut go = None;
         let area = ui.available_size();
         let up = egui::Layout::bottom_up(egui::Align::Min);
         let order = ui.allocate_ui_with_layout(area, up, |ui| {
@@ -90,35 +103,53 @@ impl Review {
             let edited: Vec<_> = edited.map(|(_, f)| f.as_str()).collect();
             let order = draft.show(ui, repo, &partly, &edited, off);
             ui.separator();
+            go = offer.show(ui, notes);
             let rest = egui::UiBuilder::new()
                 .max_rect(ui.available_rect_before_wrap())
                 .layout(egui::Layout::top_down(egui::Align::Min));
             ui.scope_builder(rest, |ui| {
-                if self.changes.is_empty() {
+                let here = |c: &review::Comment| c.subject.beside(&subject(""));
+                if self.changes.is_empty() && !notes.list.iter().any(here) {
                     ui.label(label("Working tree clean"));
                     return;
                 }
                 let enabled = !draft.running();
-                let shown = self.files.show(
-                    ui,
-                    (root, self.opened),
-                    &self.changes,
-                    Some((&mut draft.ticks, enabled)),
+                let files = Listing {
+                    files: &self.changes,
+                    ticks: Some((&mut draft.ticks, enabled)),
                     note,
-                    |file| {
-                        let (root, file) = (root.clone(), file.to_owned());
-                        move || {
-                            let stamp = workspace::commit::stamp(&root.join(&file));
-                            Ok((stamp, workspace::patch::working(&root, &file)?))
-                        }
-                    },
-                );
+                };
+                let key = (root, self.opened);
+                let notes = Some((&mut *notes, &subject as _));
+                let shown = self.files.show(ui, key, files, notes, |file, comments| {
+                    let (root, file) = (root.clone(), file.to_owned());
+                    move || {
+                        let stamp = workspace::commit::stamp(&root.join(&file));
+                        let base = workspace::patch::base(&root)?;
+                        let rows = workspace::patch::working(&root, &file, &base)?;
+                        let index = Index::read(&root, &file, &rows);
+                        let source = Source::Working { base };
+                        let subject = Subject { root, file, source };
+                        let found = review::find(&subject, &rows, &index, &comments);
+                        Ok(Page {
+                            stamp,
+                            rows,
+                            subject: Some(subject),
+                            index: Some(index),
+                            found,
+                        })
+                    }
+                });
                 if let Some(stamp) = shown {
                     draft.seen.insert(self.files.selected.clone(), stamp);
                 }
             });
             order
         });
-        order.inner.map(Ask::Commit).or(refresh)
+        let go = go.or_else(|| offer.pressed(notes));
+        if let Some(go) = go {
+            return Some(Ask::Comments(go));
+        }
+        order.inner.or(refresh)
     }
 }

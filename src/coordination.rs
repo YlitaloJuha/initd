@@ -68,7 +68,7 @@ fn author(e: &Entry, free: bool) -> Option<&str> {
     }
 }
 
-fn cut(text: &str, limit: usize) -> &str {
+pub fn cut(text: &str, limit: usize) -> &str {
     let mut end = limit.min(text.len());
     while !text.is_char_boundary(end) {
         end -= 1;

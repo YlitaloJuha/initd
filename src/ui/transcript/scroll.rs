@@ -12,12 +12,14 @@ struct Position {
     seen: usize,
     streamed: usize,
     hold: bool,
-    chapter: Option<Chapter>,
+    glide: Option<Glide>,
 }
 
+/// A short scroll to a place in the conversation.
 #[derive(Clone, Copy)]
-struct Chapter {
-    row: usize,
+struct Glide {
+    /// None is the end, also when it moves on meanwhile.
+    row: Option<usize>,
     start: f64,
     from: Option<f32>,
 }
@@ -44,10 +46,22 @@ pub(super) fn flip(ui: &Ui, id: Id, open: bool) {
     ui.ctx().request_repaint();
 }
 
-// Reset to follow mode instead of jumping to a particular row. A new reply
-// could otherwise arrive between the click and the next layout pass.
-pub(super) fn follow(viewport: &Ui) {
-    viewport.data_mut(|d| d.remove::<Position>(viewport.id()));
+/// Return to the end and follow it again. A new reply can arrive between the
+/// click and the next layout pass, so this never aims at a particular row.
+pub(super) fn to_latest(viewport: &Ui, reduce_motion: bool) {
+    let id = viewport.id();
+    let start = viewport.input(|i| i.time);
+    viewport.data_mut(|d| {
+        if reduce_motion {
+            d.remove::<Position>(id);
+        } else {
+            d.get_temp_mut_or_default::<Position>(id).glide = Some(Glide {
+                row: None,
+                start,
+                from: None,
+            });
+        }
+    });
 }
 
 impl Anchors {
@@ -66,8 +80,8 @@ impl Anchors {
     }
 
     pub(super) fn chapter(&mut self, ui: &Ui, row: usize) {
-        self.previous.chapter = Some(Chapter {
-            row,
+        self.previous.glide = Some(Glide {
+            row: Some(row),
             start: ui.input(|i| i.time),
             from: None,
         });
@@ -78,7 +92,7 @@ impl Anchors {
         // Keep the remembered row in the rendered range on the first frame back.
         let reading = self.previous.away_since.and(self.previous.first);
         if let Some(n) = jump
-            .or_else(|| self.previous.chapter.map(|c| c.row))
+            .or_else(|| self.previous.glide.and_then(|g| g.row))
             .or_else(|| reading.map(|(n, _)| n))
         {
             *show = (*show).max(entries.saturating_sub(n));
@@ -92,7 +106,7 @@ impl Anchors {
 
     pub(super) fn row(&mut self, n: usize, rect: Rect) {
         let top = rect.top() - self.origin;
-        if self.previous.chapter.is_some_and(|c| c.row == n) {
+        if self.previous.glide.is_some_and(|g| g.row == Some(n)) {
             self.target = Some(top);
         }
         if self.first.is_none() && rect.bottom() - self.origin > self.view.top() {
@@ -117,29 +131,32 @@ impl Anchors {
         let hold = clicked || self.previous.hold;
         self.previous.hold = clicked;
         if jumping || ui.input(|i| i.pointer.any_pressed() || i.raw_scroll_delta.y != 0.) {
-            self.previous.chapter = None;
+            self.previous.glide = None;
         }
         if jumping {
             return;
         }
         // Loading earlier history prepends rows. Account for that height
         // before interpolating, so the first frame still shows the old turn.
-        let chapter = self.previous.chapter.take().zip(self.target);
-        let delta = if let Some((mut c, target)) = chapter {
-            let from = *c.from.get_or_insert(self.view.top() + self.shift);
-            let t = ((ui.input(|i| i.time) - c.start) / 0.2).clamp(0., 1.) as f32;
+        let end = (ui.min_size().y - self.view.height()).max(0.);
+        let glide = self.previous.glide.take().and_then(|g| {
+            let target = g.row.map_or(Some(end), |_| self.target)?;
+            Some((g, target.min(end)))
+        });
+        let delta = if let Some((mut g, target)) = glide {
+            let from = *g.from.get_or_insert(self.view.top() + self.shift);
+            let t = ((ui.input(|i| i.time) - g.start) / 0.2).clamp(0., 1.) as f32;
             if t < 1. {
-                self.previous.chapter = Some(c);
+                self.previous.glide = Some(g);
                 ui.ctx().request_repaint();
             }
-            let end = target.min((ui.min_size().y - self.view.height()).max(0.));
-            egui::lerp(from..=end, t * t * (3. - 2. * t)) - self.view.top()
+            egui::lerp(from..=target, t * t * (3. - 2. * t)) - self.view.top()
         } else if hold || self.previous.away_since.is_some() {
             self.shift
         } else {
             // Follow only when already at the bottom. egui applies a wheel
             // gesture after this adjustment, so it always releases following.
-            (ui.min_size().y - self.view.height()).max(0.) - self.view.top()
+            end - self.view.top()
         };
         if delta.abs() > 0.5 {
             ui.scroll_with_delta(vec2(0., -delta));
@@ -166,6 +183,10 @@ impl Anchors {
         }
         viewport.data_mut(|d| d.insert_temp(viewport.id(), position));
         let elapsed = now - position.away_since?;
+        // Already on the way there.
+        if position.glide.is_some_and(|g| g.row.is_none()) {
+            return None;
+        }
         if elapsed < 0.15 {
             viewport
                 .ctx()

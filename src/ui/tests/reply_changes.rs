@@ -68,8 +68,9 @@ fn all(dir: &Path) -> BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)> {
 fn shown(store: &Path, changes: &model::Changes) -> Result<Vec<(String, String, String)>> {
     let repos = turns::open(store, &changes.id)?;
     let row = |(n, (status, name))| {
-        let lines = turns::lines(store, &changes.id, &repos, n)?.join("\n");
-        Ok((status, name, lines))
+        let rows = turns::lines(store, &changes.id, &repos, n)?;
+        let lines = rows.into_iter().map(|row| row.text).collect::<Vec<_>>();
+        Ok((status, name, lines.join("\n")))
     };
     turns::rows(&repos)
         .into_iter()
@@ -121,6 +122,25 @@ fn a_reply_shows_only_what_it_changed_itself() -> Result<()> {
         let out = wait_for(&mut app, &ctx, "+// Theirs");
         assert!(!mentions(&out, "+// Mine"));
     }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_backslash_in_a_name_is_not_a_folder() -> Result<()> {
+    let (_f, _dir, shop, mut app, ctx) = shop()?;
+    run(&mut app, &ctx, Provider::Claude, "echo x > 'a\\b.txt'")?;
+    let id = reply(&app);
+    let repos = turns::open(&app.changes_dir(), &id)?;
+    assert_eq!(turns::rows(&repos)[0].1, "a\\b.txt");
+    assert_eq!(turns::file(&repos, 0).1, "a\\b.txt");
+    assert_eq!(fs::read_to_string(turns::path(&repos, 0))?, "x\n");
+    assert!(turns::path(&repos, 0).starts_with(&shop));
+    // The button is on, so it was found.
+    app.show_reply(&ctx, &id);
+    wait_for(&mut app, &ctx, "+x");
+    press(&mut app, &ctx, SIZE, "Open file");
+    assert!(app.dialog == Dialog::None);
     Ok(())
 }
 
@@ -562,6 +582,26 @@ fn an_undo_and_its_undo_bring_back_exactly_what_was_there() -> Result<()> {
     workspace::line_changes(&shop, &shop.join("README.md"))?;
     assert!(git == all(&shop.join(".git")), "the repository was touched");
     wait_for(&mut app, &ctx, "Undo these changes…");
+    Ok(())
+}
+
+#[test]
+fn the_question_warns_when_a_file_for_keys_went() -> Result<()> {
+    let (_f, _dir, shop, mut app, ctx) = shop()?;
+    fs::write(shop.join(".env"), "KEY=made-up\n")?;
+    let warning = "What it held may now be only in a file listed here";
+    for (script, warns) in [
+        ("echo Agent > notes.md", false),
+        ("sed s/KEY/NAME/ .env > config.txt; rm .env", true),
+    ] {
+        run(&mut app, &ctx, Provider::Claude, script)?;
+        let id = last(&app).unwrap().id;
+        app.show_reply(&ctx, &id);
+        let out = ask(&mut app, &ctx);
+        assert_eq!(mentions(&out, warning), warns, "{script}");
+        press(&mut app, &ctx, SIZE, "Cancel");
+        app.dialog = Dialog::None;
+    }
     Ok(())
 }
 

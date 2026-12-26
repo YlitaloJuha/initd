@@ -76,14 +76,15 @@ Ask `@Claude` to make a change and `@Codex` to review it in the same conversatio
 | [CLI conversations](docs/manual/chat.md#sending-and-reviewing) | Open **View output** to inspect a captured exchange. Use **Ask Claude directly** or **Ask Codex directly** to follow up. |
 | [Steering](docs/manual/chat.md#sending-and-reviewing) | Use **Steer now** to correct an active single-provider turn. Queue a new message to change recipients. |
 | [Provider updates](docs/manual/chat.md#keeping-up-with-providers) | Check CLI versions, inspect update details and see which models changed. |
+| [Plugins](docs/manual/chat.md#plugins) | Find, install and turn off Claude and Codex plugins, update those of Claude, and sign in to MCP servers, without a terminal. |
 | [Appearance](docs/manual/workspace.md#settings) | Pick light, dark or system mode, try JetBrains Grey and adjust text size, zoom and motion. |
 | [Per-model macros](docs/manual/chat.md#sending-and-reviewing) | Choose a specific model, then **Macro**. Save reusable instructions and enable them for the current session. |
-| [Prompt preview](docs/manual/workflows.md#skillopt-and-sleep) | Open **Preview prompt** and select **Your macro**, **Learned rules** or **Shared skill** to see what each adds to your message. |
+| [Prompt preview](docs/manual/workflows.md#project-rules-and-suggestions) | Open **Preview prompt** and select **Your macro**, **Learned rules** or **Shared skill** to see what each adds to your message. |
 | [Automations](docs/manual/chat.md#automations) | Write a draft, then open **Automations → New**. Choose a local time, days, folders and optional worktrees. Pause or resume runs under **Saved**. |
 | [Queues and background agents](docs/manual/chat.md#background-agents) | Queue a follow-up with **⌘Enter** or **Ctrl+Enter**. Open **Agents** to check progress and answer approval requests. |
 | [FreeHand](docs/manual/workflows.md#freehand) | Use the model menu to switch to a separate conversation with shorter instructions and a different tool set. A badge identifies FreeHand replies. |
-| [SkillOpt](docs/manual/workflows.md#skillopt-and-sleep) | Under **Settings → Learning**, review instructions for one model or a shared skill for the project. |
-| [Sleep](docs/manual/workflows.md#skillopt-and-sleep) | With SkillOpt enabled, choose **Configure Sleep** to request rule suggestions from selected chats. Review the evidence before accepting changes. Both features default to off. |
+| [Project rules](docs/manual/workflows.md#project-rules-and-suggestions) | Under **Settings → Learning**, review instructions for one model or a shared skill for the project. |
+| [Suggest rules](docs/manual/workflows.md#project-rules-and-suggestions) | With **Project rules** on, a model can suggest rules from chats you select. Review the evidence before accepting changes. Both features default to off. |
 | [Microsoft MarkItDown](docs/manual/chat.md#sending-and-reviewing) | Choose **Paperclip → Attach documents…**, then **MarkItDown** to convert Word, Excel, PowerPoint, PDF, CSV or HTML files to Markdown locally. |
 | [Usage](docs/manual/chat.md#usage) | Open the **chart on the left** to review token usage and estimated costs. |
 

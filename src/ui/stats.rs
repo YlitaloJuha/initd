@@ -427,7 +427,7 @@ impl App {
             ui.horizontal(|ui| {
                 provider_heading(ui, p);
                 if p == Provider::Codex && self.stats.quota_busy {
-                    ui.label(label("Checking…"));
+                    dots::line(ui, Sign::Load, label("Checking…"));
                 }
             });
             ui.add_space(8.);
@@ -535,7 +535,7 @@ impl App {
                     ui.colored_label(colors().warn, &src.error);
                 }
                 if src.busy {
-                    Flick::busy(ui);
+                    dots::named(ui, Sign::Load, "Reading the usage");
                     return;
                 }
                 if src.imported.is_some() {

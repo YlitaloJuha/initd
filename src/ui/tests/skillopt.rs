@@ -67,6 +67,50 @@ pub(super) fn example(app: &mut App, root: PathBuf) {
     }
 }
 
+/// For the pictures of the settings, with the names of a real project.
+pub(super) fn storefront(app: &mut App) {
+    example(app, PathBuf::from("/Projects/storefront"));
+    let model = "gpt-5.5-codex";
+    let s = app.desk.session_mut();
+    s.order.profiles[1].model = model.into();
+    for entry in &mut s.history {
+        if !entry.model.is_empty() {
+            entry.model = model.into();
+        }
+    }
+    let folders = s.folders.clone();
+    let project = app.desk.skills.project_mut(&folders);
+    let shared = format!("{SHARED}\nName tests after the behaviour they check.");
+    project.shared.propose(shared, "Codex", "");
+    project.shared.accept();
+    let learned = project.learned_mut(Codex, model);
+    learned.propose(LEARNED.into(), "Codex", "");
+    learned.accept();
+}
+
+pub(super) fn storefront_proposal(app: &mut App) {
+    let s = app.desk.session();
+    let (folders, model) = (s.folders.clone(), s.order.profiles[1].model.clone());
+    let project = app.desk.skills.project_mut(&folders);
+    let text = format!("{LEARNED}\nRound only the final total.");
+    project.learned_mut(Codex, &model).propose(
+        text,
+        "Codex · gpt-5.5-codex · 4 turns · 5 calls",
+        "The same correction came up in two chats about the cart.",
+    );
+}
+
+pub(super) fn storefront_idle(app: &mut App) {
+    let s = app.desk.session();
+    app.desk.skills.idle = Some(Plan {
+        folders: s.folders.clone(),
+        model: s.order.profiles[1].model.clone(),
+        provider: Codex,
+        source: Some(Codex),
+        freehand: false,
+    });
+}
+
 pub(super) fn open_sleep(app: &mut App) {
     app.example_tab(true);
 }
@@ -137,10 +181,10 @@ fn sleep_consent_review_and_rollback_preserve_handwritten_text() -> Result<()> {
     let folders = app.desk.session().folders.clone();
     assert!(app.desk.skills.idle.is_none());
     app.open_macro(Codex);
-    let out = press(&mut app, &ctx, "Sleep");
+    let out = press(&mut app, &ctx, "Suggest rules");
     label_pos(&out, "0 of 4 recent turns selected");
     press(&mut app, &ctx, "Select all");
-    press(&mut app, &ctx, "Run Sleep now");
+    press(&mut app, &ctx, "Suggest now");
     assert!(app.desk.skills.last_run.is_none());
     press(&mut app, &ctx, CONSENT);
     let out = press(&mut app, &ctx, "Both");
@@ -150,14 +194,14 @@ fn sleep_consent_review_and_rollback_preserve_handwritten_text() -> Result<()> {
         "Cross-provider sharing sends Claude transcript text to Codex.",
     );
     press(&mut app, &ctx, "Select all");
-    press(&mut app, &ctx, "Run Sleep now");
+    press(&mut app, &ctx, "Suggest now");
     assert!(app.desk.skills.last_run.is_none());
     // Reopen to restore same-provider defaults.
     app.open_macro(Codex);
-    press(&mut app, &ctx, "Sleep");
+    press(&mut app, &ctx, "Suggest rules");
     press(&mut app, &ctx, "Select all");
     press(&mut app, &ctx, CONSENT);
-    press(&mut app, &ctx, "Run Sleep now");
+    press(&mut app, &ctx, "Suggest now");
     wait(&mut app, &ctx);
     let pr = app.desk.skills.project(&folders).unwrap();
     assert!(pr.pending(Codex, MODEL));
@@ -276,16 +320,16 @@ fn scoped_opt_in_snapshot_survives_queue_schedule_and_restart() -> Result<()> {
 fn idle_consent_is_local_and_reversible() -> Result<()> {
     let (_dir, mut app, ctx) = fixture()?;
     app.open_macro(Codex);
-    press(&mut app, &ctx, "Sleep");
+    press(&mut app, &ctx, "Suggest rules");
     press(&mut app, &ctx, "When idle");
-    press(&mut app, &ctx, "Enable idle Sleep");
+    press(&mut app, &ctx, "Suggest when idle");
     assert!(app.desk.skills.idle.is_none());
     press(
         &mut app,
         &ctx,
         "I allow daily sharing and usage for this project",
     );
-    press(&mut app, &ctx, "Enable idle Sleep");
+    press(&mut app, &ctx, "Suggest when idle");
     let plan = Plan {
         folders: app.desk.session().folders.clone(),
         provider: Codex,
@@ -298,9 +342,71 @@ fn idle_consent_is_local_and_reversible() -> Result<()> {
     assert_eq!(app.desk.skills.idle.as_ref(), Some(&plan));
     app.explorer.entry(0).or_default();
     app.open_macro(Codex);
-    press(&mut app, &ctx, "Sleep");
-    press(&mut app, &ctx, "Disable idle Sleep");
+    press(&mut app, &ctx, "Suggest rules");
+    press(&mut app, &ctx, "Turn off");
     assert!(app.desk.skills.idle.is_none() && app.desk.skills.last_run.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_yes_to_one_run_is_no_yes_to_daily_runs() -> Result<()> {
+    const DAILY: &str = "I allow daily sharing and usage for this project";
+    let (_dir, mut app, ctx) = fixture()?;
+    app.open_macro(Codex);
+    press(&mut app, &ctx, "Suggest rules");
+    press(&mut app, &ctx, "Select all");
+    press(&mut app, &ctx, CONSENT);
+    press(&mut app, &ctx, "When idle");
+    press(&mut app, &ctx, "Suggest when idle");
+    assert!(app.desk.skills.idle.is_none());
+    // And the other way around.
+    press(&mut app, &ctx, DAILY);
+    press(&mut app, &ctx, "Run once");
+    press(&mut app, &ctx, "Suggest now");
+    assert!(!app.learning.running() && app.desk.skills.last_run.is_none());
+    press(&mut app, &ctx, "When idle");
+    press(&mut app, &ctx, "Suggest when idle");
+    assert!(app.desk.skills.idle.is_none());
+    press(&mut app, &ctx, DAILY);
+    press(&mut app, &ctx, "Suggest when idle");
+    assert!(app.desk.skills.idle.is_some());
+    Ok(())
+}
+
+#[test]
+fn the_rules_close_when_another_chat_is_in_front() -> Result<()> {
+    let (_dir, mut app, ctx) = fixture()?;
+    // It has the same folders and the same model.
+    let s = app.desk.session();
+    let mut other = model::Session::new(s.folders.clone(), s.order.route);
+    other.order = s.order.clone();
+    app.desk.sessions.push(other);
+    app.dialog = Dialog::Learning;
+    for (line, page) in [
+        ("Rules", settings::Page::Rules),
+        ("Suggestions", settings::Page::Suggestions),
+    ] {
+        app.desk.active = 0;
+        press(&mut app, &ctx, line);
+        assert!(app.page == Some(page));
+        let time = ctx.input(|i| i.time);
+        render(&mut app, &ctx, [1100, 800], time + 1.);
+        assert!(app.page == Some(page));
+        app.desk.active = 1;
+        render(&mut app, &ctx, [1100, 800], time + 2.);
+        assert!(app.page.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn the_line_of_idle_runs_tells_folders_of_one_name_apart() -> Result<()> {
+    let (_dir, mut app, ctx) = fixture()?;
+    let path = allow_idle(&mut app)[0].display().to_string();
+    app.desk.session_mut().folders.clear();
+    app.dialog = Dialog::Learning;
+    let out = settled(&mut app, &ctx, [1100, 800], 0.);
+    label_pos(&out, &format!("{path} · Codex → Codex · {MODEL}"));
     Ok(())
 }
 
@@ -373,22 +479,22 @@ fn idle_needs_consent_new_turns_and_no_jobs_or_queue() -> Result<()> {
 
 #[test]
 fn late_sleep_cannot_overwrite_new_rules_or_use_cleared_turns() -> Result<()> {
-    let stopped = "Sleep stopped. No changes were saved.";
+    let stopped = "Stopped. No changes were saved.";
     for (case, reason) in [
         ("stopped", stopped),
         ("idle turned off", stopped),
         ("work resumed", stopped),
         (
             "context cleared",
-            "Selected turns changed. Sleep result discarded.",
+            "Selected turns changed. Suggestion discarded.",
         ),
         (
             "rules changed",
-            "Instructions changed. Sleep result discarded.",
+            "Instructions changed. Suggestion discarded.",
         ),
         (
             "command proposed",
-            "Invalid proposed instructions. Sleep result discarded.",
+            "Invalid proposed instructions. Suggestion discarded.",
         ),
         ("CLI replaced", "CLI changed. Check Providers."),
         ("CLI failed", "fixture CLI error"),
@@ -430,7 +536,7 @@ fn late_sleep_cannot_overwrite_new_rules_or_use_cleared_turns() -> Result<()> {
             _ => {}
         }
         wait(&mut app, &ctx);
-        assert_eq!(app.notice, format!("Sleep · {reason}"), "{case}");
+        assert_eq!(app.notice, format!("Suggest rules · {reason}"), "{case}");
         let project = app.desk.skills.project(&folders);
         assert!(project.is_none_or(|pr| !pr.pending(Codex, MODEL)), "{case}");
         if case == "rules changed" {
@@ -463,10 +569,10 @@ fn chatting_during_sleep_keeps_the_result_for_the_selected_turns() -> Result<()>
     }
     let folders = s.folders.clone();
     app.open_macro(Codex);
-    press(&mut app, &ctx, "Sleep");
+    press(&mut app, &ctx, "Suggest rules");
     press(&mut app, &ctx, "Select all");
     press(&mut app, &ctx, CONSENT);
-    press(&mut app, &ctx, "Run Sleep now");
+    press(&mut app, &ctx, "Suggest now");
     assert!(app.learning.running());
     app.desk.session_mut().history.extend(last);
     REPLIED.store(true, Ordering::Release);
@@ -554,17 +660,17 @@ case "$(wc -l < "$0.runs" | tr -d ' ')" in
     s.order.profiles[0].steering = WRITTEN.into();
     let folders = s.folders.clone();
     app.open_macro(Claude);
-    press(&mut app, &ctx, "Sleep");
+    press(&mut app, &ctx, "Suggest rules");
     let out = press(&mut app, &ctx, "Both");
     label_pos(
         &out,
         "Cross-provider sharing sends Codex transcript text to Claude.",
     );
     press(&mut app, &ctx, "Select all");
-    press(&mut app, &ctx, "Run Sleep now");
+    press(&mut app, &ctx, "Suggest now");
     assert!(!path.with_extension("runs").exists());
     press(&mut app, &ctx, CONSENT);
-    press(&mut app, &ctx, "Run Sleep now");
+    press(&mut app, &ctx, "Suggest now");
     wait(&mut app, &ctx);
     assert_eq!(
         fs::read_to_string(path.with_extension("runs"))?
@@ -610,22 +716,33 @@ fn learning_settings_require_opt_in_and_keep_existing_rules() -> Result<()> {
     );
     app.dialog = Dialog::Appearance;
     press(&mut app, &ctx, "Learning");
-    press(&mut app, &ctx, "Sleep");
+    press(&mut app, &ctx, "Suggest rules");
     assert!(!app.desk.skills.sleep_enabled);
-    press(&mut app, &ctx, "SkillOpt");
+    press(&mut app, &ctx, "Project rules");
     assert!(app.desk.skills.enabled && !app.desk.skills.allows_sleep());
     assert_eq!(
         app.desk.chat_order(app.desk.session()).profiles[1].steering,
         format!("{WRITTEN}\n\n{SHARED}")
     );
-    press(&mut app, &ctx, "Sleep");
+    press(&mut app, &ctx, "Suggest rules");
     assert!(app.desk.skills.allows_sleep() && app.desk.skills.idle.is_none());
-    press(&mut app, &ctx, "Configure Sleep");
-    assert!(matches!(app.dialog, Dialog::Macro(Codex, _)));
-    assert!(app.desk.skills.last_run.is_none());
-    app.dialog = Dialog::Learning;
+    press(&mut app, &ctx, "Suggestions");
+    assert!(app.page == Some(settings::Page::Suggestions));
+    let out = press(&mut app, &ctx, "When idle");
+    assert!(mentions(&out, "may incur charges"));
+    assert!(app.desk.skills.last_run.is_none() && app.desk.skills.idle.is_none());
+    app.leave_page(&ctx);
+    press(&mut app, &ctx, "Rules");
+    assert!(app.page == Some(settings::Page::Rules));
+    let out = press(&mut app, &ctx, "Shared project skill · v0");
+    label_pos(&out, SHARED);
+    app.leave_page(&ctx);
+    press(&mut app, &ctx, "How it works");
+    let out = press(&mut app, &ctx, "Turning them off");
+    label_pos(&out, "SkillOpt-Sleep");
+    app.leave_page(&ctx);
     allow_idle(&mut app);
-    press(&mut app, &ctx, "SkillOpt");
+    press(&mut app, &ctx, "Project rules");
     assert!(!app.desk.skills.enabled && !app.desk.skills.sleep_enabled);
     assert!(app.desk.skills.idle.is_none());
     let desk = saved(app)?;
@@ -696,7 +813,7 @@ fn idle_plan_can_be_disabled_from_a_blank_chat() -> Result<()> {
     app.desk.new_session(false);
     app.explorer.entry(app.desk.active).or_default();
     app.dialog = Dialog::Learning;
-    press(&mut app, &ctx, "Disable idle Sleep");
+    press(&mut app, &ctx, "Turn off");
     assert!(app.desk.skills.idle.is_none());
     assert!(app.desk.skills.allows_sleep());
     Ok(())

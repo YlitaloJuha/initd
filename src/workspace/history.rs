@@ -65,6 +65,18 @@ pub(super) fn head(root: &Path) -> Result<String> {
     Ok(head.to_owned())
 }
 
+const FIELDS: &str = "--format=%H%x00%P%x00%s%x00%an%x00%at%x00%D";
+
+/// One commit by its full ID.
+pub fn commit(root: &Path, id: &str) -> Result<Commit> {
+    ensure!(object_id(id), "Expected a full commit ID");
+    let mut cmd = history(root)?;
+    cmd.args(["--no-walk", "--max-count=1", "--no-patch"]);
+    let bytes = process::output(cmd.args([FIELDS, id, "--"]), 10, 1024 * 1024)?;
+    let log = parse_log(&String::from_utf8_lossy(&bytes), "", 1)?;
+    log.commits.into_iter().next().context("Expected a commit")
+}
+
 pub fn log(root: &Path, all: bool, limit: usize) -> Result<Log> {
     // Other branches may still have commits when this one has none, and a
     // detached HEAD may belong to none of them.
@@ -84,7 +96,7 @@ pub fn log(root: &Path, all: bool, limit: usize) -> Result<Log> {
         "--decorate-refs=refs/heads",
         "--decorate-refs=refs/remotes",
         "--decorate-refs=refs/tags",
-        "--format=%H%x00%P%x00%s%x00%an%x00%at%x00%D",
+        FIELDS,
     ])
     .arg(format!("--max-count={count}"));
     if !head.is_empty() {

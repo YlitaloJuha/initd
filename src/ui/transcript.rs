@@ -30,7 +30,8 @@ pub(super) enum Action {
     Direct(Provider, String),
     StartOver(Provider, usize),
     Quote(String),
-    QuoteSelection(String),
+    /// Quoted text and the comment on it.
+    QuoteSelection(String, String),
 }
 
 impl App {
@@ -146,13 +147,10 @@ impl App {
                 }
                 inner.advance_cursor_after_rect(ui.min_rect());
             });
-        quote::end(&viewport, probed);
+        quote::end(&viewport, probed, output.state.offset.y);
         let clip = viewport.clip_rect();
         let column = egui::Rect::from_x_y_ranges(left..=left + content_width, clip.y_range())
             .intersect(clip);
-        if let Some(text) = quote::control(&viewport, output.state.offset.y, column) {
-            action = Some(Action::QuoteSelection(text));
-        }
         self.stacks.at_bottom =
             output.state.offset.y + output.inner_rect.height() + 0.5 >= output.content_size.y;
         if self.stacks.at_bottom {
@@ -188,12 +186,21 @@ impl App {
             &self.desk.session().history,
             streamed,
         );
+        let mut room = column;
         if self.notice.is_empty()
             && let Some(new_reply) = new_reply
-            && scroll::jump_button(&viewport, column, new_reply)
         {
-            scroll::follow(&viewport);
-            ctx.request_repaint();
+            if scroll::jump_button(&viewport, column, new_reply) {
+                scroll::to_latest(&viewport, prefs.reduce_motion);
+                ctx.request_repaint();
+            }
+            // Quote stays clear of the button where the column has the height.
+            if column.height() > 160. {
+                room.max.y -= 40.;
+            }
+        }
+        if let Some(quoted) = quote::control(&mut viewport, output.state.offset.y, room) {
+            action = Some(Action::QuoteSelection(quoted.text, quoted.note));
         }
         if has_margin {
             // Drawn over the margin, so agents coming and going never move
@@ -249,10 +256,10 @@ impl App {
                 chat::focus_end(ctx, index);
                 self.changed(ctx);
             }
-            Some(Action::QuoteSelection(text)) => {
+            Some(Action::QuoteSelection(text, note)) => {
                 let caret = chat::caret(ctx, index);
                 let draft = &mut self.desk.session_mut().draft.text;
-                if let Some(at) = quote::insert(draft, caret, &text) {
+                if let Some(at) = quote::insert(draft, caret, &text, &note) {
                     chat::focus_at(ctx, index, at);
                     self.changed(ctx);
                 }
@@ -771,7 +778,7 @@ fn reply(
                     });
             }
             if !entry.body.is_empty() {
-                reply_actions(ui, s, entry, background.body(entry), action, reduce_motion);
+                reply_actions(ui, s, entry, background.body(entry), action);
             }
         });
 }
@@ -825,7 +832,7 @@ fn copy_code(ui: &mut Ui, source: &str) {
     copy_control(ui, r, resp, source, "Copy code", true);
 }
 
-fn copy_control(
+pub(super) fn copy_control(
     ui: &Ui,
     r: egui::Rect,
     resp: egui::Response,
@@ -890,14 +897,7 @@ fn quote(text: &str) -> String {
 
 // Keep the same height when the pointer leaves, focus moves, or a draft starts.
 // The row remains keyboard reachable. Touch devices show it all the time.
-fn reply_actions(
-    ui: &mut Ui,
-    s: &Session,
-    entry: &Entry,
-    body: &str,
-    action: &mut Option<Action>,
-    reduce_motion: bool,
-) {
+fn reply_actions(ui: &mut Ui, s: &Session, entry: &Entry, body: &str, action: &mut Option<Action>) {
     let other = match entry.author.as_str() {
         "Claude" => Some(Provider::Codex),
         "Codex" => Some(Provider::Claude),
@@ -909,11 +909,7 @@ fn reply_actions(
     let show = ui.rect_contains_pointer(bounds)
         || ui.input(|i| i.has_touch_screen())
         || ui.data(|d| d.get_temp::<bool>(id).unwrap_or_default());
-    let opacity = if reduce_motion {
-        if show { 1. } else { 0. }
-    } else {
-        ui.ctx().animate_bool_with_time(id, show, 0.12)
-    };
+    let opacity = motion::shown(ui.ctx(), id, show, motion::SHOW);
     let mut focused = false;
     ui.horizontal(|ui| {
         ui.multiply_opacity(opacity);
@@ -1199,8 +1195,7 @@ pub(super) fn pulse(job: &Job, live: &crate::engine::Live) -> (String, bool) {
         Some(0..2) => text.push_str("  ·  last activity just now"),
         Some(secs) => text.push_str(&format!("  ·  last activity {} ago", model::span(secs))),
     }
-    let idle = !live.steps.iter().any(|step| step.open());
-    (text, idle && silent.is_some_and(|secs| secs >= 120))
+    (text, live.stalled())
 }
 
 fn activity(ui: &mut Ui, live: &crate::engine::Live, reduce_motion: bool) -> Option<usize> {
@@ -1227,7 +1222,7 @@ fn activity(ui: &mut Ui, live: &crate::engine::Live, reduce_motion: bool) -> Opt
     let progress = if reduce_motion {
         1.
     } else {
-        1. - (1. - ((now - start) / 0.16).clamp(0., 1.) as f32).powi(3)
+        motion::ease_out(((now - start) / 0.16) as f32)
     };
     if count > first && progress < 1. {
         ui.ctx().request_repaint();

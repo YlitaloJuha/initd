@@ -7,7 +7,7 @@ use crate::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::collections::{HashMap, HashSet};
 
-pub(super) const STREAM: &[&str] = &[
+pub(crate) const STREAM: &[&str] = &[
     "--print",
     "--input-format",
     "stream-json",
@@ -383,13 +383,41 @@ fn step(id: &str, name: &str, input: &Value) -> StepUpdate {
         doing: format!("{doing} {what}").trim().into(),
         done: format!("{done} {what}").trim().into(),
         detail: detail.into(),
+        reads: matches!(name, "Read" | "Grep" | "Glob" | "WebSearch" | "WebFetch"),
         result: None,
     }
 }
 
+/// What `system/init` says about the MCP servers and the plugins of the conversation.
+fn connectors(init: &Value) -> Vec<Connector> {
+    let name = |v: &Value| Some(crate::text::tidy(v["name"].as_str()?, 72));
+    let mut all = vec![];
+    for server in list(&init["mcp_servers"]) {
+        let state = match server["status"].as_str().unwrap_or_default() {
+            "connected" => Link::Connected,
+            "needs-auth" => Link::SignIn,
+            "failed" => Link::Failed,
+            "pending" => Link::Starting,
+            "disabled" => Link::Off,
+            _ => Link::Unclear,
+        };
+        all.extend(name(server).map(|name| (name, state)));
+    }
+    // A plugin with a server is already there as `plugin:name:server`.
+    let own = |name: &str| format!("plugin:{name}:");
+    let plugins = list(&init["plugins"]).filter_map(name);
+    let plugins: Vec<_> = plugins
+        .filter(|name| !all.iter().any(|(s, _)| s.starts_with(&own(name))))
+        .collect();
+    all.extend(plugins.into_iter().map(|name| (name, Link::Loaded)));
+    all.retain(|(name, _)| !name.is_empty());
+    all.truncate(CONNECTORS);
+    all
+}
+
 fn expired_login(events: &Events) -> Result<()> {
     events.emit(Signal::SignInRequired);
-    bail!("Claude sign-in expired. Run claude auth login, then select Check again in Providers.")
+    bail!("Claude sign-in expired. Run claude auth login, then select Check now in Providers.")
 }
 
 fn check_result(v: &Value, events: &Events) -> Result<()> {
@@ -615,6 +643,9 @@ impl Stream {
                             names: names.collect(),
                             advice: ". Run claude in a terminal and use /mcp.".into(),
                         });
+                    }
+                    if v["mcp_servers"].is_array() {
+                        events.emit(Signal::Connectors(connectors(v)));
                     }
                     self.version = v["claude_code_version"].as_str().unwrap_or_default().into();
                     if let Some(model) = v["model"].as_str() {
@@ -1300,6 +1331,47 @@ pub(super) fn run(t: &Turn, mut cmd: Command, events: &Events, mut runtime: Runt
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_plugin_is_listed_once_whether_it_has_a_server_or_not() {
+        let init = json!({
+            "mcp_servers": [
+                {"name":"plugin:notes:search","status":"connected"},
+                {"name":"plug\nin","status":"disabled"},
+                {"name":"new","status":"resting"},
+                {"status":"failed"},
+                {"name":""},
+            ],
+            "plugins": [{"name":"notes","path":"/n"}, {"name":"review","path":"/r"}, {}],
+        });
+        let expected = [
+            ("plugin:notes:search", Link::Connected),
+            ("plug in", Link::Off),
+            ("new", Link::Unclear),
+            ("review", Link::Loaded),
+        ];
+        let expected = expected.map(|(name, link)| (name.to_owned(), link));
+        assert_eq!(connectors(&init), expected);
+        assert_eq!(connectors(&json!({})), []);
+    }
+
+    #[test]
+    fn a_tool_says_whether_it_only_reads() {
+        let input = json!({"file_path":"/shop/reading list.md","command":"ls","pattern":"x"});
+        for name in ["Read", "Grep", "Glob", "WebSearch", "WebFetch"] {
+            assert!(step("1", name, &input).reads, "{name}");
+        }
+        for name in [
+            "Edit",
+            "Write",
+            "Bash",
+            "Task",
+            "TodoWrite",
+            "mcp__db__read",
+        ] {
+            assert!(!step("1", name, &input).reads, "{name}");
+        }
+    }
+
     #[test]
     fn typed_login_failure_waits_for_matching_result() {
         let cancel = AtomicBool::new(false);

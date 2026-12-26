@@ -66,11 +66,7 @@ pub(super) enum Flick {
     Failed,
 }
 impl Flick {
-    pub fn busy(ui: &mut Ui) {
-        let (r, _) = ui.allocate_exact_size(vec2(16., 16.), Sense::hover());
-        Self::Working.draw(ui.painter(), r.center(), 16.);
-    }
-
+    /// It keeps still. The dots are what moves while something runs.
     pub fn draw(self, p: &Painter, center: Pos2, size: f32) {
         let light = colors().light;
         let pixels = match self {
@@ -83,13 +79,6 @@ impl Flick {
             Self::Failed => colors().red,
             Self::Tail => colors().detail,
             Self::Working => Color32::from_gray(162),
-        };
-        let blink = self == Self::Working && p.ctx().style().animation_time > 0.;
-        let dim = if blink {
-            p.ctx().request_repaint_after(Duration::from_millis(600));
-            p.ctx().input(|i| (i.time / 0.6) as u64 % 2 == 1)
-        } else {
-            false
         };
         let zoom = p.ctx().pixels_per_point();
         let unit = size / 16.;
@@ -125,7 +114,6 @@ impl Flick {
                     b'W' => Color32::from_gray(245),
                     b'S' => Color32::from_gray(174),
                     b'B' => accent,
-                    b'C' if dim && y == 14 => Color32::from_gray(15),
                     b'C' => Color32::from_gray(220),
                     b'N' => Color32::from_gray(15),
                     _ => continue,
@@ -183,6 +171,7 @@ pub(super) enum Icon {
     Add,
     More,
     Down,
+    Up,
     Right,
     Close,
     Refresh,
@@ -195,10 +184,13 @@ pub(super) enum Icon {
     Media,
     Speed,
     Paintbrush,
+    Bell,
     Check,
     Info,
+    Details,
     Lock,
     Package,
+    Plug,
     Sparkle,
     TextQuote,
     Sun,
@@ -336,6 +328,23 @@ impl Icon {
             Self::Right => '\u{e06f}',       // chevron-right
             Self::Close => '\u{e1b2}',       // x
             Self::Refresh => '\u{e145}',     // refresh-cw
+            Self::Bell => {
+                let at = |x: f32, y: f32| center + vec2(x, y) * (size / 24.);
+                let stroke = Stroke::new(size / 12., color);
+                let mut line: Vec<_> = (0..=24)
+                    .map(|i| {
+                        let angle = std::f32::consts::PI * (1. + i as f32 / 24.);
+                        at(6. * angle.cos(), -4. + 6. * angle.sin())
+                    })
+                    .collect();
+                // The right side, the rim and the left side.
+                line.extend([at(6.4, -0.5), at(7.4, 2.), at(9., 4.)]);
+                line.extend([at(-9., 4.), at(-7.4, 2.), at(-6.4, -0.5)]);
+                p.add(egui::Shape::closed_line(line, stroke));
+                let clapper = [at(-1.8, 9.), at(-0.8, 9.9), at(0.8, 9.9), at(1.8, 9.)];
+                p.add(egui::Shape::line(clapper.to_vec(), stroke));
+                return;
+            }
             Self::Automation => {
                 // A recurring run, drawn on the same 24-unit grid as Lucide.
                 let at = |x, y| center + vec2(x, y) * (size / 24.);
@@ -354,6 +363,42 @@ impl Icon {
                     color,
                     Stroke::NONE,
                 ));
+                return;
+            }
+            Self::Up => {
+                // Lucide's chevron-down the other way up.
+                let at = |x, y| center + vec2(x, y) * (size / 24.);
+                let line = vec![at(-6., 3.), at(0., -3.), at(6., 3.)];
+                p.add(egui::Shape::line(line, Stroke::new(size / 12., color)));
+                return;
+            }
+            Self::Details => {
+                // A small square with a few lines in it.
+                let at = |x, y| center + vec2(x, y) * (size / 24.);
+                let stroke = Stroke::new(size / 12., color);
+                let square = Rect::from_min_max(at(-9., -9.), at(9., 9.));
+                p.rect_stroke(square, size / 8., stroke, egui::StrokeKind::Middle);
+                for (y, end) in [(-3.5, 4.), (0.5, 4.), (4.5, 0.)] {
+                    p.line_segment([at(-4., y), at(end, y)], stroke);
+                }
+                return;
+            }
+            Self::Plug => {
+                let at = |x, y| center + vec2(x, y) * (size / 24.);
+                let stroke = Stroke::new(size / 12., color);
+                for x in [-3., 3.] {
+                    p.line_segment([at(x, -10.), at(x, -4.)], stroke);
+                }
+                p.line_segment([at(0., 5.), at(0., 10.)], stroke);
+                let mut body = vec![at(-6., -4.), at(6., -4.), at(6., 1.)];
+                body.extend([
+                    at(4.8, 3.8),
+                    at(2., 5.),
+                    at(-2., 5.),
+                    at(-4.8, 3.8),
+                    at(-6., 1.),
+                ]);
+                p.add(egui::Shape::closed_line(body, stroke));
                 return;
             }
             Self::Clock => '\u{e087}',       // clock

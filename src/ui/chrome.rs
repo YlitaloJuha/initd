@@ -14,7 +14,7 @@ pub(super) fn line(p: &egui::Painter, rect: Rect, text: &str, font: FontId, colo
     fitted(p, rect, job, color);
 }
 
-fn fitted(p: &egui::Painter, rect: Rect, mut job: LayoutJob, color: Color32) {
+pub(super) fn fitted(p: &egui::Painter, rect: Rect, mut job: LayoutJob, color: Color32) {
     if rect.width() < 5. {
         return;
     }
@@ -470,6 +470,7 @@ impl App {
                     );
                     let (ahead, behind) =
                         repo.map_or((0, 0), |r| (r.tracking.ahead, r.tracking.behind));
+                    let upstream = repo.map_or("", |r| r.tracking.upstream.as_str()).to_owned();
                     let branch = repo
                         .or_else(|| ex.workspace.repos.first())
                         .map(|r| r.branch.clone())
@@ -504,11 +505,11 @@ impl App {
                             }
                             if behind > 0 {
                                 ui.label(label(format!("↓{behind}")))
-                                    .on_hover_text("Commits behind the upstream branch");
+                                    .on_hover_text(format!("Commits behind {upstream}"));
                             }
                             if ahead > 0 {
                                 ui.label(label(format!("↑{ahead}")))
-                                    .on_hover_text("Commits ahead of the upstream branch");
+                                    .on_hover_text(format!("Commits ahead of {upstream}"));
                             }
                             if let Some(name) = branch.filter(|_| ui.available_width() > 64.) {
                                 let overlap = self.concurrent_folders();
@@ -633,18 +634,7 @@ impl App {
                             }
                         } else {
                             if Icon::Settings
-                                .button(
-                                    ui,
-                                    30.,
-                                    matches!(
-                                        self.dialog,
-                                        Dialog::Appearance
-                                            | Dialog::Setup
-                                            | Dialog::Learning
-                                            | Dialog::About
-                                    ),
-                                    "Settings",
-                                )
+                                .button(ui, 30., self.dialog.settings(), "Settings")
                                 .clicked()
                             {
                                 self.dialog = Dialog::Appearance;

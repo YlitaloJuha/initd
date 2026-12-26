@@ -2,6 +2,7 @@
 //! conversation or stops its jobs.
 use super::*;
 use egui::{Align, FontId, Layout, Sense, vec2};
+use motion::reorder::{self, Axis, Reorder};
 
 pub(super) const HEIGHT: f32 = 36.;
 
@@ -38,14 +39,27 @@ enum TabAction {
     Edit,
     Worktree,
     Duplicate,
+    MoveLeft,
+    MoveRight,
     Close,
 }
 
 // The tab identifies the session. Repeating its title in the menu obscures
 // the source tab and pushes the action under the pointer as menus open.
-fn tab_menu(tab: &egui::Response, bounds: egui::Rect, has_folders: bool) -> Option<TabAction> {
-    egui::Popup::context_menu(tab)
-        .anchor(bounds)
+//
+// `place` is the number of the tab and how many there are.
+fn tab_menu(
+    tab: &egui::Response,
+    bounds: egui::Rect,
+    has_folders: bool,
+    place: (usize, usize),
+) -> Option<TabAction> {
+    let keyed = tab.has_focus() && hints::pressed(&tab.ctx, egui::Modifiers::SHIFT, Key::F10);
+    let mut menu = egui::Popup::context_menu(tab);
+    if keyed {
+        menu = menu.open_memory(egui::SetOpenCommand::Bool(true));
+    }
+    menu.anchor(bounds)
         .align(egui::emath::RectAlign::BOTTOM_START)
         .gap(4.)
         .frame(chrome::menu_frame(&tab.ctx))
@@ -63,19 +77,46 @@ fn tab_menu(tab: &egui::Response, bounds: egui::Rect, has_folders: bool) -> Opti
             };
             ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 0.;
+            // egui would look for the nearest widget, also behind the menu.
+            for (key, step) in [
+                (Key::ArrowDown, egui::FocusDirection::Next),
+                (Key::ArrowUp, egui::FocusDirection::Previous),
+            ] {
+                if ui.input(|i| i.key_pressed(key)) {
+                    ui.memory_mut(|m| m.move_focus(step));
+                }
+            }
             let mut action = None;
+            let mut first = keyed;
             for (icon, label, target) in [
                 (Icon::Pencil, "Rename and color…", TabAction::Edit),
                 (Icon::Branch, "Switch to worktree…", TabAction::Worktree),
                 (Icon::FolderPlus, duplicate, TabAction::Duplicate),
+                (Icon::Back, "Move left", TabAction::MoveLeft),
+                (Icon::Right, "Move right", TabAction::MoveRight),
                 (Icon::Close, "Close tab", TabAction::Close),
             ] {
+                let mut possible = true;
                 match target {
                     TabAction::Worktree | TabAction::Duplicate if !has_folders => continue,
+                    TabAction::MoveLeft | TabAction::MoveRight if place.1 < 2 => continue,
+                    TabAction::MoveLeft => possible = place.0 > 0,
+                    TabAction::MoveRight => possible = place.0 + 1 < place.1,
                     TabAction::Close => chrome::menu_separator(ui),
                     _ => {}
                 }
-                if chrome::menu_row(ui, icon, label, None, false).clicked() {
+                let row = ui.add_enabled_ui(possible, |ui| {
+                    chrome::menu_row(ui, icon, label, None, false)
+                });
+                let row = row.inner;
+                if std::mem::take(&mut first) {
+                    row.request_focus();
+                }
+                if row.clicked() {
+                    // From the keyboard the tab can be moved on.
+                    if row.has_focus() {
+                        tab.request_focus();
+                    }
                     ui.close();
                     action = Some(target);
                 }
@@ -211,6 +252,8 @@ impl App {
         let mut same = None;
         let mut isolate = None;
         let mut edit = None;
+        let mut moved = None;
+        let mut on_tab = false;
         let next = self.tab_beside(false).filter(|_| hints::workspace(ctx));
         egui::TopBottomPanel::top("session tabs")
             .exact_height(HEIGHT)
@@ -218,6 +261,7 @@ impl App {
             .show_separator_line(false)
             .show(ctx, |ui| {
                 let r = ui.max_rect();
+                let strip = r;
                 let drag = ui.interact(r, ui.id().with("drag"), Sense::drag() - Sense::FOCUSABLE);
                 if drag.drag_started() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -241,19 +285,45 @@ impl App {
                         .show(ui, |ui| {
                             ui.spacing_mut().interact_size.y = 36.;
                             ui.horizontal(|ui| {
-                                for &i in &self.desk.open_tabs {
+                                let tabs = &self.desk.open_tabs;
+                                let step = width + ui.spacing().item_spacing.x;
+                                let space = vec2(tabs.len() as f32 * step - (step - width), 36.);
+                                let (all, _) = ui.allocate_exact_size(space, Sense::hover());
+                                let tab_id = |i: &usize| {
+                                    ui.id().with(("session", &self.desk.sessions[*i].id))
+                                };
+                                let order = Reorder::new(
+                                    ui,
+                                    ui.id().with("order"),
+                                    Axis::Sideways,
+                                    all.left(),
+                                    step,
+                                    strip,
+                                    &tabs.iter().map(tab_id).collect::<Vec<_>>(),
+                                    |from, to| (from..from + 1, to),
+                                );
+                                moved = order.dropped();
+                                for n in order.rows() {
+                                    let i = tabs[n];
                                     let s = &self.desk.sessions[i];
                                     let active = i == self.desk.active;
                                     let name = tab_name(s);
                                     let states = self.tab_states(i);
-                                    let (area, _) =
-                                        ui.allocate_exact_size(vec2(width, 36.), Sense::hover());
-                                    let r = area.shrink2(vec2(0., 3.));
-                                    let id = ui.id().with(("session", &s.id));
+                                    let r = egui::Rect::from_min_size(all.min, vec2(width, 36.))
+                                        .translate(vec2(n as f32 * step, 0.) + order.shift(n))
+                                        .shrink2(vec2(0., 3.));
+                                    let id = tab_id(&i);
                                     let x = chrome::close_rect(r);
                                     let mut target = r;
                                     target.max.x = x.left();
-                                    let tab = ui.interact(target, id, Sense::click());
+                                    // A single tab still moves the window.
+                                    let tab = if tabs.len() > 1 {
+                                        reorder::row(ui, target, id)
+                                    } else {
+                                        ui.interact(target, id, Sense::click())
+                                    };
+                                    on_tab |=
+                                        tabs.len() > 1 && (tab.contains_pointer() || order.held(n));
                                     let dismiss = ui.interact(x, id.with("close"), Sense::click());
                                     if active {
                                         let key = ui.id().with("active session");
@@ -264,6 +334,9 @@ impl App {
                                         }
                                     }
                                     if ui.is_rect_visible(r) {
+                                        // The bar has no single color to land on.
+                                        let fill = colors().select.gamma_multiply(order.lift());
+                                        order.ground(ui, n, r, fill);
                                         let p = ui.painter_at(r);
                                         let color =
                                             if active { colors().fg } else { colors().muted };
@@ -302,8 +375,16 @@ impl App {
                                         label.max.x -= 5.;
                                         if let Some(&(state, ink)) = states.first() {
                                             let dot = label.right_center();
+                                            let sign = self
+                                                .session_jobs(i)
+                                                .find_map(Sign::of)
+                                                .filter(|_| ink == colors().good);
                                             // Hollow, as a request has the same color.
-                                            if state == UNSAVED {
+                                            if let Some(sign) = sign {
+                                                let at = dot - vec2(2.5, 0.);
+                                                dots::paint(&p, at, dots::SMALL, sign);
+                                                label.max.x -= 5.;
+                                            } else if state == UNSAVED {
                                                 let ring = Stroke::new(1.5_f32, ink);
                                                 p.circle_stroke(dot, 2.5, ring);
                                             } else {
@@ -342,7 +423,9 @@ impl App {
                                         )
                                     });
                                     let tab = tab
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .on_hover_cursor(
+                                            order.cursor(n, egui::CursorIcon::PointingHand),
+                                        )
                                         .on_hover_ui(|ui| {
                                             ui.strong(s.name());
                                             for (state, _) in &states {
@@ -353,7 +436,17 @@ impl App {
                                                 ui.label(folder.display().to_string());
                                             }
                                         });
-                                    match tab_menu(&tab, r, !s.folders.is_empty()) {
+                                    let place = (n, tabs.len());
+                                    let action = tab_menu(&tab, r, !s.folders.is_empty(), place);
+                                    match action {
+                                        Some(TabAction::MoveLeft | TabAction::MoveRight) => {
+                                            let left = matches!(action, Some(TabAction::MoveLeft));
+                                            let to = if left { n - 1 } else { n + 1 };
+                                            order.glide(ctx, n..n + 1);
+                                            let by = (to as f32 - n as f32) * step;
+                                            ui.scroll_to_rect(r.translate(vec2(by, 0.)), None);
+                                            moved = Some((n, to));
+                                        }
                                         Some(TabAction::Edit) => edit = Some(i),
                                         Some(TabAction::Worktree) => isolate = Some(i),
                                         Some(TabAction::Duplicate) => same = Some(i),
@@ -389,6 +482,12 @@ impl App {
                     }
                 });
             });
+        self.on_tab = on_tab;
+        if let Some((from, to)) = moved {
+            let tab = self.desk.open_tabs.remove(from);
+            self.desk.open_tabs.insert(to, tab);
+            self.changed(ctx);
+        }
         if let Some(i) = edit {
             self.open_label_editor(i);
         } else if let Some(i) = isolate {

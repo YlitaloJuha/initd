@@ -111,6 +111,7 @@ impl Live {
                 done: String::new(),
                 detail: String::new(),
                 output: String::new(),
+                reads: false,
                 failed: false,
                 shown: false,
                 started: Instant::now(),
@@ -124,6 +125,7 @@ impl Live {
         if !update.doing.is_empty() {
             step.doing = update.doing;
             step.done = update.done;
+            step.reads = update.reads;
         }
         if !update.detail.is_empty() {
             step.detail = update.detail;

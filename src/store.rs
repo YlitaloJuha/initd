@@ -25,6 +25,17 @@ pub enum Scheme {
     Dark,
 }
 
+/// When the system's notifications tell of something.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+pub enum Notify {
+    #[default]
+    Never,
+    /// While the user works in another app.
+    Away,
+    /// Also of other chats while initd is in front.
+    Others,
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThemePair {
@@ -49,6 +60,15 @@ pub struct Appearance {
     pub keep_details: bool,
     pub reply_suggestions: bool,
     pub alerts: bool,
+    /// When the system's notifications tell of a chat that finished, and of
+    /// one that asks something. None is a profile from before the choice.
+    #[serde(default)]
+    pub notify_done: Option<Notify>,
+    #[serde(default)]
+    pub notify_asks: Option<Notify>,
+    /// Whether they name the chat, which can show on the locked screen.
+    pub notify_names: bool,
+    pub notify_sound: bool,
     pub keep_awake: bool,
     /// Percent of the standard interface size, independent of display DPI.
     #[serde(rename = "interface_scale", alias = "scale")]
@@ -71,6 +91,10 @@ impl Default for Appearance {
             keep_details: true,
             reply_suggestions: false,
             alerts: true,
+            notify_done: Some(Notify::Away),
+            notify_asks: Some(Notify::Away),
+            notify_names: false,
+            notify_sound: true,
             keep_awake: true,
             scale: 100,
             scroll: 100,
@@ -174,6 +198,9 @@ pub struct Desk {
     pub freehand_models: [std::collections::BTreeSet<String>; 2],
     #[serde(default)]
     pub prices: crate::usage::prices::Prices,
+    /// What the person said about the Git hosts that initd does not know.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<crate::workspace::host::Saved>,
 }
 impl Default for Desk {
     fn default() -> Self {
@@ -197,6 +224,7 @@ impl Default for Desk {
             favorite_models: Default::default(),
             freehand_models: Default::default(),
             prices: Default::default(),
+            hosts: vec![],
         }
     }
 }
@@ -230,7 +258,13 @@ impl Desk {
     // Snapshot once for preview, queue and automation. The empty ID is the
     // provider's CLI default, separate from any explicitly selected model.
     pub fn chat_order(&self, s: &Session) -> crate::model::Order {
+        self.order_on(s, s.order.route)
+    }
+
+    /// The same for a prompt to another provider than the one of the chat.
+    pub fn order_on(&self, s: &Session, route: Route) -> crate::model::Order {
         let mut order = self.skills.order(s);
+        order.route = route;
         for p in crate::model::BOTH {
             let i = p as usize;
             let profile = &mut order.profiles[i];
@@ -439,7 +473,10 @@ impl Store {
         let sessions: Vec<_> = desk
             .sessions
             .iter()
-            .map(|s| (&s.title, &s.folders, &s.draft, &s.history, &s.queue))
+            .map(|s| {
+                let (draft, history) = (&s.draft, &s.history);
+                (&s.title, &s.folders, draft, history, &s.queue, &s.comments)
+            })
             .collect();
         serde_json::to_writer_pretty(&mut file, &sessions)?;
         file.as_file().sync_all()?;

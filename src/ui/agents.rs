@@ -146,6 +146,7 @@ impl App {
                     "Background"
                 };
                 let name = format!("{} · {state}", p.name());
+                state_sign(ui, dots::SIZE, job, Sign::of(job));
                 let button = Button::new(RichText::new(name).color(if waiting {
                     colors().warn
                 } else {
@@ -266,6 +267,21 @@ fn stop_button(ui: &Ui, rect: Rect, name: &str) -> bool {
     response.clicked()
 }
 
+/// The dots, or a dot that stands still in their place, so that the words after it do not move.
+fn state_sign(ui: &mut Ui, size: f32, job: &Job, sign: Option<Sign>) {
+    let (_, slot) = ui.allocate_space(vec2(size, size));
+    if let Some(sign) = sign {
+        dots::paint(ui.painter(), slot.center(), size, sign);
+    } else {
+        let ink = if job.waiting_on_user() {
+            colors().warn
+        } else {
+            colors().faint
+        };
+        ui.painter().circle_filled(slot.center(), 3., ink);
+    }
+}
+
 fn provider_group(ui: &mut Ui, job: &Job, p: Provider) -> Result<()> {
     let live = &job.sides[p as usize];
     let waiting = !live.requests.is_empty();
@@ -290,6 +306,9 @@ fn provider_group(ui: &mut Ui, job: &Job, p: Provider) -> Result<()> {
             .0
             .draw(ui.painter(), r.center(), 15., c.fg);
         ui.label(RichText::new(p.name()).family(bold()).size(12.5));
+        // Its agents below have signs of their own.
+        let agents = live.agents.values().any(|(_, s)| model::agent_active(s));
+        state_sign(ui, dots::SMALL, job, Sign::of(job).filter(|_| !agents));
         ui.add(
             egui::Label::new(
                 label(text)
@@ -309,6 +328,10 @@ fn provider_group(ui: &mut Ui, job: &Job, p: Provider) -> Result<()> {
             let title = if name.is_empty() { id } else { name };
             let active = model::agent_active(status);
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 47.), Sense::hover());
+            resp.widget_info(|| {
+                let text = format!("{title} · {status}");
+                egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text)
+            });
             resp.on_hover_text(format!("{title}\n{id}\n{status}"));
             let center = r.left_top() + vec2(34., 14.);
             let painter = ui.painter();
@@ -324,27 +347,15 @@ fn provider_group(ui: &mut Ui, job: &Job, p: Provider) -> Result<()> {
                 branch,
             );
             painter.hline(x..=center.x - 9., center.y, branch);
-            if active && ui.style().animation_time > 0. {
-                if ui.is_rect_visible(r) {
-                    ui.ctx().request_repaint_after(Duration::from_millis(32));
-                }
-                let angle = ui.input(|i| (i.time.fract() as f32) * std::f32::consts::TAU);
-                let points = (0..=24)
-                    .map(|i| center + egui::Vec2::angled(angle + i as f32 * 0.225) * 5.5)
-                    .collect();
-                painter.add(egui::Shape::line(points, Stroke::new(1.8_f32, c.accent)));
+            if active && status != "stopping" && !job.stopping() {
+                dots::paint(painter, center, dots::SMALL, Sign::Think);
             } else {
-                painter.circle_filled(
-                    center,
-                    3.5,
-                    if active {
-                        c.accent
-                    } else if status == "failed" {
-                        c.red
-                    } else {
-                        c.faint
-                    },
-                );
+                let ink = match status.as_str() {
+                    "failed" => c.red,
+                    _ if active => c.accent,
+                    _ => c.faint,
+                };
+                painter.circle_filled(center, 3.5, ink);
             }
             let mut line =
                 Rect::from_min_max(r.min + vec2(47., 3.), r.right_top() + vec2(-4., 25.));

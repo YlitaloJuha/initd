@@ -45,13 +45,10 @@ impl Preview {
         let area = ui.available_rect_before_wrap();
         match &self.ready {
             None => {
-                ui.painter().text(
-                    area.center(),
-                    Align2::CENTER_CENTER,
-                    "Loading…",
-                    FontId::proportional(14.),
-                    colors().muted,
-                );
+                let (id, at) = (ui.id().with("picture"), area.center() - vec2(0., 20.));
+                dots::late(ui.painter(), id, at, dots::SIZE, Sign::Load);
+                let line = Rect::from_center_size(area.center(), vec2(area.width(), 20.));
+                ui.put(line, egui::Label::new(label("Loading…").size(14.)));
             }
             Some(Err(e)) => {
                 ui.colored_label(colors().warn, "Preview unavailable");
@@ -390,5 +387,36 @@ impl App {
         if let Some(error) = error {
             self.notice = error;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_that_loads_says_so_to_a_screen_reader() {
+        let (_tx, rx) = mpsc::channel();
+        let mut preview = Preview {
+            path: PathBuf::new(),
+            rx,
+            ready: None,
+        };
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let mut out = egui::FullOutput::default();
+        for time in [0., 0.4] {
+            let input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| preview.draw(ui));
+            });
+        }
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        assert!(nodes.iter().any(|(_, n)| n.value() == Some("Loading…")));
+        let dots = |s: &egui::epaint::ClippedShape| matches!(&s.shape, egui::Shape::Mesh(m) if m.vertices.len() == 64);
+        assert!(out.shapes.iter().any(dots));
     }
 }

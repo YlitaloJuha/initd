@@ -12,12 +12,12 @@ arboard = { version = "3", default-features = false, features = ["image-data"] }
 base64 = "0.22"
 jiff = "1"
 directories = "6"
-epaint_default_fonts = "0.33"
 fs2 = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 ignore = "0.4"
 pulldown-cmark = { version = "0.13", default-features = false }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
+regex = { version = "1", default-features = false, features = ["std", "perf"] }
 ruzstd = "0.9.1"
 semver = "1"
 serde = { version = "1", features = ["derive"] }
@@ -26,6 +26,7 @@ sha2 = "0.10"
 shell-words = "1"
 similar = "2"
 tempfile = "3"
+unicode-segmentation = "1"
 uuid = { version = "1", features = ["v4"] }
 url = "2"
 walkdir = "2"
@@ -48,13 +49,15 @@ raw-window-handle = "0.6"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSMenu", "NSMenuItem", "NSWorkspace", "NSView", "NSWindow", "NSImage", "NSBitmapImageRep", "NSImageRep", "NSEvent", "NSResponder", "objc2-core-foundation", "block2"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSUserDefaults", "NSString", "NSURL", "NSURLRequest", "NSDictionary", "NSData", "NSError", "NSGeometry", "NSKeyValueObserving", "NSObject", "NSUUID", "NSDate", "NSArray", "NSRunLoop", "NSNotification", "NSOperation", "block2"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSUserDefaults", "NSString", "NSURL", "NSURLRequest", "NSDictionary", "NSData", "NSError", "NSGeometry", "NSKeyValueObserving", "NSObject", "NSUUID", "NSDate", "NSArray", "NSRunLoop", "NSNotification", "NSOperation", "block2", "NSBundle", "NSSet"] }
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "WKWebView", "WKBackForwardList", "WKBackForwardListItem", "WKWebViewConfiguration", "WKNavigationDelegate", "WKNavigationAction", "WKNavigation", "WKFrameInfo", "WKSnapshotConfiguration", "WKWebsiteDataStore", "WKContentRuleList", "WKContentRuleListStore", "WKContentWorld", "WKScriptMessage", "WKScriptMessageHandler", "WKSecurityOrigin", "WKUserContentController", "WKUserScript", "objc2-core-foundation", "block2", "objc2-app-kit"] }
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "block2", "bitflags", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger", "UNNotificationCategory", "UNNotificationAction", "UNUserNotificationCenter"] }
 block2 = "0.6.2"
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39.1"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Notifications", "Win32_System_Registry", "Data_Xml_Dom", "Foundation", "UI_Notifications"] }
+windows-core = "0.62.2"
 eframe = { version = "0.33", default-features = false, features = ["wgpu", "glow", "accesskit"] }
 wgpu = { version = "27", default-features = false, features = ["dx12"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Graphics_Gdi", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Power"] }

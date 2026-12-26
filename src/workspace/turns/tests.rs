@@ -412,3 +412,219 @@ fn what_is_too_much_to_copy_is_only_named_when_it_changed() -> Result<()> {
     assert_eq!(fs::read_to_string(p.root.join("a.txt"))?, "Base\n");
     Ok(())
 }
+
+/// Every object and file below this folder, unpacked, as one text.
+fn stored(store: &Path) -> Result<String> {
+    let mut text = String::new();
+    for entry in walkdir::WalkDir::new(store).into_iter().flatten() {
+        if entry.file_type().is_file() {
+            text += &String::from_utf8_lossy(&fs::read(entry.path())?);
+        }
+        if entry.file_type().is_dir() && entry.path().join("HEAD").is_file() {
+            // What is committed in the project is not a copy.
+            let _ = fs::remove_file(entry.path().join("objects/info/alternates"));
+            let mut git = Command::new("git");
+            git.arg("--git-dir").arg(entry.path());
+            let all = ["--batch-all-objects", "--batch=%(objectname)", "--buffer"];
+            let all = git.arg("cat-file").args(all).output()?;
+            ensure!(all.status.success(), "{all:?}");
+            text += &String::from_utf8_lossy(&all.stdout);
+        }
+    }
+    Ok(text)
+}
+
+#[test]
+fn files_for_keys_are_named_but_never_copied() -> Result<()> {
+    let p = Project::new("echo KEY= > .env.example; echo OLD=made-up-1 > prod.pem")?;
+    p.sh("echo OLD=made-up-2 | tee .env prod.pem; echo OLD=made-up-3 > .env.local")?;
+    let id = p.reply(
+        "echo NEW=made-up-4 | tee .env prod.pem; rm .env.local; mkdir a; echo made-up-5 > a/ID_RSA
+         echo KEY=x > .env.example; echo Agent > notes.md",
+    )?;
+    let rows = [
+        "M .env",
+        "M .env.example",
+        "D .env.local",
+        "A a/ID_RSA",
+        "A notes.md",
+        "M prod.pem",
+    ];
+    assert_eq!(p.listed(&id)?, rows);
+    let repos = open(&p.store, &id)?;
+    let shown = lines(&p.store, &id, &repos, 0)?;
+    assert!(matches!(&shown[..], [row] if row.text == KEYS && !row.numbered()));
+    let text = stored(&p.store)?;
+    assert!(text.contains("Agent") && text.contains("KEY=x"));
+    assert!(!text.contains("made-up"));
+
+    let names = [".env", ".env.local", "a/ID_RSA", "prod.pem"];
+    let mut left = p.undo(&id, false)?;
+    left.sort();
+    assert_eq!(left, names.map(|name| format!("{name} {KEYS}")));
+    let files = p.files();
+    assert_eq!(files[".env"], "NEW=made-up-4\n");
+    assert_eq!(files[".env.example"], "KEY=\n");
+    assert!(!files.contains_key("notes.md"));
+    Ok(())
+}
+
+/// The file for keys cannot come back, so its content must not go from where it is now.
+#[test]
+fn an_undo_does_not_remove_what_was_in_a_file_for_keys() -> Result<()> {
+    let p = Project::new("echo Base > settings.txt")?;
+    let other = p.root.with_file_name("other");
+    fs::create_dir(&other)?;
+    fixture_git(&other, &["init", "-q"])?;
+    let folders = [other.clone(), p.root.clone()];
+    p.sh("echo A=made-up-1 > .env; echo B=made-up-22 > .env.b; echo C=made-up-333 > .env.c; touch .env.d")?;
+    let before = begin(&folders, &p.store).context("No reading")?;
+    p.sh(
+        "cat .env > new.txt; cat .env.b > settings.txt; cat .env.c > ../other/new.txt; rm .env*
+         touch empty",
+    )?;
+    let id = finish(before, &p.store).context("No changes")?.0.id;
+    assert!(!stored(&p.store)?.contains("made-up"));
+    let left = p.undo(&id, false)?;
+    assert_eq!(left.iter().filter(|row| row.ends_with(SAME)).count(), 3);
+    let files = p.files();
+    assert_eq!(files["new.txt"], "A=made-up-1\n");
+    assert_eq!(files["settings.txt"], "B=made-up-22\n");
+    assert!(!files.contains_key("empty"));
+    assert_eq!(
+        fs::read_to_string(other.join("new.txt"))?,
+        "C=made-up-333\n"
+    );
+    Ok(())
+}
+
+/// Git can have the content of a file for keys, or get it during the reply.
+#[test]
+fn what_was_in_a_file_for_keys_stays_when_git_has_it_too() -> Result<()> {
+    let tracked = "echo A=made-up > .env";
+    let settings = "echo A=made-up > .env; echo Base > config.txt";
+    let ignored = "echo .env > .gitignore; echo A=made-up > .env";
+    let copy = "cat .env > config.txt; rm .env";
+    let commit = "git -c user.name=A -c user.email=a@example.com commit -qm Agent";
+    for (base, then, reply) in [
+        (tracked, "", copy),
+        (settings, "", copy),
+        (tracked, "", "mv .env config.txt"),
+        (tracked, "", "git mv .env config.txt"),
+        ("", "echo A=made-up > .env; git add .env", copy),
+        ("", tracked, &format!("{copy}; git add config.txt")),
+        (
+            "",
+            tracked,
+            &format!("{copy}; git add config.txt; {commit}"),
+        ),
+        (ignored, "", copy),
+    ] {
+        let p = Project::new(base)?;
+        p.sh(then)?;
+        let id = p.reply(&format!("{reply}; echo Agent > notes.md"))?;
+        assert!(!stored(&p.store)?.contains("made-up"), "{base} {reply}");
+        assert!(!keys_changed(&open(&p.store, &id)?), "{base} {reply}");
+        let left = p.undo(&id, false)?;
+        assert!(left.contains(&format!("config.txt {SAME}")), "{left:?}");
+        let files = p.files();
+        assert_eq!(files["config.txt"], "A=made-up\n", "{base} {reply}");
+        assert!(!files.contains_key("notes.md"));
+    }
+    Ok(())
+}
+
+/// What was changed on the way is not recognised, so the question before an undo warns.
+#[test]
+fn a_reply_tells_whether_the_content_of_a_file_for_keys_went() -> Result<()> {
+    for ignored in ["", ".env*"] {
+        for (reply, went) in [
+            ("sed s/A/B/ .env > config.txt; rm .env", true),
+            ("cat .env .env.b > config.txt; rm .env*", true),
+            ("cut -d= -f2 .env.b > config.yml; echo > .env.b", true),
+            ("sed s/2/3/ .env.b > new; cat new > .env.b", true),
+            ("echo Agent > notes.md", false),
+            ("cat .env > config.txt", false),
+            ("echo D=made-up-4 >> .env; echo Agent > notes.md", false),
+            ("echo C=made-up-3 > .env.c; echo Agent > notes.md", false),
+        ] {
+            let p = Project::new(&format!("echo '{ignored}' > .gitignore"))?;
+            p.sh("echo A=made-up-1 > .env; echo B=made-up-2 > .env.b")?;
+            let id = p.reply(reply)?;
+            let repos = open(&p.store, &id)?;
+            assert_eq!(keys_changed(&repos), went, "{ignored} {reply}");
+        }
+    }
+    Ok(())
+}
+
+/// Keynote's files end like those for private keys.
+#[test]
+fn slides_are_copied() -> Result<()> {
+    let p = Project::new("printf 'PK\\003\\004Base' > Slides.key; echo Base > server.key")?;
+    let id = p.reply("printf 'PK\\003\\004Agent' > Slides.key; echo Agent > server.key")?;
+    assert_eq!(p.undo(&id, false)?, [format!("server.key {KEYS}")]);
+    assert_eq!(p.files()["Slides.key"], "PK\u{3}\u{4}Base");
+    Ok(())
+}
+
+#[test]
+fn names_of_files_for_keys() {
+    for name in [
+        ".env",
+        "api/.env.production",
+        ".ENV",
+        ".env~",
+        ".env-prod",
+        ".env.example.local",
+        ".envrc",
+        ".dev.vars",
+        "deploy/prod.env",
+        "certs/Server.KEY",
+        "certs/example.com.pem",
+        "id_ed25519_sk",
+        "work.ppk",
+        ".npmrc",
+        ".aws/credentials",
+        "credentials-prod.json",
+        "credentials.toml",
+        ".streamlit/secrets.toml",
+        "secrets.prod.yaml",
+        "service-account.json",
+        "serviceAccountKey.json",
+        "service_account.json",
+        "client_secret_1.apps.json",
+        "shop-firebase-adminsdk-1.json",
+        "prod.tfvars",
+        "terraform.tfstate.backup",
+        "app.keystore",
+    ] {
+        assert!(holds_keys(name), "{name}");
+    }
+    for name in [
+        ".env.example",
+        ".env.local.sample",
+        ".env.dist",
+        ".env.defaults",
+        ".env.schema",
+        "example.env",
+        "sample.env",
+        "example.tfvars",
+        "terraform.tfvars.example",
+        ".dev.vars.example",
+        ".env/lib/site.py",
+        ".environment",
+        "environment.ts",
+        "keys.ts",
+        "credentials.ts",
+        "credentials.schema.json",
+        "locales/en/credentials.json",
+        "src/i18n/secrets.yaml",
+        "secretsmanager.json",
+        "docs/credentials",
+        "id_rsa.pub",
+        "package.json",
+    ] {
+        assert!(!holds_keys(name), "{name}");
+    }
+}

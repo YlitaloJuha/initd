@@ -17,6 +17,7 @@ const COMMON: &[(&str, &str)] = &[
     ("/resume", "Sessions"),
     ("/config", "Providers"),
     ("/login", "Providers"),
+    ("/plugins", "Manage plugins"),
     ("/stats", "View usage"),
     ("/quit", "Close tab"),
     ("/model", "Choose a model"),
@@ -272,7 +273,7 @@ impl Suggestions {
                 if t.route == Route::Single(Provider::Codex) {
                     add("/mention", "Reference a file");
                 }
-                for name in ["/mcp", "/plugins", "/status", "/plan", "/logout", "/theme"] {
+                for name in ["/mcp", "/status", "/plan", "/logout", "/theme"] {
                     add(name, "Terminal")
                 }
             }
@@ -443,22 +444,27 @@ impl Suggestions {
                                 }
                             }
                             let files = self.rows.iter().any(|r| r.file.is_some());
-                            let hint = if t.query == "@" && !files {
+                            let (sign, hint) = if t.query == "@" && !files {
                                 if s.folders.is_empty() {
-                                    "Choose a project folder first"
+                                    (None, "Choose a project folder first")
                                 } else if ex.loading {
-                                    "Indexing workspace files…"
+                                    (Some(Sign::Load), "Indexing workspace files…")
                                 } else {
-                                    "No indexed files in this project"
+                                    (None, "No indexed files in this project")
                                 }
                             } else if count > 0 {
                                 return;
                             } else if self.catalog.as_ref().is_some_and(|c| c.rx.is_some()) {
-                                "Checking Codex skills…"
+                                (Some(Sign::Load), "Checking Codex skills…")
                             } else {
-                                "No skills found. Check Codex in Providers."
+                                (None, "No skills found. Check Codex in Providers.")
                             };
-                            ui.label(label(hint));
+                            match sign {
+                                Some(sign) => dots::line(ui, sign, label(hint)),
+                                None => {
+                                    ui.label(label(hint));
+                                }
+                            }
                         });
                 });
             });
