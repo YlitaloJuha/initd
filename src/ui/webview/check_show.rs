@@ -153,7 +153,7 @@ const SWAPS: [(&str, &str); 33] = [
         "<div style='text-align:center' id=c><div id=b><input id=a type=password></div></div><button id=t onclick=\"b.innerHTML='<input id=z>';setTimeout(()=>c.style.paddingLeft='400px',50)\">t</button>",
     ),
 ];
-const OTHERS: [(&str, &str); 40] = [
+const OTHERS: [(&str, &str); 42] = [
     // The text is the user's, whatever the page says about it.
     (
         "r1",
@@ -279,10 +279,18 @@ const OTHERS: [(&str, &str); 40] = [
         "form",
         "<div style='overflow:hidden;transform:scale(1);width:200px;height:60px'><button id=t onclick='d.showModal()'>t</button><dialog id=d style='margin-top:200px'><label>City <input id=z></label><input type=password></dialog></div>",
     ),
-    // This page scrolls to the right, where its password field is.
+    // The user can also scroll sideways to it.
     (
         "wide",
-        "<label style='position:absolute;left:2000px'>Key <input type=password name=value></label><label>Title <input id=z name=value></label>",
+        "<label id=l style='position:absolute;left:0'>Key <input type=password name=value></label><br><br><label>Title <input id=z name=value></label><button id=t onclick=\"l.style.left='2000px'\">t</button>",
+    ),
+    (
+        "sidelong",
+        "<div style='display:flex;width:3000px;justify-content:space-between'><label>Key <input type=password name=value></label><label>Title <input id=z name=value></label></div><button id=t onclick='scrollTo(2400,0)'>t</button>",
+    ),
+    (
+        "sideways",
+        "<div id=s style='width:300px;overflow:auto'><div style='display:flex;width:2000px;justify-content:space-between'><label>Key <input type=password name=value></label><label>Title <input id=z name=value></label></div></div><button id=t onclick='s.scrollLeft=1700'>t</button>",
     ),
     // It was there beside the password field, and stays when that one leaves.
     (
@@ -494,6 +502,8 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
         "scroller",
         "shell",
         "wide",
+        "sidelong",
+        "sideways",
         "dialog",
         "stays",
         "reused",
