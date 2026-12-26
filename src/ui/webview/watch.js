@@ -149,6 +149,11 @@ say => {
         const now = spoken(el);
         return now.size > 0 && ![...old].some(word => now.has(word));
     };
+    // Where a field is on the page.
+    const spot = el => {
+        const box = el.getBoundingClientRect();
+        return {left: box.left + scrollX, right: box.right + scrollX, top: box.top + scrollY, bottom: box.bottom + scrollY};
+    };
     // Show password can also put a plain field where the first one was. However
     // the page does that, the new one shows up in the same place.
     const instead = el => {
@@ -157,15 +162,15 @@ say => {
         // that one had no words, nobody can tell whether this is for something else.
         if ([...boxes].some(([box, words]) => within(box, el) && !(words.size && differs(el, words)) &&
             !passwords().some(old => near(old) && within(box, old)))) return true;
-        const box = el.getBoundingClientRect();
-        const x = (box.left + box.right) / 2 + scrollX, y = (box.top + box.bottom) / 2 + scrollY;
-        return [...places].some(([old, at]) => {
-            if (old === el || differs(el, at.words)) return false;
+        const box = spot(el), x = (box.left + box.right) / 2, y = (box.top + box.bottom) / 2;
+        return [...places].some(([old, was]) => {
+            if (old === el || differs(el, was.words)) return false;
             // The page may also lay one over the other. Only the upper one counts.
-            const more = inView(old) ? 0 : box.height;
+            // A row that opens above the first one takes the place it had before.
+            const there = inView(old), at = there ? spot(old) : was, more = there ? 0 : box.bottom - box.top;
             return x > at.left && x < at.right && y > at.top - more && y < at.bottom + more ||
                 // The page may have moved since, but not what held the field.
-                more > 0 && at.holder?.deref()?.contains(el);
+                !there && was.holder?.deref()?.contains(el);
         });
     };
     // Whether a part of the page is there for this field only.
@@ -196,11 +201,10 @@ say => {
         const first = now.some(el => !places.has(el));
         for (const el of now) {
             for (const name of called(el)) names.add(name);
-            const box = el.getBoundingClientRect(), x = box.left + scrollX, y = box.top + scrollY;
-            const old = !first && others.length ? places.get(el) : {left: x, right: x, top: y, bottom: y};
+            const at = spot(el), old = !first && others.length ? places.get(el) : at;
             places.delete(el);
-            places.set(el, {left: Math.min(x, old.left), right: Math.max(x + box.width, old.right),
-                top: Math.min(y, old.top), bottom: Math.max(y + box.height, old.bottom), words: spoken(el),
+            places.set(el, {left: Math.min(at.left, old.left), right: Math.max(at.right, old.right),
+                top: Math.min(at.top, old.top), bottom: Math.max(at.bottom, old.bottom), words: spoken(el),
                 holder: alone(el) ? new WeakRef(el.parentElement) : old.holder});
             if (places.size > 20) places.delete(places.keys().next().value);
         }

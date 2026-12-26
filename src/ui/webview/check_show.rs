@@ -189,7 +189,7 @@ const SWAPS: [(&str, &str); 41] = [
         "<div style='text-align:center' id=c><div id=b><input id=a type=password></div></div><button id=t onclick=\"b.innerHTML='<input id=z>';setTimeout(()=>c.style.paddingLeft='400px',50)\">t</button>",
     ),
 ];
-const OTHERS: [(&str, &str); 53] = [
+const OTHERS: [(&str, &str); 54] = [
     // The text is the user's, whatever the page says about it.
     (
         "r1",
@@ -389,6 +389,12 @@ const OTHERS: [(&str, &str); 53] = [
     (
         "scripts",
         "<div id=m style='display:none'><div id=b><label>&#23494;&#30721; <input type=password></label></div></div><button id=t onclick=\"m.style.display='';b.innerHTML='<label>&#3594;&#3639;&#3656;&#3629; <input id=z></label>'\">t</button>",
+    ),
+    // The text beside a field is not linked to it, and a row opens above the
+    // password field, where that one was.
+    (
+        "rows",
+        "<p><button id=t onclick='r.hidden=false'>Company</button></p><p id=r hidden>Company <input id=z name=company></p><p>Password <input type=password></p>",
     ),
     (
         "trap",
@@ -621,6 +627,7 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
         "section",
         "workspace",
         "generated",
+        "rows",
     ] {
         lab.open(&format!("show/{name}"))?;
         lab.page("window.t?.click()")?;
