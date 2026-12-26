@@ -231,7 +231,7 @@ const SWAPS: [(&str, &str); 51] = [
         "<div style='text-align:center' id=c><div id=b><input id=a type=password></div></div><button id=t onclick=\"b.innerHTML='<input id=z>';setTimeout(()=>c.style.paddingLeft='400px',50)\">t</button>",
     ),
 ];
-const OTHERS: [(&str, &str); 58] = [
+const OTHERS: [(&str, &str); 59] = [
     // The text is the user's, whatever the page says about it.
     (
         "r1",
@@ -452,6 +452,11 @@ const OTHERS: [(&str, &str); 58] = [
     (
         "long",
         "<div id=s style='height:200px;overflow:auto'><p id=p>Key <input type=password></p><div style='height:600px'></div><p id=q>City <input id=z name=city></p><div style='height:600px'></div></div><button id=t onclick='s.scrollTop=q.offsetTop-p.offsetTop'>t</button>",
+    ),
+    // Such a row in an app that scrolls in a box, and the user scrolls on.
+    (
+        "onward",
+        "<div id=s style='height:200px;overflow:auto'><p><button id=t onclick='r.hidden=false'>Company</button></p><p id=r hidden>Company <input id=z name=company oninput='setTimeout(()=>s.scrollTop=400,50)'></p><p>Password <input type=password></p><div style='height:900px'></div></div>",
     ),
     // The same to the side, in a table with many columns.
     (
@@ -691,6 +696,7 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
         "generated",
         "rows",
         "long",
+        "onward",
         "columns",
         "letters",
     ] {

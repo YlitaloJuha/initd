@@ -110,8 +110,8 @@ say => {
             .some(el => el && ["hidden", "clip"].includes(getComputedStyle(el).overflowX)));
         return rooms.get(document);
     };
-    const cut = (el, later) => {
-        const at = el.getBoundingClientRect(), [x, y] = room(el).slice(later ? 2 : 0);
+    const cut = (el, side, down = side) => {
+        const at = el.getBoundingClientRect(), all = room(el), x = all[side ? 2 : 0], y = all[down ? 3 : 1];
         return at.right <= x[0] || at.left >= x[1] || at.bottom <= y[0] || at.top >= y[1] ||
             at.left >= innerWidth && narrow();
     };
@@ -172,7 +172,9 @@ say => {
             if (old === el || differs(el, was.words)) return false;
             // The page may also lay one over the other. Only the upper one counts.
             // A row that opens above the first one takes the place it had before.
-            const there = inView(old), at = there ? spot(old) : was, more = there ? 0 : box.bottom - box.top;
+            // A box may have scrolled it up or down, but one that turns to the side
+            // can put another field in its place.
+            const there = inView(old) || near(old) && !cut(old, false, true), at = there ? spot(old) : was, more = there ? 0 : box.bottom - box.top;
             return x > at.left && x < at.right && y > at.top - more && y < at.bottom + more ||
                 // The page may have moved since, but not what held the field.
                 !there && was.holder?.deref()?.contains(el);
