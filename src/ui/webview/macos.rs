@@ -685,13 +685,18 @@ fn monitor(view: &Retained<WKWebView>, state: &Rc<State>) -> Option<Retained<Any
 /// Whether initd keeps the event.
 fn heard(view: &WKWebView, state: &State, event: &NSEvent) -> bool {
     let window = view.window().map_or(0, |w| w.windowNumber());
-    if view.isHidden() || event.windowNumber() != window {
+    if event.windowNumber() != window {
         return false;
     }
     let key = event.r#type() == NSEventType::KeyDown;
     if !key {
         let at = view.convertPoint_fromView(event.locationInWindow(), None);
-        if view.mouse_inRect(at, view.bounds()) {
+        // One that is not on show yet would take the keyboard as it opens.
+        let inside = view.mouse_inRect(at, view.bounds());
+        if view.isHidden() && inside {
+            return false;
+        }
+        if inside {
             state.lead.end();
             state.held.set(false);
         } else {

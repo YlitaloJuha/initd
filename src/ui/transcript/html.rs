@@ -11,6 +11,9 @@ pub(in crate::ui) struct Inline {
     id: Id,
     view: Option<WebView>,
     _page: Page,
+    /// The keyboard was elsewhere in initd in the last frame.
+    #[cfg(test)]
+    pub away: bool,
 }
 pub(in crate::ui) enum Source {
     Text(String),
@@ -118,6 +121,8 @@ impl App {
                 id,
                 view,
                 _page: page,
+                #[cfg(test)]
+                away: false,
             });
             ctx.data_mut(|d| d.insert_temp(selected(), id));
         } else {
@@ -130,11 +135,20 @@ impl App {
         let blocked = self.hides_pages(ctx) || !self.notice.is_empty();
         let Some(inline) = &mut self.html else { return };
         let area = ctx.data_mut(|d| d.remove_temp::<Option<Rect>>(inline.id).flatten());
+        let away = ctx.memory(|m| m.focused().is_some());
+        #[cfg(test)]
+        {
+            inline.away = away;
+        }
         let Some(view) = &mut inline.view else { return };
         while let Some(event) = view.poll() {
             if let Event::Error(e) = event {
                 self.notice = e;
             }
+        }
+        // An agent wrote this page. It takes no keyboard from the chat.
+        if away {
+            view.stay_away();
         }
         view.bounds(webview::pixels(ctx, area.filter(|_| !blocked)));
     }

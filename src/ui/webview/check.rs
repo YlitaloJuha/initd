@@ -829,8 +829,13 @@ fn keyboard(lab: &mut Lab) -> Result<()> {
     lab.rest(Duration::from_millis(700));
     ensure!(chat(lab), "a press beside the page");
     // The user opens a slow address and goes on in the chat before it is there.
-    let away: [fn(&WebView) -> Result<()>; 3] = [
+    let away: [fn(&WebView) -> Result<()>; 4] = [
         fill::press_beside,
+        // It may not be on show before it is there.
+        |view| {
+            view.view.setHidden(true);
+            fill::press_beside(view)
+        },
         |view| {
             view.focus_parent();
             Ok(())
