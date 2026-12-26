@@ -155,7 +155,9 @@ fn check(root: &Path, env: &Env, ids: &[String], fine: &Fine, stop: &AtomicBool)
     let (until, mut near) = (Instant::now() + LONGER, Report::default());
     let done = read(root, env, &again, fine, HALF, until, stop, &mut near);
     ensure!(!stop.load(Ordering::Acquire), "Stopped.");
-    if done.is_ok() && !near.more {
+    // Beside an earlier file with zero bytes, Git does not show what a merge has.
+    let hidden = |what| !report.unread.contains(what);
+    if done.is_ok() && !near.more && !near.unread.iter().any(hidden) {
         report.leaks.retain(|leak| !some.contains(&leak.commit));
         report.leaks.extend(near.leaks);
         let at: HashMap<_, _> = ids.iter().zip(0..).collect();
@@ -1276,6 +1278,24 @@ mod tests {
             assert_eq!(part.found("origin/main..HEAD")?, found);
             part.git(&["reset", "-q", "--hard", "HEAD~1"])?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_find_stays_when_git_does_not_show_it_beside_the_earlier_file() -> Result<()> {
+        let shop = Shop::new()?;
+        let lines: String = (1..30).map(|n| format!("line {n}\n")).collect();
+        shop.commit("Start")?;
+        shop.git(&["switch", "-qc", "side"])?;
+        shop.write("old", format!("{lines}\0\n"))?;
+        shop.commit("Side")?;
+        shop.git(&["switch", "-q", "main"])?;
+        shop.commit("Main")?;
+        shop.git(&["merge", "-q", "--no-ff", "--no-commit", "side"])?;
+        shop.git(&["mv", "-f", "old", "new"])?;
+        shop.write("new", format!("{lines}{}\n", key("82")))?;
+        shop.commit("Merge")?;
+        assert_eq!(shop.found("HEAD~1..HEAD")?, ["new:30 GitHub token"]);
         Ok(())
     }
 
