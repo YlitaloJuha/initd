@@ -2387,7 +2387,7 @@ fn previews() -> Result<()> {
             }
             #[cfg(any(windows, target_os = "macos"))]
             if name.starts_with("tabs-setting") && pass == 2 {
-                marker = Some(label_pos(&out, "Keep the computer awake while agents work"));
+                marker = Some(label_pos(&out, "Stay awake while agents work"));
             }
             if name.starts_with("chapters") && marker.is_none() {
                 marker = chat_transcript::chapter_marks(&out).get(3).copied();
@@ -2704,7 +2704,7 @@ export function total(cart: Cart) {
             app.dialog = Dialog::None;
             draw(&mut app, &format!("tabs-{name}"), [1430, 640])?;
             draw(&mut app, &format!("tabs-narrow-{name}"), [790, 570])?;
-            app.dialog = Dialog::Appearance;
+            app.dialog = Dialog::Chat;
             draw(&mut app, &format!("tabs-setting-{name}"), [790, 900])?;
         }
         app.dialog = Dialog::None;
