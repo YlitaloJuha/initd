@@ -166,6 +166,24 @@ fn what_happens_on_the_way_stops_the_click() {
         aiming.tab.open("https://cursor-stops.test/next");
         assert!(asked.answer().is_err() && aiming.tab.step() == "none");
 
+        // The page sets out for another one, which is not there yet.
+        let mut aiming = new();
+        let asked = aiming.glides(action.clone());
+        aiming.tab.send(Event::Loading(true));
+        aiming.frame(0.3);
+        assert!(asked.answer().is_err());
+        assert_eq!((aiming.tab.step(), aiming.tab.browser.taken), ("none", 0));
+
+        // A yes of the user is void in a mode that allows no such thing.
+        let mut aiming = Aiming::on(address, Provider::Claude, "manual");
+        let asked = aiming.tab.allow(action.clone());
+        aiming.tab.check("0");
+        aiming.aim([0.5, 0.5]);
+        aiming.tab.modes[1] = "plan";
+        aiming.frame(0.3);
+        assert!(asked.answer().is_err());
+        assert_eq!((aiming.tab.step(), aiming.tab.browser.taken), ("none", 0));
+
         // The mode gets stricter on the way, or while the last check runs.
         for late in [false, true] {
             let mut aiming = new();

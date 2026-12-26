@@ -123,6 +123,21 @@ fn the_text_of_a_page_cannot_hide_anything_and_leaves_room_for_the_page() -> Res
 }
 
 #[test]
+fn a_frame_that_does_not_say_where_it_is_from_gets_no_name() -> Result<()> {
+    for from in ["", "null"] {
+        let (_dir, mut app, ctx) = app()?;
+        ctx.enable_accesskit();
+        let size = [790, 570];
+        app.dock.loaded_browser("https://around-it.test/");
+        settled(&mut app, &ctx, size, 0.);
+        let event = dialog(1, Ask::Alert, "around-it.test says", from);
+        app.dock.browser_event(&ctx, event);
+        label_pos(&later(&mut app, &ctx, size), "An embedded frame says");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_click_for_one_dialog_never_answers_the_next() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     ctx.enable_accesskit();

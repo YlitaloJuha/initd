@@ -215,6 +215,24 @@ fn a_new_tab_goes_again_if_the_user_says_no() {
 }
 
 #[test]
+fn after_a_no_an_agent_goes_on_where_it_was() {
+    let mut panel = Panel::with(&["https://was-here.test/", "https://user-here.test/"]);
+    let was = panel.id(0);
+    let select = panel.ask(Claude, Task::SelectTab { tab: was });
+    assert!(select.answer().is_ok());
+    panel.dock.panes[0].active = 1;
+    panel.desk.sessions[0].order.profiles[0].mode = "manual".into();
+    let asked = panel.ask(Claude, open("https://not-there.test/"));
+    let (_, question) = panel.questions.remove(0);
+    question.respond(interaction::Reply::Decline);
+    panel.frame();
+    assert!(asked.answer().is_err());
+    let _asked = panel.ask(Claude, Task::Inspect);
+    let list = panel.list(Claude);
+    assert!(list[0]["yours"] == true && list[1]["yours"] == false);
+}
+
+#[test]
 fn an_agent_closes_only_what_it_opened_and_nobody_uses() {
     let mut panel = Panel::with(&["https://closes-mine.test/"]);
     let mine = panel.id(0);
@@ -285,7 +303,16 @@ fn the_list_says_nothing_of_pages_that_an_agent_may_not_read() {
     assert_eq!(list[1]["title"], "Title 1");
     assert!(list[2]["closed"] == true && list[2]["title"].is_null());
     assert!(panel.questions.is_empty());
+    // A closed site that asks from inside an open page is not told of either.
+    let mut panel = Panel::with(&[names[0].as_str()]);
+    panel.send(0, confirm("https://list-closed.test"));
+    assert_eq!(panel.list(Codex)[0]["dialog"], false);
     shared::let_in_again(&Site::of(&names[2]).unwrap(), true);
+    // Nobody sees a tab while the panel or the session is out of sight.
+    for (front, open) in [(true, true), (true, false), (false, true)] {
+        (panel.front, panel.dock.open) = (front, open);
+        assert_eq!(panel.list(Codex)[0]["visible"], front && open);
+    }
 }
 
 #[test]
@@ -332,6 +359,48 @@ fn one_agent_holds_a_tab_while_the_other_may_still_read_it() {
     panel.play(0, json!({"text":"hello"}));
     assert_eq!(panel.tab(0).held_by(), Some(Claude));
     assert!(panel.ask(Codex, click()).waiting());
+}
+
+#[test]
+fn a_hold_never_ends_under_an_action_that_still_runs() {
+    let mut panel = Panel::with(&["https://holds-on.test/"]);
+    let _asked = panel.ask(Claude, click());
+    panel.play(0, json!({"clicked":true}));
+    let asked = panel.ask(Claude, click());
+    panel.tab(0).hold.as_mut().unwrap().at -= Duration::from_secs(120);
+    for busy in [true, false] {
+        panel.busy[0] = busy;
+        panel.frame();
+        assert!(asked.waiting());
+        assert_eq!(panel.tab(0).held_by(), Some(Claude));
+        let other = panel.ask(Codex, click());
+        assert!(other.waiting());
+        other.cancel();
+    }
+    panel.play(0, json!({"clicked":true}));
+    panel.frame();
+    assert!(asked.answer().is_ok());
+    assert_eq!(panel.tab(0).held_by(), None);
+}
+
+#[test]
+fn an_agent_goes_on_elsewhere_when_the_user_closes_its_tab() {
+    let mut panel = Panel::with(&["https://stays-open.test/", "https://gets-closed.test/"]);
+    let tab = panel.id(1);
+    assert!(panel.ask(Claude, Task::SelectTab { tab }).answer().is_ok());
+    assert_eq!(panel.active(), 1);
+    let running = panel.ask(Claude, click());
+    let waiting = panel.ask(Claude, Task::Inspect);
+    panel.dock.close(0, 1);
+    panel.frame();
+    // The one that ran has nobody left to answer it, and the next one goes on.
+    assert!(!running.waiting() && waiting.waiting());
+    panel.play(0, json!({"text":"hello"}));
+    assert!(waiting.answer().unwrap().contains("hello"));
+    let list = panel.list(Claude);
+    assert!(list.len() == 1 && list[0]["yours"] == true);
+    let error = panel.ask(Claude, Task::SelectTab { tab }).answer();
+    assert!(error.unwrap_err().contains("no such"));
 }
 
 #[test]
