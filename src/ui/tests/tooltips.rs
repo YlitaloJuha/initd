@@ -255,6 +255,44 @@ fn a_tooltip_in_the_chat_stays_out_of_the_page_below_it() -> Result<()> {
     Ok(())
 }
 
+/// Off the button but still close to it, egui shows a plain one that covers the
+/// pointer only in every second frame, and never rests.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn the_plain_one_for_a_long_paste_has_room_beside_its_button() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let _typed = app.dock.failed_terminal();
+    let out = settled(&mut app, &ctx, SMALL, 0.);
+    let shell = label_pos(&out, "$") + vec2(60., 60.);
+    click(&mut app, &ctx, SMALL, shell);
+    let time = ctx.input(|i| i.time) + 0.1;
+    let text = egui::Event::Paste("ls\n".repeat(200));
+    frame(&mut app, &ctx, SMALL, time, vec![text]);
+    let out = settled(&mut app, &ctx, SMALL, time + 0.1);
+    let paste = place(&buttons(&out), "Paste");
+    let mut hand = Hand {
+        app: &mut app,
+        ctx: ctx.clone(),
+        size: SMALL,
+        at: Pos2::ZERO,
+    };
+    for at in [paste.center(), paste.left_bottom() + vec2(10., 3.)] {
+        hand.waits(at);
+        let layers = ctx.memory(|m| m.areas().visible_layer_ids());
+        let mut layers = layers.iter().filter(|l| l.order == egui::Order::Tooltip);
+        let rect = layers.find_map(|l| egui::AreaState::load(&ctx, l.id));
+        let rect = rect.expect("a tooltip").rect();
+        assert!(ctx.content_rect().contains_rect(rect), "{rect:?}");
+        for n in 0..6 {
+            hand.next(vec![]);
+            let there = egui::Tooltip::seconds_since_last_tooltip(&ctx) == 0.;
+            assert!(there, "{at:?} {n}");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn every_icon_button_has_it_and_it_never_covers_anything_it_should_not() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
