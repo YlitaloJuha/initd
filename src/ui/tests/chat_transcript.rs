@@ -1135,6 +1135,12 @@ fn html_messages_offer_both_preview_targets() -> Result<()> {
         let out = click(&mut app, &ctx, size, label_pos(&out, "Preview here"));
         assert!(app.html.is_some() && !app.dock.open);
         assert!(!shows(&out, "Preview here"));
+        // The page gets the keyboard from the user only.
+        assert!(!app.html.as_ref().unwrap().away);
+        let prompt = egui::Id::new(("prompt", app.desk.active));
+        ctx.memory_mut(|m| m.request_focus(prompt));
+        assert!(shows(&settled(&mut app, &ctx, size, 1.), "Close preview"));
+        assert!(app.html.as_ref().unwrap().away);
         let out = click(&mut app, &ctx, size, label_pos(&out, "Close preview"));
         assert!(app.html.is_none());
         click(&mut app, &ctx, size, label_pos(&out, "Show as web page"));

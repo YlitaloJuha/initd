@@ -72,7 +72,8 @@ pub(super) enum Event {
     Shortcut(char),
     /// The page wanted to take an agent to this address, where it may not go.
     Stopped(String),
-    /// A frame in the page is at this address, or on its way there.
+    /// A frame in the page is at this address, or on its way there. On macOS it
+    /// is only the origin.
     Framed(String),
 }
 
@@ -110,7 +111,7 @@ impl Lead {
             leader.agent = now(&leader.agent);
         }
     }
-    fn stops(&self, from: &str, to: &str) -> bool {
+    pub(super) fn stops(&self, from: &str, to: &str) -> bool {
         let mut leader = self.0.borrow_mut();
         leader.take_if(|l| l.since.elapsed() > LEAD || l.process.strong_count() == 0);
         leader.as_ref().is_some_and(|l| {
@@ -273,7 +274,7 @@ fn a_page_follows_an_agent_only_where_it_may_go() {
     lead.take(agent("manual"), Arc::downgrade(&process), Some(there));
     shared::lock(Site::of(there).unwrap(), false);
     assert!(lead.stops(here, there));
-    shared::let_in_again(&Site::of(there).unwrap());
+    shared::let_in_again(&Site::of(there).unwrap(), true);
     lead.take(agent("bypassPermissions"), Arc::downgrade(&process), None);
     assert!(!lead.stops(here, there));
     lead.update(|_| agent("manual"));

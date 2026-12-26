@@ -690,7 +690,16 @@ fn the_key_button_is_there_only_while_a_login_field_is_selected() -> Result<()> 
     assert!(seen(&mut app, Event::Login(true)));
     assert!(!seen(&mut app, Event::Loading(true)));
     assert!(seen(&mut app, Event::Loading(false)));
-    assert!(!seen(&mut app, Event::Login(false)));
+    // A quick tap comes in one frame, and the list opens for the page.
+    let out = settled(&mut app, &ctx, size, 10.);
+    let at = button_pos(&out, KEY);
+    let tap = vec![primary(at, true), primary(at, false)];
+    frame(&mut app, &ctx, size, 11., tap);
+    assert!(!app.dock.away_from_page());
+    app.dock.browser_event(&ctx, Event::Login(false));
+    let out = settled(&mut app, &ctx, size, 12.);
+    let update = out.platform_output.accesskit_update.as_ref().unwrap();
+    assert!(!update.nodes.iter().any(|(_, n)| n.label() == Some(KEY)));
     Ok(())
 }
 
@@ -757,6 +766,23 @@ fn browser_settings_end_with_the_button_that_clears_its_data() -> Result<()> {
 }
 
 #[test]
+fn browser_settings_say_whether_a_click_can_go_without_a_question() -> Result<()> {
+    use crate::shared::access::Rights;
+    let (_dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let size = [1100, 900];
+    app.dock.loaded_browser("https://example.org/");
+    let out = settled(&mut app, &ctx, size, 0.);
+    let out = click(&mut app, &ctx, size, button_pos(&out, "Browser settings"));
+    let bypass = Rights::of(Provider::Claude, "bypassPermissions");
+    let always = !bypass.uses_freely(cfg!(windows));
+    assert_eq!(mentions(&out, "Clicks and entries always ask"), always);
+    let except = "clicks or types, except in Bypass and Full access";
+    assert_eq!(mentions(&out, except), !always);
+    Ok(())
+}
+
+#[test]
 fn browser_settings_persist_and_plain_text_searches_only_on_submit() -> Result<()> {
     use crate::store::SearchEngine;
     let (_dir, mut app, ctx) = app()?;
@@ -808,6 +834,49 @@ fn browser_settings_persist_and_plain_text_searches_only_on_submit() -> Result<(
     Ok(())
 }
 
+/// The user has entered an address and waits for its page.
+fn waits_for_a_page(size: [u32; 2]) -> Result<(tempfile::TempDir, App, Context)> {
+    let (dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    app.dock.loaded_browser("https://example.org/");
+    settled(&mut app, &ctx, size, 0.);
+    let focus = key_with(Key::L, true, command());
+    frame_at_scale(&mut app, &ctx, size, 3., vec![focus], 1., command());
+    frame(&mut app, &ctx, size, 3.1, typed("example.net"));
+    frame(&mut app, &ctx, size, 3.2, vec![key(Key::Enter)]);
+    for time in [3.3, 3.4] {
+        assert!(!app.dock.away_from_page(), "after Enter");
+        render(&mut app, &ctx, size, time);
+    }
+    Ok((dir, app, ctx))
+}
+
+#[test]
+fn a_press_where_the_page_will_be_does_not_lead_away_from_it() -> Result<()> {
+    let size = [1100, 700];
+    let (_dir, mut app, ctx) = waits_for_a_page(size)?;
+    let out = settled(&mut app, &ctx, size, 3.5);
+    let page = button_pos(&out, "Browser settings") + egui::vec2(-40., 200.);
+    frame(&mut app, &ctx, size, 4.5, vec![primary(page, true)]);
+    assert!(!app.dock.away_from_page(), "a press on the page");
+    frame(&mut app, &ctx, size, 4.6, vec![primary(page, false)]);
+    let chat = egui::pos2(200., 200.);
+    frame(&mut app, &ctx, size, 4.7, vec![primary(chat, true)]);
+    assert!(app.dock.away_from_page(), "a press in the chat");
+    Ok(())
+}
+
+#[test]
+fn a_shortcut_leads_away_from_the_page_like_a_press() -> Result<()> {
+    let size = [1100, 700];
+    let (_dir, mut app, ctx) = waits_for_a_page(size)?;
+    app.focus_prompt = true;
+    render(&mut app, &ctx, size, 3.5);
+    render(&mut app, &ctx, size, 3.6);
+    assert!(app.dock.away_from_page(), "in the chat");
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn tab_goes_from_the_toolbar_into_the_page() -> Result<()> {
@@ -836,5 +905,6 @@ fn tab_goes_from_the_toolbar_into_the_page() -> Result<()> {
         }
     }
     assert_eq!(app.dock.entered_page(), 1);
+    assert!(!app.dock.away_from_page());
     Ok(())
 }

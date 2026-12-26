@@ -39,6 +39,7 @@ fn middle(out: &egui::FullOutput, name: &str) -> Option<egui::Pos2> {
 }
 
 /// Asks whether to close initd, and gives the user time to read it.
+#[cfg(unix)]
 pub(super) fn closing(app: &mut App, ctx: &Context) {
     app.dialog = Dialog::Closing;
     now(app, ctx, commits::SIZE);

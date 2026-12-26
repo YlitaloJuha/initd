@@ -6,7 +6,7 @@ use crate::browser_tools::Action;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 /// `t` shows the password and `z` is where it is typed then.
-const SWAPS: [(&str, &str); 24] = [
+const SWAPS: [(&str, &str); 30] = [
     (
         "s1",
         "<div id=b><input id=a type=password name=login_pass></div><button id=t onclick=\"b.innerHTML='<input id=z name=login_pass>'\">t</button>",
@@ -94,6 +94,36 @@ const SWAPS: [(&str, &str); 24] = [
         "folded",
         "<div style='overflow:hidden;height:40px'><div id=r style='transform:translateY(-60px)'><div style='height:60px'><input id=z name=pw></div><div style='height:60px'><input id=a type=password name=pw></div></div></div><button id=t onclick=\"r.style.transform=''\">t</button>",
     ),
+    // The box that hides the first one is outside its shadow root.
+    (
+        "rooted",
+        "<div style='overflow:hidden;width:200px'><div id=r style='display:flex;width:400px'><div style='width:200px'><span id=h></span></div><div style='width:200px'><input id=z name=pw></div></div></div><button id=t onclick=\"r.style.transform='translateX(-200px)'\">t</button><script>h.attachShadow({mode:'open'}).innerHTML='<input type=password name=pw>'</script>",
+    ),
+    // Without a name, only its place gives the new field away.
+    (
+        "drawer",
+        "<div style='overflow:clip;width:200px'><div id=r style='display:flex;width:400px'><div style='width:200px'><input id=a type=password></div><div style='width:200px'><input id=z></div></div></div><button id=t onclick=\"r.style.transform='translateX(-200px)'\">t</button>",
+    ),
+    // The box around it has no height, but does not hold what is fixed.
+    (
+        "fixed",
+        "<div style='height:0;overflow:hidden'><div style='position:fixed;left:20px;top:90px'><div id=b><input id=a type=password><i></i></div><button id=t onclick=\"b.innerHTML='<p><input id=z></p>'\">t</button></div></div>",
+    ),
+    // Nor does one around the field itself.
+    (
+        "absolute",
+        "<div style='position:relative;height:120px'><div id=b style='height:0;overflow:hidden'><input id=a type=password style='position:absolute;left:0;top:30px'></div><button id=t onclick=\"b.outerHTML='<p style=margin-top:30px><input id=z></p>'\">t</button></div>",
+    ),
+    // The page scrolls the first one away, and the user does not know.
+    (
+        "pushed",
+        "<div id=s style='height:40px;overflow:auto'><input id=a type=password name=pw></div><div id=c></div><button id=t onclick=\"s.prepend(Object.assign(document.createElement('p'),{style:'height:300px'}));c.innerHTML='<input id=z name=pw>'\">t</button>",
+    ),
+    // A page that goes from right to left scrolls to less than zero.
+    (
+        "leftward",
+        "<script>document.dir='rtl'</script><div style='width:4000px;height:1px'></div><div style='position:fixed;left:0;top:60px'><div id=b><input id=a type=password></div><button id=t onclick=\"b.innerHTML='<input id=z>'\">t</button></div><script>scrollTo(-9999,0)</script>",
+    ),
     // The new field is elsewhere by the time the user types.
     (
         "scrolled",
@@ -108,7 +138,7 @@ const SWAPS: [(&str, &str); 24] = [
         "<div style='text-align:center' id=c><div id=b><input id=a type=password></div></div><button id=t onclick=\"b.innerHTML='<input id=z>';setTimeout(()=>c.style.paddingLeft='400px',50)\">t</button>",
     ),
 ];
-const OTHERS: [(&str, &str); 24] = [
+const OTHERS: [(&str, &str); 34] = [
     // The text is the user's, whatever the page says about it.
     (
         "r1",
@@ -118,12 +148,45 @@ const OTHERS: [(&str, &str); 24] = [
         "r2",
         "<input id=z type=password><script>z.addEventListener('beforeinput',e=>{e.preventDefault();z.value+=e.data;z.dispatchEvent(new Event('input',{bubbles:true}))})</script>",
     ),
+    // The field that was in the box says nothing, so the new one may be the same.
+    (
+        "words",
+        "<div id=m style='display:none'><div id=b><input type=password></div></div><button id=t onclick=\"m.style.display='';b.innerHTML='<label>Visible <input id=z></label>'\">t</button>",
+    ),
+    // Both fields are there, and the page scrolls to the other one.
+    (
+        "carousel",
+        "<div id=w style='overflow:auto;width:200px'><div style='display:flex;width:400px'><div style='width:200px'><input id=a type=password></div><div style='width:200px'><input id=z></div></div></div><button id=t onclick='w.scrollLeft=200'>t</button>",
+    ),
     // Each character goes on into the real field.
     (
         "mirror",
         "<input id=z><input id=a type=password><script>z.addEventListener('beforeinput',e=>{e.preventDefault();a.value+=e.data})</script>",
     ),
+    // The first field is still there, but the user cannot get to it.
+    (
+        "shifted",
+        "<div style='overflow:clip;width:200px'><div id=r><input id=a type=password name=pw></div></div><label id=l hidden>Visible <input id=z name=pw></label><button id=t onclick=\"r.style.transform='translateX(200px)';l.hidden=false\">t</button>",
+    ),
+    (
+        "sunk",
+        "<div style='overflow:hidden;height:40px'><div id=r><input id=a type=password name=pw></div></div><label id=l hidden>Visible <input id=z name=pw></label><button id=t onclick=\"r.style.transform='translateY(60px)';l.hidden=false\">t</button>",
+    ),
+    (
+        "greyed",
+        "<div id=m style='display:none'><input id=a type=password><p id=c></p></div><button id=t onclick=\"m.style.display='';a.disabled=true;c.innerHTML='<input id=z>'\">t</button>",
+    ),
+    // The box around the first field folds.
+    (
+        "unfolds",
+        "<div id=f style='height:0;overflow:hidden'><div id=b><input id=a type=password></div></div><button id=t onclick=\"b.innerHTML='<input id=z>'\">t</button>",
+    ),
+    (
+        "folds",
+        "<div id=f style='height:40px;overflow:hidden'><input id=a type=password name=pw></div><input id=z name=pw>",
+    ),
     ("kennwort", "<label>Kennwort <input id=z></label>"),
+    ("passord", "<label>Passord <input id=z></label>"),
     (
         "forgot",
         "<label>Password <a href=#>Forgot?</a> <input id=z></label>",
@@ -170,6 +233,14 @@ const OTHERS: [(&str, &str); 24] = [
     (
         "scroller",
         "<div style='height:200px;overflow:auto'><label>Key <input type=password name=value></label><div style='height:600px'></div><label>Title <input id=z name=value></label></div>",
+    ),
+    (
+        "shell",
+        "<div style='height:300px;overflow:hidden'><div id=s style='height:200px;overflow:auto'><label>Key <input type=password name=value></label><div style='height:900px'></div><label>Title <input id=z name=value></label></div></div><button id=t onclick='s.scrollTop=900'>t</button>",
+    ),
+    (
+        "dialog",
+        "<div id=m style='display:none'><div id=s style='height:100px;overflow:auto'><input type=password><div style='height:900px'></div><label>Project title <input id=z></label></div></div><button id=t onclick=\"m.style.display='';s.scrollTop=900\">t</button>",
     ),
     ("dots", "<input id=z style='-webkit-text-security:disc'>"),
     // It was there beside the password field, and stays when that one leaves.
@@ -329,7 +400,9 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
     lab.quiet("a field that says nothing")?;
     lab.page("t.click()")?;
     ensure!(lab.check(long)?.password, "a typed text as the default");
-    for name in ["r2", "kennwort", "forgot", "textarea", "dots", "slow"] {
+    for name in [
+        "r2", "kennwort", "passord", "forgot", "textarea", "dots", "slow",
+    ] {
         lab.open(&format!("show/{name}"))?;
         lab.enter("z", "made-up-word")?;
         if name == "slow" {
@@ -337,6 +410,33 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
         }
         lab.closed(name)?;
     }
+    for name in ["words", "carousel", "shifted", "sunk", "greyed"] {
+        lab.open(&format!("show/{name}"))?;
+        lab.check(long)?;
+        lab.page("t.click()")?;
+        lab.enter(FIELD, "made-up-word")?;
+        lab.closed(name)?;
+    }
+    // What a box hides is measured again after it has changed.
+    lab.open("show/unfolds")?;
+    lab.check(long)?;
+    lab.page("f.style.height = 'auto'")?;
+    lab.check(long)?;
+    lab.page("t.click()")?;
+    lab.enter("z", "made-up-word")?;
+    lab.closed("a box that unfolds")?;
+    lab.open("show/folds")?;
+    lab.check(long)?;
+    lab.enter("z", "m")?;
+    lab.quiet("a field beside the password field")?;
+    lab.page("f.style.height = '0'")?;
+    lab.enter("", "ade-up-word")?;
+    lab.closed("a box that folds while the user types")?;
+    // Keys that only the page has pressed.
+    lab.open("show/type")?;
+    lab.page("z.dispatchEvent(new KeyboardEvent('keydown', {key: 'm', bubbles: true, composed: true})); z.value = 'm'")?;
+    lab.rest(Duration::from_millis(700));
+    lab.quiet("a key of the page's own")?;
     lab.open("show/mirror")?;
     lab.enter("z", "m")?;
     lab.closed("a field that hands each character on")?;
@@ -346,6 +446,8 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
         "token",
         "list",
         "scroller",
+        "shell",
+        "dialog",
         "stays",
         "reused",
         "titled",
@@ -406,18 +508,25 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
     lab.page("t.click()")?;
     ensure!(!lab.check(long)?.filled, "a demo login that is gone");
 
-    // Many fields side by side. The first look also waits for the page itself.
-    lab.open("second")?;
-    lab.page("document.body.innerHTML = '<input type=password>' + '<input value=x>'.repeat(4000)")?;
-    let mut times = vec![];
-    for _ in 0..4 {
-        let start = Instant::now();
-        lab.check(long)?;
-        times.push(start.elapsed());
+    // Many fields side by side, also deep inside a box that scrolls. A page that
+    // takes a second gives an agent nothing. The first look waits for the page.
+    let deep = "let d = document.body; for (let n = 0; n < 300; n++) d = d.appendChild(document.createElement('div')); \
+                document.body.firstChild.style = 'height:200px;overflow:auto'";
+    for (around, most) in [("const d = document.body", 150), (deep, 1000)] {
+        lab.open("second")?;
+        lab.page(&format!(
+            "document.body.innerHTML = ''; {around}; d.innerHTML = '<input type=password>' + '<input value=x>'.repeat(4000)"
+        ))?;
+        let mut times = vec![];
+        for _ in 0..4 {
+            let start = Instant::now();
+            lab.check(long)?;
+            times.push(start.elapsed());
+        }
+        ensure!(
+            times.iter().min() < Some(&Duration::from_millis(most)),
+            "a slow check: {times:?}"
+        );
     }
-    ensure!(
-        times.iter().min() < Some(&Duration::from_millis(150)),
-        "a slow check: {times:?}"
-    );
     Ok(())
 }

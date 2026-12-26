@@ -35,7 +35,7 @@ use objc2_web_kit::{
 };
 use std::{
     cell::{Cell, RefCell},
-    collections::VecDeque,
+    collections::{BTreeSet, VecDeque},
     ffi::c_void,
     path::Path,
     ptr::{self, NonNull},
@@ -60,8 +60,8 @@ struct State {
     stopped: Cell<bool>,
     /// The frames that hold the watch script, by the name each gave itself.
     frames: RefCell<Vec<Frame>>,
-    /// Every address that a frame of this page was at.
-    framed: RefCell<Vec<String>>,
+    /// Every origin that a frame of this page was at.
+    framed: RefCell<BTreeSet<String>>,
     /// Pages that Back may show again, by the name of their watch script. A
     /// sandboxed frame says nothing when it returns.
     left: RefCell<VecDeque<Left>>,
@@ -110,7 +110,7 @@ type Frame = (String, Retained<WKFrameInfo>);
 struct Left {
     id: String,
     frames: Vec<Frame>,
-    framed: Vec<String>,
+    framed: BTreeSet<String>,
 }
 
 impl State {
@@ -185,11 +185,14 @@ impl State {
         self.ctx.request_repaint();
     }
 
-    fn framed(&self, address: String) {
-        let mut framed = self.framed.borrow_mut();
-        if !framed.contains(&address) {
-            framed.push(address.clone());
-            self.send(Event::Framed(address));
+    /// Ads load address after address for as long as a page is open. Nobody
+    /// needs more of them than the origin.
+    fn framed(&self, address: &str) {
+        let origin = url::Url::parse(address).map(|url| url.origin().ascii_serialization());
+        if let Ok(origin) = origin
+            && self.framed.borrow_mut().insert(origin.clone())
+        {
+            self.send(Event::Framed(origin));
         }
     }
 
@@ -214,8 +217,8 @@ impl State {
                     now.push(frame);
                 }
             }
-            for address in framed {
-                self.framed(address);
+            for origin in framed {
+                self.framed(&origin);
             }
         }
     }
@@ -273,6 +276,10 @@ define_class!(
         fn resign_first_responder(&self) -> bool {
             let done: bool = unsafe { msg_send![super(self), resignFirstResponder] };
             if done {
+                // The user leaves the page with Tab, which is no press beside it.
+                if self.window().is_some_and(|w| w.keyViewSelectionDirection() != NSSelectionDirection::DirectSelection) {
+                    self.ivars().elsewhere();
+                }
                 // AppKit asks the next one within the same turn.
                 LEFT.set(Some(self.retain().into_super().into_super()));
                 soon(|| drop(LEFT.take()));
@@ -388,7 +395,7 @@ define_class!(
                 return;
             }
             if allowed && embedded {
-                state.framed(address.clone());
+                state.framed(&address);
             }
             if allowed && frame.is_some() {
                 if !embedded {
@@ -480,7 +487,7 @@ define_class!(
                 frames.retain(|(known, _)| known != id);
                 if word != "gone" {
                     frames.push((id.to_owned(), frame.clone()));
-                    state.framed(origin(&frame));
+                    state.framed(&origin(&frame));
                 }
             }
             let here = state.login.borrow().as_deref() == Some(id);
@@ -682,13 +689,18 @@ fn monitor(view: &Retained<WKWebView>, state: &Rc<State>) -> Option<Retained<Any
 /// Whether initd keeps the event.
 fn heard(view: &WKWebView, state: &State, event: &NSEvent) -> bool {
     let window = view.window().map_or(0, |w| w.windowNumber());
-    if view.isHidden() || event.windowNumber() != window {
+    if event.windowNumber() != window {
         return false;
     }
     let key = event.r#type() == NSEventType::KeyDown;
     if !key {
         let at = view.convertPoint_fromView(event.locationInWindow(), None);
-        if view.mouse_inRect(at, view.bounds()) {
+        // One that is not on show yet would take the keyboard as it opens.
+        let inside = view.mouse_inRect(at, view.bounds());
+        if view.isHidden() && inside {
+            return false;
+        }
+        if inside {
             state.lead.end();
             state.held.set(false);
         } else {
@@ -783,6 +795,16 @@ struct Check {
     id: u64,
     waiting: Cell<usize>,
     result: RefCell<Result<Seen, String>>,
+}
+const NO_SUCH_FRAME: isize = 12;
+/// What the answer of one frame, or its error, says about it. Only one that the
+/// page has taken away has nothing to hide.
+fn answered(seen: Option<Seen>, error: Option<isize>, main: bool) -> Result<Seen, String> {
+    match (seen, error) {
+        (Some(seen), _) => Ok(seen),
+        (None, Some(NO_SUCH_FRAME)) if !main => Ok(Seen::default()),
+        _ => Err("The page could not be checked for a password.".into()),
+    }
 }
 impl Check {
     fn answer(&self, state: &State, answer: Result<Seen, String>) {
@@ -971,6 +993,15 @@ impl WebView {
         let state = self.delegate.ivars();
         state.elsewhere();
         state.choosing(false);
+    }
+
+    /// Something else in initd has the focus. A page that still has the keyboard
+    /// keeps it, because the user may be typing there.
+    pub(in crate::ui) fn stay_away(&self) {
+        let state = self.delegate.ivars();
+        if !holds_keyboard(&self.view) && !state.choosing.get() {
+            state.elsewhere();
+        }
     }
 
     /// Known here before the event for it is read.
@@ -1175,23 +1206,16 @@ impl WebView {
             let check = check.clone();
             let name = frame.as_ref().map(|(name, _)| name.clone());
             let completed = RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
-                const NO_SUCH_FRAME: isize = 12;
                 let Some(state) = weak.upgrade() else { return };
                 let answer = unsafe { value.as_ref() }
                     .and_then(|v| v.downcast_ref::<NSString>())
                     .and_then(|v| Seen::read(&v.to_string()));
-                let answer = match (answer, &name) {
-                    (Some(seen), _) => Ok(seen),
-                    // The page has taken this frame away.
-                    (None, Some(name))
-                        if unsafe { error.as_ref() }.is_some_and(|e| e.code() == NO_SUCH_FRAME) =>
-                    {
-                        state.frames.borrow_mut().retain(|(known, _)| known != name);
-                        Ok(Seen::default())
-                    }
-                    _ => Err("The page could not be checked for a password.".to_owned()),
-                };
-                check.answer(&state, answer);
+                let error = unsafe { error.as_ref() }.map(NSError::code);
+                if answer.is_none() && error == Some(NO_SUCH_FRAME) {
+                    let mut frames = state.frames.borrow_mut();
+                    frames.retain(|(known, _)| Some(known) != name.as_ref());
+                }
+                check.answer(&state, answered(answer, error, name.is_none()));
             });
             unsafe {
                 self.view
@@ -1282,6 +1306,23 @@ mod tests {
         let ago = |secs| Agent::Acted(Instant::now() - Duration::from_secs(secs));
         assert!(Agent::Acts.recent() && ago(1).recent());
         assert!(!Agent::Idle.recent() && !ago(11).recent());
+    }
+
+    #[test]
+    fn a_frame_that_gives_no_answer_does_not_count_as_clean() {
+        const OTHER_ERROR: isize = 4;
+        for (error, main) in [
+            (None, false),
+            (Some(OTHER_ERROR), false),
+            (None, true),
+            (Some(NO_SUCH_FRAME), true),
+        ] {
+            assert!(answered(None, error, main).is_err(), "{error:?} {main}");
+        }
+        let gone = answered(None, Some(NO_SUCH_FRAME), false);
+        assert!(gone.is_ok_and(|seen| !seen.password));
+        let seen = Seen::read("1");
+        assert!(answered(seen, None, false).is_ok_and(|seen| seen.password));
     }
 
     #[test]
