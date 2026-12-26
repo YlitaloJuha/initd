@@ -276,6 +276,10 @@ define_class!(
         fn resign_first_responder(&self) -> bool {
             let done: bool = unsafe { msg_send![super(self), resignFirstResponder] };
             if done {
+                // The user leaves the page with Tab, which is no press beside it.
+                if self.window().is_some_and(|w| w.keyViewSelectionDirection() != NSSelectionDirection::DirectSelection) {
+                    self.ivars().elsewhere();
+                }
                 // AppKit asks the next one within the same turn.
                 LEFT.set(Some(self.retain().into_super().into_super()));
                 soon(|| drop(LEFT.take()));

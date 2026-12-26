@@ -562,6 +562,16 @@ pub(super) fn run(lab: &mut Lab, dir: &Path, view: WebView) -> Result<()> {
             "{one:?} {two:?}"
         );
     }
+    // Tab leads out of the page as well, and the page does not take it back.
+    lab.view.enter();
+    lab.page("pass.focus()")?;
+    ensure!(focused_in(lab), "the page has no keyboard");
+    unsafe { ours.setNextKeyView(Some(&plain)) };
+    window.selectKeyViewFollowingView(&ours);
+    ensure!(holds_keyboard(&plain), "Tab stays in the page");
+    lab.page("note.focus()")?;
+    lab.rest(Duration::from_millis(250));
+    ensure!(!focused_in(lab), "the page took the keyboard back");
     plain.removeFromSuperview();
 
     // After Back the field still has the keyboard, and the key button returns.
