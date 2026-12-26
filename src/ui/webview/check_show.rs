@@ -153,7 +153,7 @@ const SWAPS: [(&str, &str); 33] = [
         "<div style='text-align:center' id=c><div id=b><input id=a type=password></div></div><button id=t onclick=\"b.innerHTML='<input id=z>';setTimeout(()=>c.style.paddingLeft='400px',50)\">t</button>",
     ),
 ];
-const OTHERS: [(&str, &str); 37] = [
+const OTHERS: [(&str, &str); 39] = [
     // The text is the user's, whatever the page says about it.
     (
         "r1",
@@ -262,6 +262,15 @@ const OTHERS: [(&str, &str); 37] = [
         "<div id=m style='display:none'><div id=s style='height:100px;overflow:auto'><input type=password><div style='height:900px'></div><label>Project title <input id=z></label></div></div><button id=t onclick=\"m.style.display='';s.scrollTop=900\">t</button>",
     ),
     ("dots", "<input id=z style='-webkit-text-security:disc'>"),
+    // The whole page is hidden while it loads, which makes it no login box.
+    (
+        "cloak",
+        "<style>body{display:none}</style><aside style='visibility:hidden'><input type=password></aside><label>City <input id=z></label><script>addEventListener('load',()=>document.body.style.display='block')</script>",
+    ),
+    (
+        "guest",
+        "<div id=p style='display:none'><div id=b><input type=password></div><button id=t onclick=\"b.remove();c.innerHTML='<input id=z>'\">t</button><div style='height:300px'></div><div id=c></div></div><script>addEventListener('load',()=>p.style.display='')</script>",
+    ),
     (
         "form",
         "<div style='overflow:hidden;transform:scale(1);width:200px;height:60px'><button id=t onclick='d.showModal()'>t</button><dialog id=d style='margin-top:200px'><label>City <input id=z></label><input type=password></dialog></div>",
@@ -483,6 +492,8 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
         "closed",
         "loading",
         "later",
+        "cloak",
+        "guest",
         "form",
         "section",
         "workspace",

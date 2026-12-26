@@ -201,6 +201,14 @@ say => {
             for (const el of root.querySelectorAll("input"))
                 if (!usual.has(el) && visible(el) && !cut(el) && !instead(el)) usual.add(el);
     };
+    // A page can be hidden while it loads. What has opened before anybody did
+    // anything is no login box, whatever it holds.
+    let used = false;
+    const begins = () => {
+        if (used) return;
+        used = true;
+        for (const box of boxes.keys()) if (shown(box)) boxes.delete(box);
+    };
     const secret = el => {
         if (el.localName !== "input" || !kinds.includes(el.type)) return false;
         note(el);
@@ -275,6 +283,7 @@ say => {
     // fills the field, but the text is the user's: after a key pressed in the
     // field, or when each press adds one character.
     const hand = event => {
+        begins();
         if (!event.isTrusted || !field || password) return;
         const at = event.type === "click" ? null : event.composedPath()[0];
         const before = passwords().map(el => [el, el.value]);
@@ -287,6 +296,7 @@ say => {
     const reach = event => {
         if (event.isTrusted) heard = true;
         glance();
+        if (event.type === "pointerdown") begins();
         for (const node of event.composedPath()) if (node.nodeType === 11) follow(node);
     };
     // A page can send events of its own. They must not hide a frame.
