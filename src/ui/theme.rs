@@ -772,6 +772,19 @@ pub(super) fn repeated(ui: &Ui) -> bool {
     let button = egui::PointerButton::Primary;
     ui.input(|i| i.pointer.button_double_clicked(button) || i.pointer.button_triple_clicked(button))
 }
+/// Whether this click belongs to a double-click that began on what stood at `place` before
+/// `what`. A click on `what` itself counts, however fast others follow it.
+pub(super) fn repeated_on_another(ui: &Ui, place: egui::Id, what: impl std::hash::Hash) -> bool {
+    let (what, now) = (egui::Id::new(what), ui.input(|i| i.time));
+    let since = ui.data_mut(|d| {
+        let last = d.get_temp_mut_or(place, (what, now));
+        if last.0 != what {
+            *last = (what, now);
+        }
+        last.1
+    });
+    repeated(ui) && now < since + 1.
+}
 pub(super) fn section(ui: &mut Ui, heading: &str) {
     ui.add_space(5.);
     ui.label(

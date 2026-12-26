@@ -281,6 +281,8 @@ fn rows(ui: &mut Ui, s: &Session, size: f32, job: Option<&Job>) -> Option<Action
                     } else {
                         "Send this text to the running turn with its current settings and remove it from the queue. No extra macro."
                     };
+                    // The next prompt comes up into this place, and may then steer the turn.
+                    let late = theme::repeated_on_another(ui, list.with(("act", i)), (key, held));
                     if controls
                         .add_enabled_ui(ready.is_ok(), |ui| {
                             chrome::tinted(ui, None, caption, colors().fg, false, font)
@@ -289,6 +291,7 @@ fn rows(ui: &mut Ui, s: &Session, size: f32, job: Option<&Job>) -> Option<Action
                         .on_disabled_hover_text(ready.err().unwrap_or_default())
                         .on_hover_text(hint)
                         .clicked()
+                        && !late
                     {
                         action = Some(if held {
                             Action::Send(i)

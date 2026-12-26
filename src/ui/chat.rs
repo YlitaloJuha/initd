@@ -1714,6 +1714,7 @@ impl App {
                     let interactive = running.map_or(enabled, |(_, stopping)| !stopping);
                     let sense = if interactive { egui::Sense::click() } else { egui::Sense::hover() };
                     let resp = ui.interact(r, session_id.with(action), sense);
+                    let late = theme::repeated_on_another(ui, session_id.with("action"), action);
                     let hot = interactive && (resp.hovered() || resp.has_focus());
                     let fill = if interactive {
                         let tint = motion::shown(ctx, resp.id.with("hover"), hot, motion::TOUCH);
@@ -1737,10 +1738,10 @@ impl App {
                         } else {
                             format!("Stop {} and its agents in this session", p.name())
                         };
-                        stop = art::named_action(resp, &hint, interactive).clicked() && !stopping;
+                        stop = art::named_action(resp, &hint, interactive).clicked() && !stopping && !late;
                     } else {
                         Icon::Send.draw(ui.painter(), r.center(), 17., ink);
-                        if art::named_action(resp, hint, interactive).clicked() && enabled {
+                        if art::named_action(resp, hint, interactive).clicked() && enabled && !late {
                             submit = true;
                         }
                     }

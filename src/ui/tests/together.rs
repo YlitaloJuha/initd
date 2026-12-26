@@ -26,7 +26,12 @@ fn press(app: &mut App, ctx: &Context, key: Key, held: egui::Modifiers) {
 // As fast as a hand does it, with some frames in between.
 fn double(app: &mut App, ctx: &Context, at: egui::Pos2) {
     next(app, ctx, hover(at));
-    for down in [true, false, true, false] {
+    for _ in 0..2 {
+        single(app, ctx, at);
+    }
+}
+fn single(app: &mut App, ctx: &Context, at: egui::Pos2) {
+    for down in [true, false] {
         for _ in 0..5 {
             next(app, ctx, vec![]);
         }
@@ -139,5 +144,100 @@ fn a_double_click_removes_one_attached_image() -> Result<()> {
     let at = chat_transcript::controls(&out, role, "Remove image")[0];
     double(&mut app, &ctx, at);
     assert_eq!(app.desk.session().draft.images, images[1..]);
+    Ok(())
+}
+
+// The round button beside the message box.
+fn round_button(out: &egui::FullOutput, name: &str) -> egui::Pos2 {
+    let tree = out.platform_output.accesskit_update.as_ref().unwrap();
+    let mut nodes = tree.nodes.iter().filter_map(|(_, node)| {
+        let there = node.label().is_some_and(|label| label.starts_with(name));
+        node.bounds().filter(|_| there)
+    });
+    let r = nodes.next().unwrap();
+    egui::pos2((r.x0 + r.x1) as f32 / 2., (r.y0 + r.y1) as f32 / 2.)
+}
+
+#[test]
+fn a_double_click_on_send_does_not_stop_the_turn() -> Result<()> {
+    let (_fixture, _dir, mut app, ctx) = background::stand_in()?;
+    ctx.enable_accesskit();
+    let session = app.desk.session_mut();
+    session.order.route = Route::Single(Provider::Claude);
+    session.draft.text = "native-stop".into();
+    let out = rest(&mut app, &ctx);
+    let at = round_button(&out, "Send");
+    double(&mut app, &ctx, at);
+    let stopping = |app: &App| app.jobs.get(&0).is_none_or(Job::stopping);
+    let going = !stopping(&app);
+    // Somebody who goes on clicking means it.
+    let mut clicks = 0;
+    while !stopping(&app) && clicks < 20 {
+        single(&mut app, &ctx, at);
+        clicks += 1;
+    }
+    let stopped = stopping(&app);
+    for job in app.jobs.values() {
+        job.stop();
+    }
+    background::until(&mut app, &ctx, background::idle);
+    assert_eq!((going, stopped), (true, true));
+    Ok(())
+}
+
+#[test]
+fn a_double_click_on_stop_does_not_send_the_draft() -> Result<()> {
+    let (_fixture, _dir, mut app, ctx) = background::stand_in()?;
+    ctx.enable_accesskit();
+    running(&mut app, &ctx, Provider::Claude, vec![], 0);
+    app.desk.session_mut().draft.text = "Not yet".into();
+    let out = rest(&mut app, &ctx);
+    let at = round_button(&out, "Stop ");
+    next(&mut app, &ctx, hover(at));
+    single(&mut app, &ctx, at);
+    assert!(app.jobs[&0].stopping());
+    // The turn ends between the two clicks.
+    app.jobs.clear();
+    next(&mut app, &ctx, vec![]);
+    let out = next(&mut app, &ctx, vec![]);
+    assert!(round_button(&out, "Send").distance(at) < 2.);
+    single(&mut app, &ctx, at);
+    assert_eq!(app.desk.session().draft.text, "Not yet");
+    assert!(app.jobs.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_double_click_sends_one_waiting_prompt() -> Result<()> {
+    let (_fixture, _dir, mut app, ctx) = background::stand_in()?;
+    let session = app.desk.session_mut();
+    session.order.route = Route::Single(Provider::Claude);
+    session.paused = true;
+    for text in ["steer-read", "Second", "Third"] {
+        let prompt = Pending::plain(session.order.clone(), text);
+        session.queue.push_back(prompt);
+    }
+    let out = rest(&mut app, &ctx);
+    let at = label_pos(&out, "Send now");
+    single(&mut app, &ctx, at);
+    // Until the turn can take the next one, for the clock of the window no time at all.
+    let end = Instant::now() + Duration::from_secs(60);
+    let mut there = false;
+    while !there && Instant::now() < end {
+        let time = ctx.input(|i| i.time) + 0.0001;
+        let out = frame(&mut app, &ctx, SIZE, time, vec![]);
+        let ready = app.jobs.get(&0);
+        let ready = ready.is_some_and(|job| job.steer_input(app.desk.session(), Some(0)).is_ok());
+        there = ready && shows(&out, "Steer") && label_pos(&out, "Steer").distance(at) < 20.;
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(there, "the next prompt is not where the first one was");
+    single(&mut app, &ctx, at);
+    let steers = app.desk.session().steering.is_some();
+    let left = app.desk.session().queue.len();
+    for job in app.jobs.values() {
+        job.stop();
+    }
+    assert_eq!((steers, left), (false, 2));
     Ok(())
 }
