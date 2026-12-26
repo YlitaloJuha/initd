@@ -404,6 +404,49 @@ fn an_agent_goes_on_elsewhere_when_the_user_closes_its_tab() {
 }
 
 #[test]
+fn what_an_agent_wants_to_use_in_a_closed_tab_is_never_done_in_another() {
+    let all = [
+        click(),
+        Task::Type {
+            selector: "#go".into(),
+            text: "hello".into(),
+        },
+        Task::Scroll { x: 0, y: 1 },
+        Task::Navigate {
+            url: "https://goes-on.test/".into(),
+        },
+    ];
+    for mode in [FREE[0], "manual"] {
+        for by_agent in [false, true] {
+            let mut panel = Panel::with(&["https://of-the-user.test/"]);
+            let opened = panel.ask(Claude, open("https://of-the-agent.test/"));
+            assert!(opened.answer().is_ok());
+            let tab = panel.id(1);
+            panel.desk.sessions[0].order.profiles[0].mode = mode.into();
+            if by_agent {
+                let closed = panel.ask(Claude, Task::CloseTab { tab });
+                assert!(closed.answer().is_ok());
+            } else {
+                panel.dock.close(0, 1);
+            }
+            // Also the second one, which it may have sent with the first.
+            for action in all.iter().chain(&all) {
+                let error = panel.ask(Claude, action.clone()).answer().unwrap_err();
+                assert!(error.contains("Your tab is closed"), "{error}");
+            }
+            assert!(panel.tab(0).held_by().is_none() && panel.questions.is_empty());
+            // The other agent was there all the time.
+            assert!(panel.ask(Codex, click()).waiting());
+            panel.tab(0).refuse_all("");
+            // Once it has looked at the other tab, it knows where it is.
+            let list = panel.list(Claude);
+            assert!(list.len() == 1 && list[0]["yours"] == true);
+            assert!(panel.ask(Claude, click()).waiting());
+        }
+    }
+}
+
+#[test]
 fn the_user_takes_over_and_gives_back() {
     let mut panel = Panel::with(&["https://takes-over.test/"]);
     // A click of the user says nothing while no agent is there.

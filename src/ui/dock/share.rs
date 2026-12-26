@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod tests;
 
+use super::browser::acts;
 use super::*;
 use crate::browser_tools::{Action as Task, Request};
 use crate::provider::interaction;
@@ -14,6 +15,8 @@ use std::collections::{BTreeSet, VecDeque};
 const TABS: usize = 8;
 pub(super) const STOPPED: &str = "The user stopped you in the browser. Do not use it again until they say so. They can let you in \
      again above the page.";
+const LOST: &str = "Your tab is closed, so nothing was done. Your actions go to another tab now. Inspect it before \
+     you use it, or open a tab of your own with open_tab.";
 /// How each agent uses the tabs.
 #[derive(Default)]
 pub(super) struct Share([Side; 2]);
@@ -23,6 +26,8 @@ struct Side {
     tab: Option<u64>,
     /// The one before it, in case a new tab does not stay.
     before: Option<u64>,
+    /// That tab was closed, and the agent has not looked at another one since.
+    lost: bool,
     waiting: VecDeque<Request>,
     opened: BTreeSet<u64>,
     /// The user has pressed Stop.
@@ -205,6 +210,7 @@ impl Dock {
                     .browsers()
                     .find_map(|(id, active, _)| active.then_some(id))
                     .or(first);
+                side.lost = true;
             }
             let target = match &request.action {
                 Task::Tabs | Task::OpenTab { .. } => None,
@@ -215,6 +221,14 @@ impl Dock {
                 request.action,
                 Task::Tabs | Task::OpenTab { .. } | Task::SelectTab { .. } | Task::CloseTab { .. }
             );
+            // What it means to click or fill in was on the page that is gone.
+            if on_page && side.lost && acts(&request.action) {
+                if let Some(request) = side.waiting.pop_front() {
+                    request.reply(Err(LOST.into()));
+                }
+                continue;
+            }
+            side.lost &= matches!(request.action, Task::CloseTab { .. });
             if on_page
                 && let Some((_, active, browser)) =
                     self.browsers().find(|(id, ..)| Some(*id) == target)

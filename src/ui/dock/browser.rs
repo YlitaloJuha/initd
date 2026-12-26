@@ -18,7 +18,8 @@ use crate::shared::{
 use crate::store::SearchEngine;
 use crate::ui::motion::glide::Glide;
 use crate::ui::webview::{self as native, Ask, Event, Seen, Shield, WebView};
-use bar::{Hold, acts};
+use bar::Hold;
+pub(super) use bar::acts;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
