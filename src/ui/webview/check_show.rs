@@ -713,6 +713,15 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
     lab.page("t.click()")?;
     ensure!(!lab.check(long)?.filled, "a demo login that is gone");
 
+    // A page may click through a long list of its own.
+    lab.open("second")?;
+    let took = lab.page(
+        "document.body.innerHTML = '<p><b><i>x</i></b></p>'.repeat(17000); \
+         const all = [...document.querySelectorAll('i')].slice(0, 1000), from = performance.now(); \
+         for (const at of all) at.click(); return performance.now() - from",
+    )?;
+    ensure!(took.parse::<f64>()? < 500., "slow clicks: {took} ms");
+
     // Many fields side by side, also deep inside a box that scrolls. A page that
     // takes a second gives an agent nothing. The first look waits for the page.
     let deep = "let d = document.body; for (let n = 0; n < 300; n++) d = d.appendChild(document.createElement('div')); \

@@ -316,9 +316,15 @@ say => {
         };
         for (const time of [0, 150, 600]) setTimeout(compare, time);
     };
+    let looked = false;
     const reach = event => {
         if (event.isTrusted) heard = true;
-        if (!password) parts(document);
+        // Once is enough while a page clicks through a long list of its own.
+        if (!password && !looked) {
+            looked = true;
+            queueMicrotask(() => looked = false);
+            parts(document);
+        }
         glance();
         if (event.type === "pointerdown") begins(event);
         const at = event.composedPath()[0];
