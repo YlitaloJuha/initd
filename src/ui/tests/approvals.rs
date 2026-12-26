@@ -45,6 +45,25 @@ fn mouse(at: Pos2, pressed: bool) -> Vec<Event> {
     vec![Event::PointerMoved(at), primary(at, pressed)]
 }
 
+/// A screen reader presses the lowest button of that name.
+fn reader(out: &FullOutput, name: &str) -> Event {
+    use egui::accesskit::{Action, ActionRequest};
+    let tree = out.platform_output.accesskit_update.as_ref().unwrap();
+    let mut nodes: Vec<_> = tree.nodes.iter().collect();
+    nodes.retain(|(_, node)| node.label() == Some(name));
+    nodes.sort_by(|a, b| {
+        a.1.bounds()
+            .unwrap()
+            .y0
+            .total_cmp(&b.1.bounds().unwrap().y0)
+    });
+    Event::AccessKitActionRequest(ActionRequest {
+        action: Action::Click,
+        target: nodes.last().unwrap().0,
+        data: None,
+    })
+}
+
 /// A chat in which Claude, and Codex in the background, have asked a while ago.
 fn asked(claude: Vec<Request>, codex: Vec<Request>) -> Result<(tempfile::TempDir, App, Context)> {
     let (dir, mut app, ctx) = app()?;
@@ -198,22 +217,38 @@ fn a_key_allows_a_new_request_after_a_moment() -> Result<()> {
     Ok(())
 }
 
+/// It moves when Claude's request above it goes or changes, but it has been read, and neither a
+/// key nor a screen reader can mean another one.
+#[test]
+fn only_a_click_waits_when_the_other_agent_goes_on() -> Result<()> {
+    for (n, claude) in [1..2, 1..3, 1..2, 1..3].into_iter().enumerate() {
+        let claude = claude.map(approval).collect();
+        let (_dir, mut app, ctx) = asked(claude, vec![approval(3), approval(4)])?;
+        ctx.enable_accesskit();
+        app.focus_request = true;
+        for _ in 0..4 {
+            after(&mut app, &ctx, 0.2, stroke(Key::Tab));
+        }
+        assert_eq!(app.asking, Some((0, CODEX, 3)), "the keyboard is on it");
+        let left = requests(&mut app, CLAUDE).len() - 1;
+        let out = next_one(&mut app, &ctx, CLAUDE);
+        let answer = match n {
+            0 | 1 => stroke(Key::Enter),
+            _ => vec![reader(&out, "Allow once")],
+        };
+        after(&mut app, &ctx, 0.01, answer);
+        let now = BOTH.map(|p| requests(&mut app, p).len());
+        assert_eq!(now, [left, 1], "{n}");
+    }
+    Ok(())
+}
+
 #[test]
 fn a_screen_reader_answers_after_a_moment_also_when_a_click_was_lost() -> Result<()> {
-    use egui::accesskit::{Action, ActionRequest};
     let (_dir, mut app, ctx) = asked(vec![approval(1), approval(2)], vec![])?;
     ctx.enable_accesskit();
     let out = next_one(&mut app, &ctx, CLAUDE);
-    let tree = out.platform_output.accesskit_update.as_ref().unwrap();
-    let mut nodes = tree.nodes.iter();
-    let button = nodes.find(|(_, node)| node.label() == Some("Allow once"));
-    let press = || {
-        vec![Event::AccessKitActionRequest(ActionRequest {
-            action: Action::Click,
-            target: button.unwrap().0,
-            data: None,
-        })]
-    };
+    let press = || vec![reader(&out, "Allow once")];
     after(&mut app, &ctx, 0.01, vec![]);
     after(&mut app, &ctx, 0.01, press());
     let at = label_pos(&out, "Allow once");
@@ -221,6 +256,11 @@ fn a_screen_reader_answers_after_a_moment_also_when_a_click_was_lost() -> Result
     after(&mut app, &ctx, 0.01, mouse(at, false));
     assert_eq!(requests(&mut app, CLAUDE).len(), 1);
     after(&mut app, &ctx, 0.5, press());
+    assert!(requests(&mut app, CLAUDE).is_empty());
+    // It may refuse at once.
+    requests(&mut app, CLAUDE).extend([approval(5), approval(6)]);
+    let out = next_one(&mut app, &ctx, CLAUDE);
+    after(&mut app, &ctx, 0.01, vec![reader(&out, "Deny")]);
     assert!(requests(&mut app, CLAUDE).is_empty());
     Ok(())
 }

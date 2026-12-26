@@ -296,16 +296,20 @@ fn provider_request(
     } else {
         None
     };
-    // A key goes where the keyboard is. It may refuse at once.
+    // A refusal without the mouse counts at once.
     let refuses = |reply: &Reply| matches!(reply, Reply::Decline | Reply::DeclineWith(_));
     reply.filter(|reply| !keyboard.early && (!keyboard.unread || refuses(reply)))
 }
 
+/// The session, who asks there, and the number of the request.
+type Asked = (usize, Provider, u64);
+
 /// The requests in front of the user.
 #[derive(Clone, Default)]
 struct Front {
-    requests: Vec<(usize, Provider, u64)>,
-    /// When they came there, and in which frame.
+    /// Each with the time when it came there.
+    requests: Vec<(Asked, f64)>,
+    /// When any of them came or went, which moves the others too, and in which frame.
     since: f64,
     frame: u64,
     /// The last frame that drew them.
@@ -321,22 +325,27 @@ struct Front {
 /// How long the clicks of a burst from before a request are kept from it.
 const BURST: f64 = 1.;
 
-/// Whether a click is for what stood there a moment ago, and whether that is only a moment ago.
-fn just_changed(ctx: &Context, requests: Vec<(usize, Provider, u64)>) -> (bool, bool) {
+/// Whether a click is for what stood there a moment ago, and which requests nobody can have read.
+fn just_changed(ctx: &Context, requests: Vec<Asked>) -> (bool, Vec<Asked>) {
     let id = egui::Id::new("requests in front");
     let mut front: Front = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
     let frame = ctx.cumulative_frame_nr();
-    let (now, at, pressed, up, key) = ctx.input(|i| {
+    let (now, at, pressed, released, up) = ctx.input(|i| {
         let released = i.pointer.any_released();
-        let key = !released && (i.key_pressed(Key::Enter) || i.key_pressed(Key::Space));
         let up = !released && !i.pointer.any_down();
         let at = i.pointer.interact_pos().unwrap_or_default();
-        (i.time, at, i.pointer.any_pressed(), up, key)
+        (i.time, at, i.pointer.any_pressed(), released, up)
     });
     // Behind a file that fills the window they are out of sight.
-    if front.requests != requests || frame > front.seen + 1 {
+    let hidden = frame > front.seen + 1;
+    let old = front.requests.iter().map(|r| r.0);
+    if hidden || !old.eq(requests.iter().copied()) {
+        let came = |new: Asked| {
+            let stays = front.requests.iter().find(|r| !hidden && r.0 == new);
+            stays.copied().unwrap_or((new, now))
+        };
         front = Front {
-            requests,
+            requests: requests.into_iter().map(came).collect(),
             since: now,
             frame,
             // The other agent's request may have stayed, with the button down on it.
@@ -348,25 +357,28 @@ fn just_changed(ctx: &Context, requests: Vec<(usize, Provider, u64)>) -> (bool, 
     }
     front.seen = frame;
     // What the frame after it hears came while the first one was drawn, however long that took.
-    let unread = frame <= front.frame + 1 || now < front.since + motion::dialog::PAUSE;
+    let recent = |since: f64| now < since + motion::dialog::PAUSE;
+    let moved = frame <= front.frame + 1 || recent(front.since);
     if pressed {
         // The second click of a double-click can come after the pause. Where the first one came
         // too early, nobody had read the request.
         let again = |(last, old): (f64, egui::Pos2)| {
             now < last + motion::dialog::PAUSE && at.distance(old) < motion::dialog::NEAR
         };
-        if !unread && !front.pressed.is_some_and(again) {
+        if !moved && !front.pressed.is_some_and(again) {
             front.kept = 0.;
         }
         front.pressed = Some((now, at));
-        front.begun = unread || now < front.kept;
+        front.begun = moved || now < front.kept;
     } else if up {
         front.begun = false;
     }
-    let early = unread || front.begun;
+    // A key or a screen reader means one request, wherever that has moved.
+    let early = released && (moved || front.begun);
+    let unread = front.requests.iter().filter(|r| recent(r.1));
+    let unread = unread.map(|r| r.0).collect();
     ctx.data_mut(|d| d.insert_temp(id, front));
-    // `was_here` already keeps a key from the wrong request.
-    (early && !key, unread)
+    (early, unread)
 }
 
 /// The button went down on something else, as a menu or a dialog. When that closes, the second
@@ -1228,7 +1240,7 @@ impl App {
                         was_here: asked == Some(this),
                         here: false,
                         early,
-                        unread,
+                        unread: unread.contains(&this),
                     };
                     // `push_id` would give its text box a new id, and take the focus from it,
                     // when the other provider asks something above.
