@@ -108,7 +108,7 @@ const SWAPS: [(&str, &str); 24] = [
         "<div style='text-align:center' id=c><div id=b><input id=a type=password></div></div><button id=t onclick=\"b.innerHTML='<input id=z>';setTimeout(()=>c.style.paddingLeft='400px',50)\">t</button>",
     ),
 ];
-const OTHERS: [(&str, &str); 25] = [
+const OTHERS: [(&str, &str); 26] = [
     // The text is the user's, whatever the page says about it.
     (
         "r1",
@@ -129,6 +129,7 @@ const OTHERS: [(&str, &str); 25] = [
         "<input id=z><input id=a type=password><script>z.addEventListener('beforeinput',e=>{e.preventDefault();a.value+=e.data})</script>",
     ),
     ("kennwort", "<label>Kennwort <input id=z></label>"),
+    ("passord", "<label>Passord <input id=z></label>"),
     (
         "forgot",
         "<label>Password <a href=#>Forgot?</a> <input id=z></label>",
@@ -334,7 +335,9 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
     lab.quiet("a field that says nothing")?;
     lab.page("t.click()")?;
     ensure!(lab.check(long)?.password, "a typed text as the default");
-    for name in ["r2", "kennwort", "forgot", "textarea", "dots", "slow"] {
+    for name in [
+        "r2", "kennwort", "passord", "forgot", "textarea", "dots", "slow",
+    ] {
         lab.open(&format!("show/{name}"))?;
         lab.enter("z", "made-up-word")?;
         if name == "slow" {

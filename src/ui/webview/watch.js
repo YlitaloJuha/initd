@@ -20,7 +20,7 @@ say => {
     let password = false, field = false, heard = false;
     let foreign = false, filled = false, shownOnce = false, login = false;
     const kinds = ["password", "text", "email", "tel", "url", "search", "number"];
-    const named = /^pass$|passw|passcode|pwd|kennwort|salasana|lösenord|adgangskode|wachtwoord|contrase|mot de passe|senha|hasło|пароль|密码|密碼|パスワード|비밀번호/i;
+    const named = /^pass$|passw|passcode|pwd|kennwort|passord|salasana|lösenord|adgangskode|wachtwoord|contrase|mot de passe|senha|hasło|пароль|密码|密碼|パスワード|비밀번호/i;
     const about = /passwordless|reset|forgot|recover|policy|rule|hint|strength|length|expir|manager|search|filter|mail$|name (this|your|the) /i;
     const other = /user|mail|login|search|phone|mobile|name|address|code|otp/i;
     const short = /(^|[^a-z])pass$/i;
