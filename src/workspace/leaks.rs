@@ -91,8 +91,8 @@ impl Report {
     }
 }
 
-/// Reads these commits, given with the newest first. It fails only when it is stopped. What it
-/// could not read is in the report, so that nothing passes for checked.
+/// Reads these commits, given with the newest first and none after its parents. It fails only when
+/// it is stopped. What it could not read is in the report, so that nothing passes for checked.
 pub(crate) fn commits(
     root: &Path,
     ids: &[String],
@@ -138,10 +138,8 @@ const HALF: &str = "-M50%";
 fn check(root: &Path, env: &Env, ids: &[String], fine: &Fine, stop: &AtomicBool) -> Result<Report> {
     let mut report = whole(root, env, ids, fine, stop)?;
     // A file that moved and changed at once passes for a new one, with all that it had before.
-    let some = report
-        .leaks
-        .iter()
-        .filter(|leak| leak.text != Text::Message);
+    let file = |leak: &Leak| leak.text != Text::Message;
+    let some = report.leaks.iter().filter(|leak| file(leak));
     let some: HashSet<_> = some.map(|leak| leak.commit.clone()).collect();
     if some.is_empty() || report.more {
         return Ok(report);
@@ -155,9 +153,11 @@ fn check(root: &Path, env: &Env, ids: &[String], fine: &Fine, stop: &AtomicBool)
     let (until, mut near) = (Instant::now() + LONGER, Report::default());
     let done = read(root, env, &again, fine, HALF, until, stop, &mut near);
     ensure!(!stop.load(Ordering::Acquire), "Stopped.");
-    if done.is_ok() && !near.more {
-        report.leaks.retain(|leak| !some.contains(&leak.commit));
-        report.leaks.extend(near.leaks);
+    // Beside an earlier file with zero bytes, Git does not show what a merge has.
+    let hidden = |what| !report.unread.contains(what);
+    if done.is_ok() && !near.more && !near.unread.iter().any(hidden) {
+        report.leaks.retain(|leak| !file(leak));
+        report.leaks.extend(near.leaks.into_iter().filter(file));
         let at: HashMap<_, _> = ids.iter().zip(0..).collect();
         report
             .leaks
@@ -255,6 +255,12 @@ fn read(
     let mut seen = HashSet::new();
     let mut some = |ids: &[String], files: &[String], report: &mut Report| {
         let mut moved = vec![];
+        // These are read as new ones, also when another of them is the earlier name.
+        let alike = if files.is_empty() {
+            alike
+        } else {
+            "--no-renames"
+        };
         let (mut git, input) = log(root, env, ids, alike)?;
         // Without a line around each change, Git 2.54 can count wrong at the end of a merged
         // file. Three show where a private key begins whose other lines changed.
@@ -1210,6 +1216,10 @@ mod tests {
         let mut found = shop.found("HEAD~2..HEAD")?;
         // The commits stay in order.
         assert_eq!(found.pop().as_deref(), Some("last:1 GitHub token"));
+        // A key in several messages is one thing to look at.
+        shop.write("last", key("74"))?;
+        shop.commit(&format!("Same\n\n{}", key("72")))?;
+        assert_eq!(shop.found("HEAD~3..HEAD")?.len(), found.len() + 2);
         found.sort();
         let new = [
             format!(".env:1 {FILE}"),
@@ -1274,6 +1284,71 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_or_a_file_with_little_of_an_earlier_one_is_new() -> Result<()> {
+        let shop = Shop::new()?;
+        let lines = |name: &str| -> String { (1..30).map(|n| format!("{name} {n}\n")).collect() };
+        let key = key("83");
+        for file in ["copied", "gone"] {
+            shop.write(file, format!("{}{key}\n", lines(file)))?;
+        }
+        shop.commit("Start")?;
+        shop.write("copied", format!("{}{key}\nmore\n", lines("copied")))?;
+        shop.write("copy", format!("{}{key}\nother\n", lines("copied")))?;
+        shop.git(&["rm", "-q", "gone"])?;
+        shop.write("other", format!("{}{key}\n", lines("other")))?;
+        shop.commit("Copy and write")?;
+        let found = ["copy:30 GitHub token", "other:30 GitHub token"];
+        assert_eq!(shop.found("HEAD~1..HEAD")?, found);
+        Ok(())
+    }
+
+    #[test]
+    fn a_find_stays_when_git_does_not_show_it_beside_the_earlier_file() -> Result<()> {
+        let shop = Shop::new()?;
+        let lines: String = (1..30).map(|n| format!("line {n}\n")).collect();
+        shop.commit("Start")?;
+        shop.git(&["switch", "-qc", "side"])?;
+        shop.write("old", format!("{lines}\0\n"))?;
+        shop.commit("Side")?;
+        shop.git(&["switch", "-q", "main"])?;
+        shop.commit("Main")?;
+        shop.git(&["merge", "-q", "--no-ff", "--no-commit", "side"])?;
+        shop.git(&["mv", "-f", "old", "new"])?;
+        shop.write("new", format!("{lines}{}\n", key("82")))?;
+        shop.commit("Merge")?;
+        assert_eq!(shop.found("HEAD~1..HEAD")?, ["new:30 GitHub token"]);
+        Ok(())
+    }
+
+    /// The first name of it says nothing, and the second one is an earlier name too.
+    #[test]
+    fn a_file_that_moved_twice_is_read_under_its_last_name() -> Result<()> {
+        let lines: String = (1..30).map(|n| format!("line {n}\n")).collect();
+        for more in ["", "more\n"] {
+            let shop = Shop::new()?;
+            shop.write("list.txt", lines.clone() + "one\ntwo\n")?;
+            shop.commit("Start")?;
+            let text = lines.clone() + "DB_PASS=hunter22\n" + &key("81") + "\n";
+            for (from, to) in [("list.txt", "app.conf"), ("app.conf", ".env")] {
+                let more = if to == ".env" { more } else { "" };
+                shop.git(&["mv", from, to])?;
+                shop.write(to, text.clone() + more)?;
+                shop.commit(to)?;
+            }
+            let mut found = shop.found("HEAD~2..HEAD")?;
+            found.sort();
+            let new = [
+                ".env:1 a file that usually holds a key or password",
+                ".env:30 password or token",
+                ".env:31 GitHub token",
+                "app.conf:31 GitHub token",
+            ];
+            assert_eq!(found, new, "{more:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_long_list_ends_and_what_is_no_secret_is_left_out() -> Result<()> {
         let shop = Shop::new()?;
         let all: String = (0..1200).map(|n| key(&format!("{n}\n"))).collect();
@@ -1288,7 +1363,15 @@ mod tests {
         let mut other = report.clone();
         other.tree = "another".into();
         assert!(other.except(&report).more);
-        shop.git(&["reset", "-q", "--hard", "HEAD~1"])?;
+        // They were there before, but a new one can come after so many.
+        shop.git(&["mv", "a", "z"])?;
+        shop.write("z", format!("{all}more\n"))?;
+        shop.commit("Move")?;
+        shop.write("last", key("last"))?;
+        shop.commit("Last")?;
+        let report = shop.check("HEAD~2..HEAD")?;
+        assert!(report.leaks.len() == scan::MOST && report.more);
+        shop.git(&["reset", "-q", "--hard", "HEAD~3"])?;
         shop.write("c", key("11"))?;
         let head = [shop.commit("One")?];
         let profile = tempfile::tempdir()?;

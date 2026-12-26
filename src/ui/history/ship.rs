@@ -255,9 +255,11 @@ impl Push {
                 if plan.old > 0 && matches!(plan.state, State::New | State::Ahead) {
                     ui.label(label(format!(
                         "{} of them {} on the server at the last fetch, and it has changed since. \
-                         Run git fetch in a terminal, then look again.",
+                         Run git fetch {} in a terminal, then look again.",
                         plan.old,
-                        if plan.old == 1 { "was" } else { "were" }
+                        if plan.old == 1 { "was" } else { "were" },
+                        // Alone it can ask another remote than the one for a push.
+                        plan.remote
                     )));
                 }
                 if matches!(plan.state, State::New | State::Ahead) && n > 0 {

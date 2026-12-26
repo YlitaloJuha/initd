@@ -495,7 +495,7 @@ fn look_with(root: &Path, want: &Want, env: Env, stop: &AtomicBool) -> Result<Lo
 
     let tips = server.tips.values().map(String::as_str);
     let commits = missing(root, &head, tips.clone(), stop)?;
-    let before = fetched(root, &remote, &server).unwrap_or_default();
+    let before = fetched(&git, &way, &server).unwrap_or_default();
     let old = match commits.is_empty() || before.is_empty() {
         true => 0,
         false => {
@@ -542,12 +542,17 @@ fn contains(root: &Path, head: &str, tip: &str) -> bool {
 }
 
 /// Where branches of the server were at the last fetch that are somewhere else now.
-fn fetched(root: &Path, remote: &str, server: &Server) -> Result<Vec<String>> {
-    let mut git = history::git(root)?;
-    let place = format!("refs/remotes/{remote}/");
-    git.args(["for-each-ref", "--format=%(objectname) %(refname)", &place]);
-    let refs = process::output(&mut git, 10, 16 * 1024 * 1024)?;
-    let refs = String::from_utf8_lossy(&refs);
+fn fetched(git: &OwnGit, way: &Way, server: &Server) -> Result<Vec<String>> {
+    // A push can go to a fork while a fetch asks the original. The same place often has one
+    // address for HTTPS and one for SSH.
+    let from = git.read(&["remote", "get-url", "--", &way.remote], 10)?;
+    let place = |address: &str| known_as(address.trim_end()).replace(':', "/");
+    if place(&from) != place(&way.address) {
+        return Ok(vec![]);
+    }
+    let place = format!("refs/remotes/{}/", way.remote);
+    let format = "--format=%(objectname) %(refname)";
+    let refs = git.read(&["for-each-ref", format, &place], 10)?;
     let refs = refs.lines().filter_map(|line| line.split_once(' '));
     let moved = refs.filter(|(id, name)| {
         let name = name.strip_prefix(&place).unwrap_or_default();
@@ -595,6 +600,8 @@ fn log<'a>(
         "--no-notes",
         "--no-show-signature",
         "--no-patch",
+        // By date, but never a commit after an earlier one that it builds on. The check needs that.
+        "--date-order",
         "--ignore-missing",
         "--stdin",
     ]);
@@ -1353,6 +1360,75 @@ mod tests {
         shop.git(&["switch", "-qc", "else"])?;
         let error = shop.push(plan).unwrap_err().to_string();
         assert!(error.contains("not on fix any more"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_fetch_from_the_same_place_says_what_the_server_had() -> Result<()> {
+        let shop = Shop::new()?;
+        shop.pushed();
+        shop.git(&["fetch", "-q"])?;
+        // A fork that is behind gets the push, and the original has more by now.
+        fixture_git(&shop.dir, &["clone", "-q", "--bare", "server", "fork"])?;
+        shop.commit("theirs")?;
+        shop.git(&["push", "-q", "origin", "main"])?;
+        shop.git(&["config", "remote.origin.pushurl", "../fork"])?;
+        shop.git(&["switch", "-qc", "fix"])?;
+        shop.commit("fix")?;
+        let plan = shop.plan();
+        assert_eq!((subjects(&plan), plan.old), (vec!["fix", "theirs"], 0));
+        // Two addresses of one server, which someone else added to.
+        let server = shop.dir.join("server");
+        fixture_git(&shop.dir, &["clone", "-q", "server", "mate"])?;
+        let mate = shop.dir.join("mate");
+        fixture_git(&mate, &["commit", "-q", "--allow-empty", "-m", "more"])?;
+        fixture_git(&mate, &["push", "-q", "origin", "main"])?;
+        for (key, value) in [
+            ("initd.server", server.to_str().unwrap()),
+            ("remote.origin.url", "https://git.example.com/mira/shop.git"),
+            ("remote.origin.pushurl", "git@git.example.com:mira/shop"),
+        ] {
+            shop.git(&["config", key, value])?;
+        }
+        let plan = shop.plan();
+        let all = vec!["fix", "theirs", "base"];
+        assert_eq!((subjects(&plan), plan.old), (all, 2));
+        Ok(())
+    }
+
+    /// Another computer can have another time, and a rebase makes many commits in one second.
+    #[test]
+    fn a_new_key_is_found_whatever_the_time_of_a_commit_says() -> Result<()> {
+        let shop = Shop::new()?;
+        shop.pushed();
+        shop.git(&["switch", "-qc", "fix"])?;
+        let lines: String = (1..30).map(|n| format!("line {n}\n")).collect();
+        let key = ["ghp_", "Zq7Rk2Wm9Xc4Vb8Nj3Lp6Tf1Hd5Gs0YaAb01"].concat();
+        let commit = |hour: u32, file: &str, text: &str| -> Result<()> {
+            fs::write(shop.root.join(file), text)?;
+            shop.git(&["add", "-A"])?;
+            let mut git = process::command(&process::locate("git").unwrap());
+            git.current_dir(&shop.root)
+                .env("GIT_COMMITTER_DATE", format!("2026-06-01T{hour}:00:00Z"))
+                .args(["commit", "-q", "-m", file]);
+            process::output(&mut git, 60, 1024).map(|_| ())
+        };
+        commit(20, "one", &format!("{lines}{key}\n"))?;
+        shop.git(&["branch", "side"])?;
+        for (hour, from, to) in [(10, "one", "two"), (11, "two", "one")] {
+            shop.git(&["mv", from, to])?;
+            commit(hour, to, &format!("{lines}{hour}\n{key}\n"))?;
+        }
+        shop.git(&["switch", "-q", "side"])?;
+        commit(21, "other", "other")?;
+        shop.git(&["switch", "-q", "fix"])?;
+        shop.git(&["merge", "-q", "--no-edit", "side"])?;
+        let Done::Held(found) = shop.push(shop.plan())? else {
+            panic!("a key went out");
+        };
+        let leaks = found.report.leaks.iter();
+        let first = shop.git(&["rev-parse", "side~1"])?;
+        assert_eq!(leaks.map(|l| &l.commit).collect::<Vec<_>>(), [&first]);
         Ok(())
     }
 
