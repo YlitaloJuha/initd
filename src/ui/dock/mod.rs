@@ -548,7 +548,7 @@ impl Pane {
                                 width,
                                 Some(hint.as_str()),
                             );
-                            let resp = resp.on_hover_text(name);
+                            let resp = resp.tip(name);
                             if resp.clicked() {
                                 action = Some(Action::Activate(i));
                             }

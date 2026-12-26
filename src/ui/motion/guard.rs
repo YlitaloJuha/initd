@@ -20,6 +20,19 @@ struct Rule {
 
 const RULES: &[Rule] = &[
     Rule {
+        find: &[
+            ".on_hover_text",
+            ".on_hover_ui",
+            ".on_disabled_hover",
+            ".show_tooltip_ui",
+            ".show_tooltip_text",
+            "Tooltip::",
+        ],
+        instead: "Tip::tip, or add the reason to tooltip/plain.rs",
+        fine: super::tooltip::PLAIN,
+        left: &[],
+    },
+    Rule {
         find: &["animate_bool", "animate_value", ".animation_time"],
         instead: "motion::on or motion::shown",
         // Where Reduce motion sets the time.

@@ -196,7 +196,7 @@ impl Terminal {
 
 fn add_to_chat(ui: &mut Ui, hint: &str) -> bool {
     ui.add(Button::new(RichText::new("Add to chat").size(12.)).min_size(vec2(80., 24.)))
-        .on_hover_text(hint)
+        .tip(hint)
         .clicked()
 }
 

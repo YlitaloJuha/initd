@@ -251,7 +251,7 @@ fn pill(ui: &Ui, column: Rect, anchor: egui::Id, offset: f32) -> (bool, bool) {
     let edge = colors().accent;
     let response = scroll::floating(ui, "quote", rect, Icon::Reply, Some(caption), ink, edge)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(format!(
+        .tip(format!(
             "Quote the selection in your reply · {}",
             shortcut("Shift+R")
         ));

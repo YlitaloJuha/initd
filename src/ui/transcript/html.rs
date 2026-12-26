@@ -62,7 +62,7 @@ fn controls(
         }
         if ui
             .button("Show as web page")
-            .on_hover_text("Open in the built-in Browser")
+            .tip("Open in the built-in Browser")
             .clicked()
         {
             *action = Some(Action::Html(Request::Show(None, source())));

@@ -154,7 +154,7 @@ impl App {
                 }));
                 if ui
                     .add(button)
-                    .on_hover_text("Show agents and stop controls")
+                    .tip("Show agents and stop controls")
                     .clicked()
                 {
                     open = true;
@@ -195,7 +195,7 @@ fn idle_panel(ui: &mut Ui, recent: bool) -> bool {
                 .min_size(vec2(105., 31.)),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(format!("Focus the message box · {}", shortcut("L")))
+        .tip(format!("Focus the message box · {}", shortcut("L")))
         .clicked()
     })
     .inner
@@ -223,7 +223,7 @@ fn session_header(ui: &mut Ui, name: &str, current: bool, active: usize) -> (boo
     let mut title = r;
     title.max.x = arrow.left();
     let select = art::named(ui.interact(title, id.with("select"), Sense::click()), name)
-        .on_hover_text(format!("Open {name}"))
+        .tip(format!("Open {name}"))
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let p = ui.painter();
     let ink = if current { c.accent } else { c.fg };
@@ -254,7 +254,6 @@ fn stop_button(ui: &Ui, rect: Rect, name: &str) -> bool {
         ui.interact(rect, ui.id().with("stop"), Sense::click()),
         name,
     )
-    .on_hover_text(name)
     .on_hover_cursor(egui::CursorIcon::PointingHand);
     let hot = response.hovered() || response.has_focus();
     let ink = if hot { colors().red } else { colors().muted };
@@ -406,7 +405,7 @@ fn provider_group(ui: &mut Ui, job: &Job, p: Provider) -> Result<()> {
         let name = format!("Stop all {} work in this session", p.name());
         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::click());
         let resp = art::named(resp, &name)
-            .on_hover_text(format!("Stop the background {} turn and its agents in this session. Other sessions keep running.", p.name()))
+            .tip(format!("Stop the background {} turn and its agents in this session. Other sessions keep running.", p.name()))
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         choice_background(ui, r, &resp, false, c.bar);
         let ink = if resp.hovered() || resp.has_focus() {

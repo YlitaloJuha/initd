@@ -9,6 +9,7 @@ mod palette;
 mod trees;
 use art::{Flick, Icon};
 use motion::dots::{self, Sign};
+use motion::tooltip::{self, Tip};
 mod automation;
 mod awake;
 mod caret;

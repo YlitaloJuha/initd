@@ -401,7 +401,7 @@ fn tools(ui: &mut Ui, active: bool) -> Option<Action> {
                 hints::badge(ui.ctx(), r.center_bottom() + vec2(0., 14.), key.name());
             }
             if art::named(response, name)
-                .on_hover_text(shortcut(key.name()))
+                .tip(shortcut(key.name()))
                 .clicked()
             {
                 action = Some(Action::Replace(what, String::new()));
@@ -488,7 +488,7 @@ pub(super) fn notes(ui: &mut Ui, id: u64, text: &mut String, app: &mut App) {
                     FontId::proportional(12.),
                 );
                 if add
-                    .on_hover_text("Append the note to your draft without sending")
+                    .tip("Append the note to your draft without sending")
                     .clicked()
                 {
                     app.add_to_draft(ui.ctx(), text);

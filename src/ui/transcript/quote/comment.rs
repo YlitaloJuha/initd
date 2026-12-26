@@ -256,7 +256,7 @@ impl Comment {
                         let size = vec2(0., 28.);
                         add |= ui
                             .add(theme::primary("Add").min_size(size))
-                            .on_hover_text("Add to your message · Enter")
+                            .tip("Add to your message · Enter")
                             .clicked();
                         cancel |= ui.add(Button::new("Cancel").min_size(size)).clicked();
                     },

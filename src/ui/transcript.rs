@@ -672,7 +672,7 @@ fn reply(
                                     && s.draft.images.is_empty(),
                                 Button::new(option),
                             )
-                            .on_hover_text("Draft this answer for Codex")
+                            .tip("Draft this answer for Codex")
                             .clicked()
                         {
                             *action = Some(Action::Share(
@@ -809,7 +809,7 @@ fn changed(ui: &mut Ui, changes: &model::Changes, action: &mut Option<Action>) {
         let text = p.text(at, egui::Align2::LEFT_CENTER, text, font.clone(), ink);
         at.x = text.right() + 9.;
     }
-    let resp = art::named(resp, &name).on_hover_text("See what changed during this reply");
+    let resp = art::named(resp, &name).tip("See what changed during this reply");
     if resp.clicked() {
         *action = Some(Action::Changes(changes.id.clone()));
     }
@@ -929,7 +929,7 @@ fn reply_actions(ui: &mut Ui, s: &Session, entry: &Entry, body: &str, action: &m
                 false,
                 egui::FontId::proportional(12.),
             )
-            .on_hover_text("Quote this reply in the current draft")
+            .tip("Quote this reply in the current draft")
         };
         focused |= response.has_focus();
         if response.clicked() {
@@ -944,7 +944,7 @@ fn reply_actions(ui: &mut Ui, s: &Session, entry: &Entry, body: &str, action: &m
                 .add_enabled_ui(empty, |ui| ui.add(Button::new(label(&caption))))
                 .inner
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("Place this reply in an editable draft. Nothing is sent yet.")
+                .tip("Place this reply in an editable draft. Nothing is sent yet.")
                 .on_disabled_hover_text("Finish your current draft before switching providers");
             focused |= response.has_focus();
             if response.clicked() {

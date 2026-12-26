@@ -552,6 +552,7 @@ impl App {
                 .show_separator_line(false)
                 .show(ctx, |ui| {
                     ui.spacing_mut().item_spacing.y = 4.;
+                    tooltip::keep_clear(ctx, ui.max_rect().expand(5.));
                     if left {
                         self.tool(ui, ctx, Icon::Folder, Tab::Files, "Files", sidebar);
                         if Icon::Search

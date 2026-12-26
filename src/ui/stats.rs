@@ -280,7 +280,7 @@ impl App {
                                 ui.set_min_width(112.);
                                 for (days, name, keys) in &periods {
                                     if chrome::menu_choice(ui, name, view.filter.days == *days)
-                                        .on_hover_text(keys)
+                                        .tip(keys)
                                         .clicked()
                                     {
                                         view.filter.days = *days;
@@ -1549,7 +1549,7 @@ fn limit_card(ui: &mut Ui, p: Provider, w: &Window, now: i64) {
             }
         })
         .response;
-    resp.on_hover_text(format!("Recorded {}", time_label(w.seen, "%-d %b %H:%M")));
+    resp.tip(format!("Recorded {}", time_label(w.seen, "%-d %b %H:%M")));
 }
 
 /// Remaining share as a filled bar, the part that will refill hatched, a

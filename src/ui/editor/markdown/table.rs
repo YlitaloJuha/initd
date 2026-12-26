@@ -196,7 +196,7 @@ impl Table {
             ui.add_space(6.);
             done = ui
                 .add(primary("Done"))
-                .on_hover_text("Return to the document")
+                .tip("Return to the document")
                 .clicked();
             if ui.button("+ Row").clicked() {
                 added_row = true;
@@ -308,7 +308,7 @@ impl Table {
                                 FontId::proportional(12.),
                                 colors().muted,
                             );
-                            resp.on_hover_text("Header row");
+                            resp.tip("Header row");
                         } else if Icon::Close.button(ui, 22., false, "Remove row").clicked() {
                             drop_row = Some(i);
                         }

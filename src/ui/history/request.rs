@@ -167,11 +167,7 @@ impl Section {
             ui.with_layout(side, |ui| {
                 if page.kind.is_some() && !self.making {
                     let text = if self.changing { "Cancel" } else { "Change" };
-                    if ui
-                        .button(text)
-                        .on_hover_text("Say what runs there")
-                        .clicked()
-                    {
+                    if ui.button(text).tip("Say what runs there").clicked() {
                         self.changing = !self.changing;
                     }
                 }

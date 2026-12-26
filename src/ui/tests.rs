@@ -54,6 +54,7 @@ mod side_panel;
 mod skillopt;
 mod slider;
 mod text_keys;
+mod tooltips;
 mod turns;
 use crate::provider::{Signal, StepUpdate};
 use egui::{
@@ -2277,6 +2278,7 @@ fn previews() -> Result<()> {
         );
         let scale = if name.starts_with("plugins")
             || name.starts_with("slider")
+            || name.starts_with("tooltip")
             || name.starts_with("emoji")
             || matches!(
                 name,
@@ -2305,7 +2307,11 @@ fn previews() -> Result<()> {
         let activity = name.starts_with("code-activity");
         let mut picture = None;
         for pass in 0.. {
-            time += 0.12;
+            time += if name.starts_with("tooltip-") {
+                tooltips::step(name, pass)
+            } else {
+                0.12
+            };
             let modifiers = if ["shortcuts", "jump-links", "jump-keys"]
                 .iter()
                 .any(|n| name.starts_with(n))
@@ -2366,6 +2372,9 @@ fn previews() -> Result<()> {
             if name == "find-write" && pass == 2 {
                 marker = Some(label_pos(&out, "Write"));
             }
+            if name.starts_with("tooltip-") {
+                marker = tooltips::next(name, pass, &out);
+            }
             if name == "automation-picker" && pass == 2 {
                 marker = Some(label_pos(&out, "09:00 · Weekdays"));
             }
@@ -2415,6 +2424,7 @@ fn previews() -> Result<()> {
             }
             if pass < 3
                 || (name.starts_with("reorder-") && pass < 6)
+                || (name.starts_with("tooltip-") && pass < tooltips::LAST)
                 || ((activity
                     || name == "automation-picker"
                     || ["find", "lines", "jump-links", "recall"]
@@ -2742,6 +2752,9 @@ export function total(cart: Cart) {
     }
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("slider-")) {
         return slider::shots(&ctx, &mut draw);
+    }
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("tooltip-")) {
+        return tooltips::shots(&ctx, &mut draw);
     }
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("emoji-")) {
         return emoji::shots(&mut draw);

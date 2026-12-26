@@ -163,7 +163,7 @@ impl Files {
                     ui.add_space(3.);
                     ui.add_enabled_ui(*enabled, |ui| {
                         let all = checkbox(ui, &mut every, heading);
-                        let all = all.on_hover_text("Choose every file");
+                        let all = all.tip("Choose every file");
                         all.changed().then_some(every)
                     })
                     .inner

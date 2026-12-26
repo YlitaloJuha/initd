@@ -452,7 +452,7 @@ impl App {
             if self.desk.news.items.iter().any(|item| item.pinned)
                 && ui
                     .button("Copy shortlist")
-                    .on_hover_text("Copy all pinned releases, links and notes")
+                    .tip("Copy all pinned releases, links and notes")
                     .clicked()
             {
                 ctx.copy_text(self.desk.news.shortlist());
@@ -526,9 +526,7 @@ impl App {
                 rows::part(ui, (n, &key), |ui| {
                     let (row, pin) = row.open(ui, End::List(open), |ui| {
                         let text = if item.pinned { "Unpin" } else { "Pin" };
-                        let pin = ui
-                            .button(text)
-                            .on_hover_text("Keep it here with a private note");
+                        let pin = ui.button(text).tip("Keep it here with a private note");
                         art::field_name(&pin, &format!("{text} · {title}"));
                         pin.clicked()
                     });

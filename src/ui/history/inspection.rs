@@ -64,7 +64,7 @@ impl Inspection {
                 .on_hover_text(self.root.display().to_string());
             if ui
                 .button(format!("{}   Copy SHA", &c.id[..9]))
-                .on_hover_text(&c.id)
+                .tip(&c.id)
                 .clicked()
             {
                 ui.ctx().copy_text(c.id.clone());

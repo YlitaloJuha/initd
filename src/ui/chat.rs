@@ -297,9 +297,7 @@ fn provider_request(
 }
 
 pub(super) fn mode_button(ui: &mut Ui, icon: Icon, name: &str, active: bool, hint: &str) -> bool {
-    chooser::toggle(ui, icon, name, active)
-        .on_hover_text(hint)
-        .clicked()
+    chooser::toggle(ui, icon, name, active).tip(hint).clicked()
 }
 
 pub(super) const FREEHAND_HINT: &str = "FreeHand uses a short brief and a separate conversation for this model across chats. Files and permissions stay the same. Claude uses Bash only. Codex limits search, integrations and multi-agent tools. Turn off to resume the ordinary conversation.";

@@ -46,7 +46,7 @@ fn file_action(ui: &mut Ui, icon: Icon, name: &str, hint: &str, compact: bool, w
     }
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, resp.enabled(), name));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(format!("{name} · {hint}"))
+        .tip(format!("{name} · {hint}"))
         .clicked()
 }
 
@@ -543,7 +543,7 @@ impl App {
                     },
                     selected.then_some("Close file"),
                 );
-                if tab.on_hover_text(d.path.display().to_string()).clicked() {
+                if tab.tip(d.path.display().to_string()).clicked() {
                     select = Some(n);
                 }
                 // An open side panel keeps the key for its own tab.
@@ -673,7 +673,7 @@ impl App {
         let outline_toggle = |ui: &mut Ui, pages: &mut Pages| {
             let mut visible = outline_open(pages, ui);
             if theme::toggle(ui, &mut visible, RichText::new("Outline").size(12.))
-                .on_hover_text("Show document headings beside the page")
+                .tip("Show document headings beside the page")
                 .changed()
             {
                 pages.outline = Some(visible);
@@ -719,7 +719,7 @@ impl App {
                     }
                     if wide
                         && theme::toggle(ui, &mut pages.split, RichText::new("Split").size(12.))
-                            .on_hover_text("Show a synchronized preview beside the editor")
+                            .tip("Show a synchronized preview beside the editor")
                             .changed()
                     {
                         if pages.view == View::Preview {
@@ -831,7 +831,7 @@ impl App {
                     && ui
                         .add(primary("Save"))
                         .hint("S")
-                        .on_hover_text(shortcut("S"))
+                        .tip(shortcut("S"))
                         .clicked()
                 {
                     save = true;

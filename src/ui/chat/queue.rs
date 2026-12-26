@@ -391,12 +391,9 @@ fn editor(ui: &mut Ui, s: &Session, edit: &mut Edit, size: f32, keys: bool) -> O
             ui.horizontal(|ui| {
                 save |= ui
                     .add_enabled(target.is_ok(), primary("Save"))
-                    .on_hover_text(format!("Save queued prompt · {}", shortcut("Enter")))
+                    .tip(format!("Save queued prompt · {}", shortcut("Enter")))
                     .clicked();
-                cancel |= ui
-                    .button("Cancel")
-                    .on_hover_text("Cancel edit · Esc")
-                    .clicked();
+                cancel |= ui.button("Cancel").tip("Cancel edit · Esc").clicked();
                 let hold = if s.paused {
                     "On hold · resume after editing"
                 } else if s.staged {
@@ -516,14 +513,14 @@ pub(super) fn show(
                             ui.label(label(state).color(ink));
                             s.armed = ui
                                 .button(format!("Resume {time}"))
-                                .on_hover_text("Run the waiting prompts once the limit resets")
+                                .tip("Run the waiting prompts once the limit resets")
                                 .clicked();
                         }
                         return;
                     }
                     ui.label(label(state).color(ink));
                     let hint = "Let the automations of this chat run again";
-                    if empty && ui.button("Resume").on_hover_text(hint).clicked() {
+                    if empty && ui.button("Resume").tip(hint).clicked() {
                         s.release();
                         changed = true;
                     }
