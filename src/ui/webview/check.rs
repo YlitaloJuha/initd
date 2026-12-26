@@ -3,6 +3,8 @@
 //! the main thread, so `tests/webview.rs` calls this without a test harness.
 #[path = "check_ads.rs"]
 mod ads;
+#[path = "check_cursor.rs"]
+mod cursor;
 #[path = "check_dialogs.rs"]
 mod dialogs;
 #[path = "check_fill.rs"]
@@ -97,6 +99,7 @@ fn serve() -> Result<u16> {
                     }
                     path if path.starts_with("/ask/") => dialogs::page(path, port),
                     path if path.starts_with("/show/") => show::page(path).unwrap_or_default(),
+                    "/aim" => cursor::PAGE.to_owned(),
                     "/login" => LOGIN.to_owned(),
                     "/filled" => FILLED.to_owned(),
                     "/fields" => FIELDS.to_owned(),
@@ -806,6 +809,7 @@ pub(crate) fn run() -> Result<()> {
 
     dialogs::run(&mut lab, dir.path(), &ctx).context("Dialogs")?;
     tabs::run(&mut lab, dir.path(), &ctx).context("Tabs")?;
+    cursor::run(&mut lab).context("Pointer")?;
     moves(&mut lab)?;
     keyboard(&mut lab)?;
     opened_page(&mut lab)?;

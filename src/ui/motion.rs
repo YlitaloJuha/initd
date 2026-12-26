@@ -5,6 +5,7 @@
 
 pub(super) mod dialog;
 pub(super) mod dots;
+pub(super) mod glide;
 #[cfg(test)]
 mod guard;
 pub(super) mod page;

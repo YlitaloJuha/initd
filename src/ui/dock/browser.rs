@@ -14,6 +14,7 @@ use crate::shared::{
     outgoing::outgoing,
 };
 use crate::store::SearchEngine;
+use crate::ui::motion::glide::Glide;
 use crate::ui::webview::{self as native, Ask, Event, Seen, Shield, WebView};
 use bar::{Hold, acts};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -191,6 +192,16 @@ fn readable(action: &Task, data: &Value) -> String {
     .to_string()
 }
 
+/// An action for `page.js`, with what the user was asked about.
+fn told(action: &Task, approved: Option<&Yes>) -> Value {
+    let mut told = json!(action);
+    match approved {
+        None => told["free"] = true.into(),
+        Some(Yes { look, .. }) => told["look"] = json!(look.as_ref().map(|look| &look.0)),
+    }
+    told
+}
+
 fn stopped_note(to: &str) -> String {
     let place = Place::of(to).map(|p| p.to_string()).unwrap_or_default();
     format!(
@@ -323,6 +334,8 @@ struct Running {
     approved: Option<Yes>,
     /// The frames when the page was checked before the action.
     frames: BTreeSet<String>,
+    /// The pointer is at the control, and the page knows which one that was.
+    aimed: bool,
     step: Step,
 }
 impl Running {
@@ -333,6 +346,7 @@ impl Running {
             agent,
             approved,
             frames: BTreeSet::new(),
+            aimed: false,
             step: Step::Act,
         }
     }
@@ -343,6 +357,10 @@ enum Step {
     /// about.
     Probe(Instant),
     Probed(Reply<Value>),
+    /// The page is asked where the control is.
+    Aim(Instant),
+    /// The pointer is on its way there. Everything is checked again after it.
+    Glide,
     Act,
     CheckAgain(Instant, Reply<String>),
     /// A click may still take the page somewhere, or the keyboard to the page.
@@ -466,8 +484,16 @@ pub(super) struct Browser {
     comes: Option<Provider>,
     /// The site that was open to agents in the last frame.
     was_open: Option<Site>,
+    /// Where the agent that holds the tab points.
+    pointer: Option<(Provider, Glide)>,
     /// The page was on show in the last frame.
     seen: bool,
+    /// Goes the way of the pointer without a web view.
+    #[cfg(test)]
+    points: bool,
+    /// The pointer above the page in the last frame.
+    #[cfg(test)]
+    pointed: Option<native::Pointer>,
     #[cfg(test)]
     shown_at: Option<Rect>,
     /// What the page was told.
@@ -519,7 +545,12 @@ impl Browser {
             first: None,
             comes: None,
             was_open: None,
+            pointer: None,
             seen: false,
+            #[cfg(test)]
+            points: false,
+            #[cfg(test)]
+            pointed: None,
             #[cfg(test)]
             shown_at: None,
             #[cfg(test)]
@@ -679,6 +710,14 @@ impl Browser {
             }
             view.bounds(webview::pixels(ctx, area.filter(|_| visible)));
         }
+        let pointer = area.filter(|_| visible).and_then(|_| self.points_at(ctx));
+        if let Some(view) = &self.view {
+            view.cursor(pointer);
+        }
+        #[cfg(test)]
+        {
+            self.pointed = pointer;
+        }
     }
     fn moved(&mut self, source: String, editing_address: bool) {
         self.reset_page();
@@ -782,6 +821,12 @@ impl Browser {
                     run.step = Step::Probed(unpack(result));
                     ctx.request_repaint();
                 }
+                Some(run) if run.seq == seq && matches!(run.step, Step::Aim(_)) => {
+                    match unpack(result) {
+                        Ok(data) => self.point(ctx, &data),
+                        Err(e) => self.acted(seq, Err(e)),
+                    }
+                }
                 Some(run) if run.seq == seq => {
                     let data = unpack(result);
                     let answer = data
@@ -793,6 +838,11 @@ impl Browser {
                     if let Some(label) = label.and_then(|label| label.split(" · ").next()) {
                         let (p, action) = (run.agent.provider, run.request.action.clone());
                         self.takes(p, &action, label);
+                        if matches!(action, Task::Click { .. })
+                            && let Some((_, glide)) = &mut self.pointer
+                        {
+                            glide.press(ctx);
+                        }
                     }
                     self.acted(seq, answer);
                 }
@@ -1067,24 +1117,28 @@ impl Browser {
                     };
                     view.execute(seq, &format!("({})({link})", include_str!("probe.js")));
                 }
+                (Step::Aim(_), action) => {
+                    // It can scroll, and the page hears of that.
+                    view.lead()
+                        .take(run.agent.clone(), run.request.process(), None);
+                    let mut aim = told(action, run.approved.as_ref());
+                    aim["then"] = aim["action"].take();
+                    aim["action"] = "aim".into();
+                    view.execute(seq, &script(&self.source, aim));
+                }
                 (Step::Act, action) => {
                     let process = run.request.process();
                     view.lead().take(run.agent.clone(), process, None);
                     match action {
                         Task::Screenshot => view.screenshot(seq),
                         action => {
-                            let mut action = json!(action);
-                            match &run.approved {
-                                None => action["free"] = true.into(),
-                                Some(Yes { look, .. }) => {
-                                    action["look"] = json!(look.as_ref().map(|look| &look.0));
-                                }
-                            }
+                            let mut action = told(action, run.approved.as_ref());
+                            action["aimed"] = run.aimed.into();
                             view.execute(seq, &script(&self.source, action));
                         }
                     }
                 }
-                (Step::Probed(_) | Step::Settle(..), _) => {}
+                (Step::Probed(_) | Step::Glide | Step::Settle(..), _) => {}
             }
         }
         (run.seq, run.step) = (seq, step);
@@ -1167,7 +1221,11 @@ impl Browser {
                     _ => run.agent.rights.free,
                 };
                 let next = if run.approved.is_some() || allowed {
-                    Step::Act
+                    if self.goes_there(&run) {
+                        Step::Aim(Instant::now())
+                    } else {
+                        Step::Act
+                    }
                 } else if picture && foreign && !self.frames_of_others(&run.agent).is_empty() {
                     Step::Probed(Ok(json!({"guarded":true})))
                 } else {
@@ -1256,25 +1314,34 @@ impl Browser {
         if !scene.visible {
             let _ = self.events(ctx, false);
         }
-        self.advance(scene);
+        // A mode that got stricter counts from the next check on.
+        if let Some(run) = &mut self.running {
+            let now = scene.modes[run.agent.provider as usize];
+            run.agent.rights = run.agent.rights.stricter(now);
+        }
+        self.advance(ctx, scene);
         self.answered(scene);
         self.keep_hold(ctx, scene.busy);
         if self.asking.is_some() || self.running.is_some() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
-    fn advance(&mut self, scene: &mut Scene) {
+    fn advance(&mut self, ctx: &Context, scene: &mut Scene) {
         let late = |r: &mut Running| {
             r.request.expired()
-                || matches!(r.step, Step::Check(at) | Step::CheckAgain(at, _) | Step::Probe(at)
+                || matches!(r.step, Step::Check(at) | Step::CheckAgain(at, _) | Step::Probe(at) | Step::Aim(at)
                     if at.elapsed() > CHECK)
         };
         if let Some(run) = self.running.take_if(late) {
-            run.request.reply(Err(
-                "The page did not answer when it was checked for a password. Try again.".into(),
-            ));
+            run.request.reply(Err(match run.step {
+                Step::Aim(_) => "The page did not answer in time, so nothing was done. Try again.",
+                _ => "The page did not answer when it was checked for a password. Try again.",
+            }
+            .into()));
         }
+        let there = self.pointer.as_ref().is_none_or(|(_, g)| g.arrived(ctx));
         let done = |r: &mut Running| match r.step {
+            Step::Glide => there,
             Step::Probed(_) => true,
             Step::Settle(at, _) => at.elapsed() > SETTLE,
             _ => false,
@@ -1285,6 +1352,7 @@ impl Browser {
         let (need, address) = self.need(&run.request.action);
         let step = std::mem::replace(&mut run.step, Step::Act);
         match (step, &run.request.action) {
+            (Step::Glide, _) => self.landed(run, scene),
             (Step::Settle(_, result), _) => {
                 self.keyboard_back();
                 self.finished(run.request, &run.agent, result);
@@ -1311,6 +1379,22 @@ impl Browser {
                 self.follow(run.request, run.agent, verdict, scene);
             }
         }
+    }
+    /// The pointer is there. The page and the user had time meanwhile, so all
+    /// that was true before counts for nothing.
+    fn landed(&mut self, mut run: Running, scene: &mut Scene) {
+        run.agent = scene.agent(&run.request);
+        let (need, address) = self.need(&run.request.action);
+        let refused = match run.agent.decide(need, &address, true) {
+            Verdict::Refuse(reason) => Some(reason),
+            _ => None,
+        };
+        let stands = self.stands(&mut run.request, &run.agent, scene.visible);
+        if let Some(reason) = stands.or(refused) {
+            return run.request.reply(Err(reason));
+        }
+        run.aimed = true;
+        self.start(run, Step::Check(Instant::now()));
     }
     fn answered(&mut self, scene: &mut Scene) {
         let Some(asking) = &self.asking else {
@@ -1414,6 +1498,22 @@ impl Browser {
         let refusal = self.may_touch().err().filter(|r| *r != Refusal::Filled);
         refusal.map(|r| r.to_string())
     }
+    /// The same for this agent: who holds the tab, and what the page asks.
+    fn stands(&mut self, request: &mut Request, agent: &Agent, visible: bool) -> Option<String> {
+        if let Some(reason) = self.obstacle(&mut request.action, visible) {
+            return Some(reason);
+        }
+        let yours = acts(&request.action).then(|| self.not_yours(agent.provider));
+        yours.flatten().or_else(|| match request.action {
+            Task::AnswerDialog { dialog, .. } => self.not_for(agent, dialog),
+            Task::Inspect | Task::Screenshot => None,
+            _ if self.blocking().is_some() => {
+                let told = self.told(agent, false).unwrap_or_else(|e| e);
+                Some(format!("Nothing was done.\n{told}"))
+            }
+            _ => None,
+        })
+    }
     pub(super) fn request(&mut self, request: Request, scene: &mut Scene) {
         self.consider(request, scene, None);
     }
@@ -1423,24 +1523,8 @@ impl Browser {
         }
         let opens = matches!(request.action, Task::OpenTab { .. });
         let visible = scene.visible || opens && scene.panel;
-        if let Some(reason) = self.obstacle(&mut request.action, visible) {
-            request.reply(Err(reason));
-            return;
-        }
         let agent = scene.agent(&request);
-        let stands = match request.action {
-            Task::AnswerDialog { dialog, .. } => self.not_for(&agent, dialog),
-            Task::Inspect | Task::Screenshot => None,
-            _ if self.blocking().is_some() => {
-                let told = self.told(&agent, false).unwrap_or_else(|e| e);
-                Some(format!("Nothing was done.\n{told}"))
-            }
-            _ => None,
-        };
-        let yours = acts(&request.action)
-            .then(|| self.not_yours(agent.provider))
-            .flatten();
-        if let Some(reason) = yours.or(stands) {
+        if let Some(reason) = self.stands(&mut request, &agent, visible) {
             request.reply(Err(reason));
             return;
         }

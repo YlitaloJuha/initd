@@ -228,6 +228,10 @@ impl WebView {
         self.state.watched.set(true);
     }
 
+    /// There is none here yet. The page is a window of its own, and one above
+    /// it that swallows a click would be worse. The bar says who is there.
+    pub(in crate::ui) fn cursor(&self, _: Option<super::Pointer>) {}
+
     /// Whether the page has the keyboard.
     pub(in crate::ui) fn typing(&self) -> bool {
         // SAFETY: plain questions about windows of this thread.

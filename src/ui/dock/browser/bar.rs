@@ -18,17 +18,18 @@ pub(in crate::ui::dock) struct Hold {
 }
 impl Hold {
     /// The page picks its own words for a control.
-    pub(in crate::ui::dock) fn words(action: &Task, label: &str) -> String {
+    fn on(label: &str, done: &str, then: &str) -> String {
         let label = outgoing(label, 60);
         let label: Vec<_> = label.split_whitespace().collect();
         let label = interaction::visible(&label.join(" "), &[]);
-        let on = |done: &str, then: &str| {
-            if label.is_empty() {
-                done.to_owned()
-            } else {
-                format!("{done}{then} “{}”", chrome::short(&label, 40))
-            }
-        };
+        if label.is_empty() {
+            done.to_owned()
+        } else {
+            format!("{done}{then} “{}”", chrome::short(&label, 40))
+        }
+    }
+    pub(in crate::ui::dock) fn words(action: &Task, label: &str) -> String {
+        let on = |done, then| Self::on(label, done, then);
         match action {
             Task::Inspect => "Read the page".into(),
             Task::Screenshot => "Took a picture".into(),
@@ -144,11 +145,14 @@ impl Browser {
             .hold
             .as_ref()
             .is_some_and(|h| h.acts && h.provider == p);
+        self.holds(p, acts(action) || acted, Hold::words(action, label));
+    }
+    fn holds(&mut self, provider: Provider, acts: bool, did: String) {
         self.hold = Some(Hold {
-            provider: p,
-            acts: acts(action) || acted,
+            provider,
+            acts,
             at: Instant::now(),
-            did: Hold::words(action, label),
+            did,
         });
         if let Some(view) = &self.view {
             view.tell_use();
@@ -170,6 +174,48 @@ impl Browser {
     pub(in crate::ui::dock) fn let_go(&mut self) {
         self.hold = None;
         self.paused = false;
+        self.pointer = None;
+    }
+    /// Whether the pointer goes to the control first.
+    pub(super) fn goes_there(&self, run: &Running) -> bool {
+        #[cfg(test)]
+        let can = self.points;
+        #[cfg(not(test))]
+        let can = native::CURSOR && self.view.is_some();
+        let control = matches!(run.request.action, Task::Click { .. } | Task::Type { .. });
+        can && control && !run.aimed && self.seen
+    }
+    /// The page said where the control is.
+    pub(super) fn point(&mut self, ctx: &Context, data: &Value) {
+        let Some(run) = &mut self.running else { return };
+        run.step = Step::Glide;
+        let p = run.agent.provider;
+        let label = data["label"].as_str().unwrap_or_default();
+        let label = label.split(" · ").next().unwrap_or_default();
+        let did = Hold::on(label, "Pointing", " at");
+        // The page says where, so it can be anything.
+        let part = |n: usize| data["at"][n].as_f64().unwrap_or(0.5).clamp(0., 1.) as f32;
+        let to = egui::pos2(part(0), part(1));
+        self.holds(p, true, did);
+        if self.pointer.as_ref().is_none_or(|(of, _)| *of != p) {
+            self.pointer = Some((p, Glide::new()));
+        }
+        if let Some((_, glide)) = &mut self.pointer {
+            glide.go(ctx, to);
+        }
+    }
+    /// The pointer for this frame. Only the one that holds the tab has one.
+    pub(super) fn points_at(&mut self, ctx: &Context) -> Option<native::Pointer> {
+        let holder = self.held_by().filter(|_| !self.paused);
+        let (p, glide) = self.pointer.as_mut().filter(|(p, _)| Some(*p) == holder)?;
+        let (at, ring) = glide.show(ctx);
+        let [r, g, b, _] = Icon::route(Route::Single(*p)).1.to_array();
+        Some(native::Pointer {
+            at: at.into(),
+            ink: [r, g, b],
+            name: p.name(),
+            ring,
+        })
     }
     /// The user works here now, and the agent waits.
     pub(in crate::ui::dock) fn take_over(&mut self) {
@@ -178,6 +224,7 @@ impl Browser {
             return;
         }
         self.paused = true;
+        self.pointer = None;
         self.refuse_all(TAKEN);
         self.lead_ends();
     }

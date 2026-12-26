@@ -1,6 +1,7 @@
 //! An agent's action on a page and a site where a password was entered. There
 //! is no web view here, so each test plays its part. Every test has its own
 //! site, because all tabs share the locks.
+mod cursor;
 mod dialogs;
 
 use super::*;
@@ -148,6 +149,8 @@ impl Tab {
             Some(Step::Check(_)) => "check",
             Some(Step::Probe(_)) => "probe",
             Some(Step::Probed(_)) => "probed",
+            Some(Step::Aim(_)) => "aim",
+            Some(Step::Glide) => "glide",
             Some(Step::Act) => "act",
             Some(Step::CheckAgain(..)) => "check again",
             Some(Step::Settle(..)) => "settle",

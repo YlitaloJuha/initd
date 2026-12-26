@@ -31,6 +31,21 @@ pub(super) use win32::WebView;
 /// Website data folder, shared by the Browser and previews in chat.
 pub(super) const PROFILE: &str = if cfg!(windows) { "WebView2" } else { "WebKit" };
 
+/// Whether initd can show an agent's pointer above a page here.
+#[cfg(not(test))]
+pub(super) const CURSOR: bool = cfg!(target_os = "macos");
+/// The pointer of an agent. See `cursor.rs`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(windows, allow(dead_code))]
+pub(super) struct Pointer {
+    /// A part of the page's width and height.
+    pub at: [f32; 2],
+    pub ink: [u8; 3],
+    pub name: &'static str,
+    /// How far the ring of a click has come.
+    pub ring: Option<f32>,
+}
+
 /// What became of ads and trackers on the page on show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Shield {

@@ -3,6 +3,8 @@
 #[cfg(debug_assertions)]
 #[path = "check.rs"]
 pub(crate) mod check;
+#[path = "cursor.rs"]
+mod cursor;
 #[path = "dialogs.rs"]
 mod dialogs;
 #[path = "menu.rs"]
@@ -877,6 +879,8 @@ pub(in crate::ui) struct WebView {
     world: Retained<WKContentWorld>,
     monitor: Option<Retained<AnyObject>>,
     menus: [Retained<ProtocolObject<dyn NSObjectProtocol>>; 2],
+    /// Above the page while an agent uses it.
+    cursor: RefCell<Option<cursor::Cursor>>,
 }
 
 /// One question to the page and all its frames.
@@ -1010,6 +1014,7 @@ impl WebView {
             world,
             monitor,
             menus,
+            cursor: RefCell::default(),
         })
     }
 
