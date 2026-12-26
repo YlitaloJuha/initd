@@ -2455,7 +2455,7 @@ impl Browser {
     pub(super) fn open_by_user(&mut self, address: &str) {
         self.navigate(Ok(address.into()));
     }
-    /// Lets the page answer until the action is over.
+    /// Lets the page answer until the action is over or the user is asked.
     pub(super) fn play(&mut self, ctx: &Context, data: &Value) {
         while let Some(run) = &mut self.running {
             let seq = run.seq;
@@ -2467,6 +2467,7 @@ impl Browser {
                     *at -= SETTLE * 2;
                     return;
                 }
+                Step::Probed(_) => return,
                 _ => self.send(ctx, Event::Script(seq, Ok(data.to_string()))),
             }
         }

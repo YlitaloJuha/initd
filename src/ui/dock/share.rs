@@ -101,7 +101,7 @@ impl Dock {
         }
         let active = self.panes[pane].active;
         let front = self.panes[pane].tabs[active].browser();
-        let kept = front.is_some_and(|b| b.in_use_by_user() || b.held_against(p));
+        let kept = front.is_some_and(|b| b.in_use_by_user() || b.awaited_by_other(p));
         if !self.open || !around.front || self.writing(around.ctx) || kept {
             return false;
         }

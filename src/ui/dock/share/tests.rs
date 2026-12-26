@@ -206,6 +206,37 @@ fn no_tab_comes_while_the_user_answers_a_page() {
 }
 
 #[test]
+fn no_tab_comes_before_one_that_the_other_agent_asks_about() {
+    let mut panel = Panel::with(&["https://asks-to-click.test/"]);
+    panel.desk.sessions[0].order.profiles[0].mode = "manual".into();
+    let asked = panel.ask(Claude, click());
+    let codex = |panel: &mut Panel| {
+        assert!(
+            panel
+                .ask(Codex, open("https://codex.test/"))
+                .answer()
+                .is_ok()
+        );
+        assert_eq!(panel.active(), 0);
+    };
+    // While initd looks at the control, and while the user reads the question.
+    codex(&mut panel);
+    panel.play(0, json!({"kind":"button", "label":"Save"}));
+    let (_, question) = panel.questions.remove(0);
+    codex(&mut panel);
+    question.respond(interaction::Reply::Approve);
+    panel.frame();
+    panel.play(0, json!({"clicked":true, "label":"Save"}));
+    assert!(asked.answer().unwrap().contains("true"));
+    // A question about reading does not need the tab in front.
+    panel.tab(0).let_go();
+    assert!(panel.ask(Claude, Task::Inspect).waiting());
+    let tab = panel.id(1);
+    assert!(panel.ask(Codex, Task::SelectTab { tab }).answer().is_ok());
+    assert_eq!(panel.active(), 1);
+}
+
+#[test]
 fn a_new_tab_goes_again_if_the_user_says_no() {
     let mut panel = Panel::with(&["https://stays-here.test/"]);
     for profile in &mut panel.desk.sessions[0].order.profiles {
