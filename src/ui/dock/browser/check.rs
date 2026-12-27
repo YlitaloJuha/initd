@@ -14,10 +14,12 @@ pub(in crate::ui) fn run(
     view: WebView,
     address: &str,
     held: Held,
+    turn: fn(),
     parent: isize,
     dir: &std::path::Path,
 ) -> anyhow::Result<()> {
     opens_from(address, held, parent, dir)?;
+    knows(address, turn, parent, dir)?;
     let mut tab = Browser::new(String::new());
     tab.ready = true;
     keyboard(&mut tab, view, held)?;
@@ -69,6 +71,61 @@ fn opens_from(
         tab.from.is_none(),
         "the user's link belongs to an agent's page"
     );
+    Ok(())
+}
+
+/// An agent uses the page that it opened, and no other one that came later.
+fn knows(address: &str, turn: fn(), parent: isize, dir: &std::path::Path) -> anyhow::Result<()> {
+    let ctx = Context::default();
+    let mut desk = crate::store::Desk {
+        session_cookies: true,
+        ..Default::default()
+    };
+    desk.blocking.on = false;
+    let mut tab = Browser::for_agent();
+    let agent = Agent {
+        session: "knows".into(),
+        provider: Provider::Claude,
+        rights: Rights::of(Provider::Claude, "bypassPermissions"),
+        local: false,
+    };
+    let asks = Task::Click {
+        selector: String::new(),
+    };
+    let refused = |tab: &mut Browser| -> bool {
+        let (mut request, _asked) = Asked::new(asks.clone(), Provider::Claude, "manual");
+        tab.stands(&mut request, &agent, true).is_some()
+    };
+    let there = |tab: &mut Browser, end: &str| -> anyhow::Result<()> {
+        let late = Instant::now() + Duration::from_secs(20);
+        while tab.loading || !tab.opened.ends_with(end) {
+            ensure!(Instant::now() < late, "{end} did not open: {}", tab.opened);
+            turn();
+            let _ = tab.events(&ctx, false);
+        }
+        Ok(())
+    };
+    let sent_on = address.replace("/second", "/redirect?/second?sent-on");
+    for (url, end) in [(address, "/second"), (&sent_on, "/second?sent-on")] {
+        for by_user in [false, true] {
+            // It has another page before, which the user opened.
+            if tab.view.is_some() {
+                tab.navigate(Ok(format!("{address}?of-the-user")));
+                there(&mut tab, "?of-the-user")?;
+                ensure!(refused(&mut tab), "a page of the user");
+            }
+            let action = Task::Navigate { url: url.into() };
+            let (request, _asked) = Asked::new(action, Provider::Claude, "manual");
+            tab.go(request, agent.clone());
+            tab.make_view(parent, &ctx, &desk, dir);
+            if by_user {
+                tab.event(&ctx, Event::Used, false);
+                tab.let_go();
+            }
+            there(&mut tab, end)?;
+            ensure!(refused(&mut tab) == by_user, "{url} {by_user}");
+        }
+    }
     Ok(())
 }
 
