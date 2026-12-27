@@ -6,7 +6,7 @@ use anyhow::ensure;
 
 const HERE: &str = "https://check-tab.test/";
 
-/// Whether the page gets no keyboard.
+/// Whether the page gets no keyboard, or whether the next press is told.
 type Held = fn(&WebView) -> &std::cell::Cell<bool>;
 
 /// `address` is one that the view may really open.
@@ -14,12 +14,13 @@ pub(in crate::ui) fn run(
     view: WebView,
     address: &str,
     held: Held,
+    watched: Held,
     turn: fn(),
     parent: isize,
     dir: &std::path::Path,
 ) -> anyhow::Result<()> {
     opens_from(address, held, parent, dir)?;
-    knows(address, turn, parent, dir)?;
+    knows(address, watched, turn, parent, dir)?;
     let mut tab = Browser::new(String::new());
     tab.ready = true;
     keyboard(&mut tab, view, held)?;
@@ -75,7 +76,13 @@ fn opens_from(
 }
 
 /// An agent uses the page that it opened, and no other one that came later.
-fn knows(address: &str, turn: fn(), parent: isize, dir: &std::path::Path) -> anyhow::Result<()> {
+fn knows(
+    address: &str,
+    watched: Held,
+    turn: fn(),
+    parent: isize,
+    dir: &std::path::Path,
+) -> anyhow::Result<()> {
     let ctx = Context::default();
     let mut desk = crate::store::Desk {
         session_cookies: true,
@@ -105,6 +112,11 @@ fn knows(address: &str, turn: fn(), parent: isize, dir: &std::path::Path) -> any
         }
         Ok(())
     };
+    let go = |tab: &mut Browser, url: &str| {
+        let action = Task::Navigate { url: url.into() };
+        let (request, _asked) = Asked::new(action, Provider::Claude, "manual");
+        tab.go(request, agent.clone());
+    };
     let sent_on = address.replace("/second", "/redirect?/second?sent-on");
     for (url, end) in [(address, "/second"), (&sent_on, "/second?sent-on")] {
         for by_user in [false, true] {
@@ -114,9 +126,7 @@ fn knows(address: &str, turn: fn(), parent: isize, dir: &std::path::Path) -> any
                 there(&mut tab, "?of-the-user")?;
                 ensure!(refused(&mut tab), "a page of the user");
             }
-            let action = Task::Navigate { url: url.into() };
-            let (request, _asked) = Asked::new(action, Provider::Claude, "manual");
-            tab.go(request, agent.clone());
+            go(&mut tab, url);
             tab.make_view(parent, &ctx, &desk, dir);
             if by_user {
                 tab.event(&ctx, Event::Used, false);
@@ -126,6 +136,23 @@ fn knows(address: &str, turn: fn(), parent: isize, dir: &std::path::Path) -> any
             ensure!(refused(&mut tab) == by_user, "{url} {by_user}");
         }
     }
+    // A swipe looks like this. No press comes with it.
+    go(&mut tab, address);
+    there(&mut tab, "/second")?;
+    ensure!(!refused(&mut tab), "its own page");
+    tab.let_go();
+    if let Some(view) = &tab.view {
+        view.back();
+    }
+    there(&mut tab, "?sent-on")?;
+    ensure!(refused(&mut tab), "the user went back");
+
+    // An agent may read while the user has the tab, and then they go on there.
+    let waits = |tab: &Browser| tab.view.as_ref().is_some_and(|view| watched(view).take());
+    waits(&tab);
+    tab.learns(Provider::Claude);
+    ensure!(!refused(&mut tab), "it has looked");
+    ensure!(waits(&tab), "nothing would say that the user goes on");
     Ok(())
 }
 

@@ -964,6 +964,7 @@ fn an_agent_uses_only_a_page_that_it_has_looked_at_or_opened() {
             "address",
             "click",
             "later",
+            "swipe",
             "in place",
             "the other",
             "shared again",
@@ -980,6 +981,12 @@ fn an_agent_uses_only_a_page_that_it_has_looked_at_or_opened() {
             match case {
                 "address" => panel.tab(0).open_by_user(other),
                 "click" | "in place" => panel.send(0, Event::Used),
+                "swipe" => {
+                    #[cfg(target_os = "macos")]
+                    panel.send(0, Event::History);
+                    #[cfg(not(target_os = "macos"))]
+                    panel.send(0, Event::Used);
+                }
                 "later" => {
                     panel.tab(0).let_go();
                     panel.send(0, Event::Used);

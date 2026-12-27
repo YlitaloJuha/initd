@@ -200,7 +200,7 @@ impl Browser {
         matches!(self.knows[p as usize], Knows::Nothing | Knows::Next).then(|| UNKNOWN.to_owned())
     }
     /// The user, or else this agent, does something here.
-    fn used_by(&mut self, agent: Option<Provider>) {
+    pub(super) fn used_by(&mut self, agent: Option<Provider>) {
         for p in BOTH.into_iter().filter(|p| Some(*p) != agent) {
             self.knows[p as usize] = self.knows[p as usize].used_by_others();
         }

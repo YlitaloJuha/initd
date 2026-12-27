@@ -1209,7 +1209,10 @@ pub(crate) fn run() -> Result<()> {
     fn held(view: &WebView) -> &std::cell::Cell<bool> {
         &view.delegate.ivars().held
     }
-    crate::ui::dock::check_tab(view, &address, held, turn, parent, dir.path())
+    fn watched(view: &WebView) -> &std::cell::Cell<bool> {
+        &view.delegate.ivars().watched
+    }
+    crate::ui::dock::check_tab(view, &address, held, watched, turn, parent, dir.path())
         .context("A tab with a web view")?;
 
     let view = WebView::new(parent, dir.path(), Default::default(), true)?;

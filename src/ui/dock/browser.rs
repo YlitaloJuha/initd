@@ -886,6 +886,8 @@ impl Browser {
             Event::Dialog(dialog) => self.asks(dialog),
             Event::Answered(id) => self.dialog_over(id),
             Event::Used => self.take_over(),
+            #[cfg(target_os = "macos")]
+            Event::History => self.used_by(None),
             Event::Close => self.closes = true,
             Event::Shortcut('l') => self.focus_address(),
             Event::Shortcut('w') => return Some(Action::Close),
