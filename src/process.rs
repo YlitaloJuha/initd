@@ -1116,14 +1116,25 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_provider_that_stops_reading_fails_the_turn() -> Result<()> {
-        let mut pipe = Pipe::spawn(
-            command(Path::new("/bin/sh")).args(["-c", "exec <&-; echo '{}'; exec /bin/sleep 30"]),
-        )?;
-        let until = Some(Instant::now() + Duration::from_secs(10));
-        pipe.next(until, || false)?; // its input is closed by now
-        pipe.send_owned(Value::Null)?;
-        let e = pipe.next(until, || false).unwrap_err();
-        assert!(e.to_string().contains("Writing to provider"));
+        let error = || -> Result<String> {
+            let mut pipe = Pipe::spawn(
+                command(Path::new("/bin/sh"))
+                    .args(["-c", "exec <&-; echo '{}'; exec /bin/sleep 30"]),
+            )?;
+            let until = Some(Instant::now() + Duration::from_secs(10));
+            pipe.next(until, || false)?; // its input is closed by now
+            pipe.send_owned(Value::Null)?;
+            Ok(pipe.next(until, || false).unwrap_err().to_string())
+        };
+        // A program that another test starts at the same moment can hold the
+        // input open, and then nothing fails until that one ends.
+        let mut e = error()?;
+        for _ in 0..2 {
+            if e.contains("Timed out") {
+                e = error()?;
+            }
+        }
+        assert!(e.contains("Writing to provider"), "{e}");
         Ok(())
     }
 
