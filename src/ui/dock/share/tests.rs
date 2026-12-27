@@ -372,6 +372,7 @@ fn an_agent_closes_only_what_it_opened_and_nobody_uses() {
 fn an_agent_does_not_close_or_replace_what_the_user_is_typing_or_marking() {
     let from = "https://closes-under-user.test";
     let mut panel = Panel::with(&["https://stays.test/"]);
+    let ctx = panel.ctx.clone();
     assert!(panel.ask(Claude, open(from)).answer().is_ok());
     let tab = panel.id(1);
     let answer = egui::Id::new(("page dialog", 1_u64)).with("Password");
@@ -394,6 +395,8 @@ fn an_agent_does_not_close_or_replace_what_the_user_is_typing_or_marking() {
                 again: false,
             };
             panel.send(1, Event::Dialog(dialog));
+        } else {
+            panel.tab(1).type_address("docs.r");
         }
         panel.ctx.memory_mut(|m| m.request_focus(field));
         assert!(closes(&mut panel).unwrap_err().contains("The user"));
@@ -401,10 +404,36 @@ fn an_agent_does_not_close_or_replace_what_the_user_is_typing_or_marking() {
         assert!(error.contains("The user is typing"), "{error}");
         panel.ctx.memory_mut(|m| m.surrender_focus(field));
     }
-    panel.ctx.memory_mut(|m| m.request_focus(edit_id(tab)));
     panel.send(1, Event::Answered(1));
     panel.send(1, Event::Source(from.into()));
-    assert!(goes(&mut panel).is_ok(), "the address is only selected");
+    // The address is only selected, also while a page is on its way and after
+    // the site sent it on to another one.
+    panel.ctx.memory_mut(|m| m.request_focus(edit_id(tab)));
+    for sent_on in [false, true, false] {
+        if sent_on {
+            let event = Event::Source("https://sent-on.test/".into());
+            panel.tab(1).send_while_selected(&ctx, event);
+        }
+        let went = goes(&mut panel);
+        assert!(went.is_ok(), "{went:?} {sent_on}");
+    }
+    // The user stays, so the address is the one of this page again.
+    let leaves = Shown {
+        id: 2,
+        ask: Kindly::Leave { closes: false },
+        text: String::new(),
+        from: from.into(),
+        again: false,
+    };
+    panel.send(1, Event::Dialog(leaves));
+    let stays = Task::AnswerDialog {
+        dialog: 2,
+        accept: false,
+        text: None,
+    };
+    assert!(panel.ask(Claude, stays).answer().is_ok());
+    let went = goes(&mut panel);
+    assert!(went.is_ok(), "{went:?}");
     panel.ctx.memory_mut(|m| m.surrender_focus(edit_id(tab)));
     panel.tab(1).annotate_now();
     assert!(closes(&mut panel).unwrap_err().contains("The user"));
@@ -630,11 +659,78 @@ fn an_agent_whose_tab_was_closed_looks_at_the_one_in_front_and_goes_on_there() {
 }
 
 #[test]
+fn an_agent_whose_tab_was_closed_may_answer_the_page_in_front_once_it_has_heard_it() {
+    let from = "https://asks-in-front.test";
+    let mut panel = Panel::with(&[from]);
+    let opened = panel.ask(Claude, open("https://goes-away.test/"));
+    assert!(opened.answer().is_ok());
+    panel.dock.close(0, 1);
+    let dialog = Shown {
+        id: 1,
+        ask: Kindly::Confirm,
+        text: "Go on?".into(),
+        from: from.into(),
+        again: false,
+    };
+    panel.send(0, Event::Dialog(dialog));
+    let answer = || Task::AnswerDialog {
+        dialog: 1,
+        accept: true,
+        text: None,
+    };
+    let error = panel.ask(Claude, answer()).answer().unwrap_err();
+    assert!(error.contains("Your tab is closed"), "{error}");
+    let look = panel.ask(Claude, Task::Inspect).answer().unwrap();
+    assert!(look.contains("Go on?"));
+    let answered = panel.ask(Claude, answer()).answer();
+    assert!(answered.unwrap().contains("is answered"));
+    // It has not seen the page behind the question.
+    panel.tab(0).open_by_user(from);
+    panel.send(0, Event::Opened(from.into()));
+    panel.send(0, Event::Watch { password: false });
+    panel.tab(0).let_go();
+    let error = panel.ask(Claude, click()).answer().unwrap_err();
+    assert!(error.contains("not looked at the page"), "{error}");
+}
+
+#[test]
+fn a_look_at_another_tab_does_not_lead_an_agent_to_the_one_in_front() {
+    let pages = ["https://in-front.test/", "https://read.test/"];
+    let mut panel = Panel::with(&pages);
+    let read = panel.id(1);
+    let select = panel.ask(Claude, Task::SelectTab { tab: read });
+    assert!(select.answer().is_ok());
+    let look = panel.ask(Claude, Task::Inspect);
+    assert!(
+        panel
+            .ask(Claude, open("https://its.test/"))
+            .answer()
+            .is_ok()
+    );
+    panel.dock.close(0, 2);
+    panel.dock.panes[0].active = 0;
+    let goes = || Task::Navigate {
+        url: "https://goes-on.test/".into(),
+    };
+    let error = panel.ask(Claude, goes()).answer().unwrap_err();
+    assert!(error.contains("Your tab is closed"), "{error}");
+    panel.play(1, json!({"text":"hello"}));
+    assert!(look.answer().is_ok());
+    let error = panel.ask(Claude, goes()).answer().unwrap_err();
+    assert!(error.contains("Your tab is closed"), "{error}");
+}
+
+#[test]
 fn an_agent_without_a_tab_gets_none_by_asking_in_vain() {
     let url = "https://asks-in-vain.test/";
     let gone = 9_999_999;
-    for case in 0..4 {
+    for case in 0..8 {
         let mut panel = Panel::with(&["https://of-the-user.test/"]);
+        // What it saw here before says nothing of what it wants now.
+        let look = panel.ask(Claude, Task::Inspect);
+        panel.play(0, json!({"text":"hello"}));
+        assert!(look.answer().is_ok());
+        panel.tab(0).let_go();
         assert!(panel.ask(Claude, open(url)).answer().is_ok());
         panel.dock.close(0, 1);
         match case {
@@ -652,12 +748,41 @@ fn an_agent_without_a_tab_gets_none_by_asking_in_vain() {
                 let select = panel.ask(Claude, Task::SelectTab { tab: gone });
                 assert!(select.answer().is_err());
             }
-            _ => {
+            3 => {
                 // It took its call back before its turn came.
                 let other = panel.ask(Codex, click());
                 panel.ask(Claude, Task::Inspect).cancel();
                 panel.tab(0).refuse_all("");
                 assert!(other.answer().is_err());
+                panel.tab(0).let_go();
+            }
+            // It asks for a look, and gets none.
+            4 => {
+                panel.desk.sessions[0].order.profiles[0].mode = "manual".into();
+                let look = panel.ask(Claude, Task::Screenshot);
+                let (_, question) = panel.questions.remove(0);
+                question.respond(interaction::Reply::Decline);
+                panel.frame();
+                assert!(look.answer().unwrap_err().contains("declined"));
+                panel.desk.sessions[0].order.profiles[0].mode = FREE[0].into();
+            }
+            5 => {
+                panel.tab(0).annotate_now();
+                let look = panel.ask(Claude, Task::Inspect);
+                assert!(look.answer().unwrap_err().contains("annotating"));
+                panel.send(0, Event::Screenshot(0, Err("no picture".into())));
+            }
+            6 => {
+                let look = panel.ask(Claude, Task::Inspect);
+                panel.play(0, json!({"error":"no page"}));
+                assert!(look.answer().is_err());
+                panel.tab(0).let_go();
+            }
+            _ => {
+                let look = panel.ask(Claude, Task::Inspect);
+                panel.tab(0).refuse_all("no answer");
+                panel.frame();
+                assert!(look.answer().is_err());
                 panel.tab(0).let_go();
             }
         }
@@ -798,4 +923,126 @@ fn a_page_behind_another_can_be_read_and_never_used() {
     assert!(panel.ask(Claude, Task::Inspect).answer().is_err());
     assert!(shared::may_touch(Some(&site), Page::Clean).is_err());
     shared::let_in_again(&site, true);
+}
+
+/// The user goes elsewhere in a tab that an agent knows, or the other agent does.
+#[test]
+fn an_agent_uses_only_a_page_that_it_has_looked_at_or_opened() {
+    let (known, other) = ("https://known.test/a", "https://known.test/b");
+    let on_page = || {
+        let selector = String::from("#go");
+        let text = "hello".into();
+        let scroll = Task::Scroll { x: 0, y: 1 };
+        [click(), Task::Type { selector, text }, scroll]
+    };
+    let comes = |panel: &mut Panel, source: &str| {
+        panel.send(0, Event::Loading(true));
+        panel.send(0, Event::Source(source.into()));
+        panel.send(0, Event::Opened(source.into()));
+        panel.send(0, Event::Watch { password: false });
+        panel.send(0, Event::Loading(false));
+    };
+    let looks = |panel: &mut Panel, p| {
+        let look = panel.ask(p, Task::Inspect);
+        if let Some((_, question)) = panel.questions.pop() {
+            question.respond(interaction::Reply::Approve);
+            panel.frame();
+        }
+        panel.play(0, json!({"text":"hello"}));
+        assert!(look.answer().is_ok());
+    };
+    let refused = |panel: &mut Panel, p, case: &str| {
+        for action in on_page() {
+            let error = panel.ask(p, action).answer().unwrap_err();
+            assert!(error.contains("not looked at the page"), "{case}: {error}");
+        }
+        assert!(panel.questions.is_empty(), "{case}");
+    };
+    for (n, mode) in [(0, FREE[0]), (1, FREE[1]), (0, "manual")] {
+        let p = BOTH[n];
+        for case in [
+            "address",
+            "click",
+            "later",
+            "swipe",
+            "in place",
+            "the other",
+            "shared again",
+        ] {
+            let mut panel = Panel::with(&[known]);
+            panel.desk.sessions[0].order.profiles[n].mode = mode.into();
+            looks(&mut panel, p);
+            // A page that goes elsewhere by itself is still the one it knows.
+            comes(&mut panel, "https://known.test/c");
+            let runs = panel.ask(p, click());
+            assert!(runs.waiting(), "{case}");
+            panel.tab(0).refuse_all("");
+            panel.questions.clear();
+            match case {
+                "address" => panel.tab(0).open_by_user(other),
+                "click" | "in place" => panel.send(0, Event::Used),
+                "swipe" => {
+                    #[cfg(target_os = "macos")]
+                    panel.send(0, Event::History);
+                    #[cfg(not(target_os = "macos"))]
+                    panel.send(0, Event::Used);
+                }
+                "later" => {
+                    panel.tab(0).let_go();
+                    panel.send(0, Event::Used);
+                }
+                "the other" => {
+                    panel.tab(0).let_go();
+                    let q = BOTH[1 - n];
+                    let click = panel.ask(q, click());
+                    panel.play(0, json!({"clicked":true}));
+                    assert!(click.answer().is_ok());
+                }
+                _ => {
+                    panel.dock.panes[0].tabs.clear();
+                    panel.dock.unknown_browser(known);
+                    let id = panel.id(0);
+                    panel.dock.grant.as_mut().unwrap().share = Share::starting_in(id);
+                }
+            }
+            // What the user did leaves the same page there.
+            if !["address", "shared again"].contains(&case) {
+                panel.tab(0).let_go();
+                assert!(panel.ask(p, click()).waiting(), "{case}");
+                panel.tab(0).refuse_all("");
+                panel.questions.clear();
+            }
+            match case {
+                "in place" => panel.send(0, Event::Source(other.into())),
+                "shared again" => {}
+                _ => comes(&mut panel, other),
+            }
+            panel.tab(0).let_go();
+            refused(&mut panel, p, case);
+            looks(&mut panel, p);
+            assert!(panel.ask(p, click()).waiting(), "{case}");
+        }
+    }
+    // A page that it opens is known once it is there, unless the user was faster.
+    for by_user in [false, true] {
+        let mut panel = Panel::with(&[known]);
+        panel.tab(0).open_by_user(other);
+        comes(&mut panel, other);
+        refused(&mut panel, Claude, "before");
+        let url = "https://known.test/d";
+        let go = panel.ask(Claude, Task::Navigate { url: url.into() });
+        assert!(go.answer().is_ok());
+        // The user stays on the page before, or its site cannot be reached.
+        refused(&mut panel, Claude, "on the way");
+        if by_user {
+            panel.send(0, Event::Used);
+            panel.tab(0).let_go();
+        }
+        comes(&mut panel, url);
+        if by_user {
+            refused(&mut panel, Claude, "the user was there");
+        } else {
+            assert!(panel.ask(Claude, click()).waiting());
+        }
+    }
 }

@@ -18,8 +18,8 @@ use crate::shared::{
 use crate::store::SearchEngine;
 use crate::ui::motion::glide::Glide;
 use crate::ui::webview::{self as native, Ask, Event, Seen, Shield, WebView};
-use bar::Hold;
 pub(super) use bar::acts;
+use bar::{Hold, Knows};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -339,6 +339,10 @@ fn a_focused_address_follows_the_page_until_it_is_edited() {
     // Clicking a link in the native view leaves egui's focus in the field.
     tab.moved("https://example.org/next".into(), true);
     assert_eq!(tab.address, "https://example.org/next");
+    // An agent opens a page, and the site sends it on.
+    tab.coming("https://example.org/short".into());
+    tab.moved("https://example.org/long".into(), true);
+    assert_eq!(tab.address, "https://example.org/long");
     tab.address = "docs.rs".into();
     tab.moved("https://example.org/last".into(), true);
     assert_eq!(tab.address, "docs.rs");
@@ -456,6 +460,8 @@ pub(super) struct Browser {
     settings_open: bool,
     settings_reset: bool,
     address: String,
+    /// What initd put in the address field last. Anything else is from the user.
+    given: String,
     source: String,
     copied_until: f64,
     title: String,
@@ -505,6 +511,10 @@ pub(super) struct Browser {
     pub(super) paused: bool,
     /// The user has used this tab.
     pub(super) touched: bool,
+    /// What each agent knows of the page here.
+    knows: [Knows; 2],
+    /// An agent has just got the page, or what it asks.
+    looked: [bool; 2],
     /// The user is typing an address or an answer above the page.
     writes: bool,
     /// An agent asked for this tab, and no page is on its way yet.
@@ -548,6 +558,7 @@ impl Browser {
             settings_open: false,
             settings_reset: false,
             focus: address.is_empty(),
+            given: address.clone(),
             address,
             source: String::new(),
             copied_until: 0.,
@@ -582,6 +593,8 @@ impl Browser {
             hold: None,
             paused: false,
             touched: false,
+            knows: [Knows::Nothing; 2],
+            looked: [false; 2],
             writes: false,
             fresh: false,
             first: None,
@@ -798,10 +811,15 @@ impl Browser {
     }
     fn moved(&mut self, source: String, editing_address: bool) {
         self.reset_page();
-        if !editing_address || self.address == self.source {
-            self.address = source.clone();
+        self.knows = self.knows.map(Knows::on_another_page);
+        if !editing_address || self.address == self.given {
+            self.gives(source.clone());
         }
         self.source = source;
+    }
+    fn gives(&mut self, address: String) {
+        self.given.clone_from(&address);
+        self.address = address;
     }
     fn events(&mut self, ctx: &Context, editing_address: bool) -> Option<Action> {
         while let Some(event) = self.view.as_mut().and_then(WebView::poll) {
@@ -816,6 +834,7 @@ impl Browser {
             Event::Ready => self.ready = true,
             Event::Opened(address) => {
                 self.reset_page();
+                self.knows = self.knows.map(Knows::on_another_page).map(Knows::opened);
                 self.opened = address;
                 self.framed.clear();
                 self.page = Page::Unknown;
@@ -867,6 +886,8 @@ impl Browser {
             Event::Dialog(dialog) => self.asks(dialog),
             Event::Answered(id) => self.dialog_over(id),
             Event::Used => self.take_over(),
+            #[cfg(target_os = "macos")]
+            Event::History => self.used_by(None),
             Event::Close => self.closes = true,
             Event::Shortcut('l') => self.focus_address(),
             Event::Shortcut('w') => return Some(Action::Close),
@@ -1072,7 +1093,7 @@ impl Browser {
     }
     /// The same, or an address. One that is only selected loses nothing.
     pub(super) fn writes(&self, ctx: &Context) -> bool {
-        let address = self.address != self.source;
+        let address = self.address != self.given;
         self.answering(ctx) || address && ctx.memory(|m| m.has_focus(edit_id(self.id)))
     }
     pub(super) fn may_close(&self) -> bool {
@@ -1132,7 +1153,7 @@ impl Browser {
     fn say(&mut self, id: u64, said: native::Said) {
         let leaves = |open: &ask::Open| matches!(open.dialog.ask, Ask::Leave { .. });
         if self.dialogs.first().is_some_and(leaves) && matches!(said, native::Said::No) {
-            self.address = self.source.clone();
+            self.gives(self.source.clone());
         }
         #[cfg(test)]
         self.said.push((
@@ -1327,12 +1348,16 @@ impl Browser {
                 };
                 self.start(run, next);
             }
-            Step::CheckAgain(_, result) => self.finished(run.request, &run.agent, result),
+            Step::CheckAgain(_, result) => {
+                self.learns(run.agent.provider);
+                self.finished(run.request, &run.agent, result);
+            }
             _ => {}
         }
     }
     /// Hands over a result, with what the agent has to know about the page.
     fn finished(&mut self, request: Request, agent: &Agent, result: Reply<String>) {
+        self.looked[agent.provider as usize] |= result.is_ok();
         // There is no room for words beside a picture. The next result has them.
         let picture = matches!(request.action, Task::Screenshot) && self.blocking().is_none();
         let result = result.map(|mut text| {
@@ -1398,7 +1423,7 @@ impl Browser {
     fn coming(&mut self, dest: String) {
         self.reset_page();
         self.error.clear();
-        self.address = dest;
+        self.gives(dest);
     }
 
     /// Goes on with what an agent does here. Runs in every frame, also while
@@ -1620,6 +1645,9 @@ impl Browser {
                 let told = self.told(agent, false).unwrap_or_else(|e| e);
                 Some(format!("Nothing was done.\n{told}"))
             }
+            Task::Click { .. } | Task::Type { .. } | Task::Scroll { .. } => {
+                self.not_known(agent.provider)
+            }
             _ => None,
         })
     }
@@ -1806,6 +1834,7 @@ impl Browser {
         self.stopped = None;
         let p = agent.provider;
         self.takes(p, &request.action, "");
+        self.knows[p as usize] = self.knows[p as usize].on_the_way();
         self.before_agent();
         match &self.view {
             Some(view) => view.open_for(agent, request.process(), &dest),
@@ -2352,7 +2381,7 @@ impl Browser {
             self.settings_open = false;
         }
         if self.settings_open {
-            self.dialog(ui, f32::INFINITY);
+            self.dialog(ui, ui.available_height());
             if !self.settings(ui, app, granted) {
                 return None;
             }
@@ -2491,6 +2520,13 @@ impl Browser {
     pub(super) fn send(&mut self, ctx: &Context, event: Event) {
         assert!(self.event(ctx, event, false).is_none());
     }
+    pub(super) fn type_address(&mut self, words: &str) {
+        self.address = words.into();
+    }
+    /// While the address has the focus.
+    pub(super) fn send_while_selected(&mut self, ctx: &Context, event: Event) {
+        assert!(self.event(ctx, event, true).is_none());
+    }
     pub(super) fn open_by_user(&mut self, address: &str) {
         self.navigate(Ok(address.into()));
     }
@@ -2524,8 +2560,17 @@ impl Dock {
         browser.ready = true;
         browser.source = source.into();
         browser.page = Page::Clean;
+        // As if both agents had looked at it.
+        browser.knows = [Knows::Page; 2];
         self.open = true;
         self.add(0, None, Kind::Browser(Box::new(browser)));
+    }
+    /// One that no agent has looked at.
+    pub(super) fn unknown_browser(&mut self, source: &str) {
+        self.loaded_browser(source);
+        if let Some(browser) = self.panes[0].tabs.last_mut().and_then(Tool::browser) {
+            browser.knows = [Knows::Nothing; 2];
+        }
     }
     /// The same page in a pane of its own, and which one has the keyboard.
     pub(in crate::ui) fn beside(&mut self, source: &str) {

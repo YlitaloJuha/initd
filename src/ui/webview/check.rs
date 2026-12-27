@@ -222,13 +222,7 @@ impl Lab {
                 }
             }
             ensure!(Instant::now() < end, "Timed out: {what}");
-            // SAFETY: this is the main thread and nothing else runs its loop.
-            unsafe {
-                let turn: Retained<AnyObject> =
-                    msg_send![class!(NSDate), dateWithTimeIntervalSinceNow: 0.01_f64];
-                let main: Retained<AnyObject> = msg_send![class!(NSRunLoop), mainRunLoop];
-                let _: () = msg_send![&main, runUntilDate: &*turn];
-            }
+            turn();
         }
     }
     /// Runs the main loop until something is so, or for a long time.
@@ -901,6 +895,17 @@ fn keyboard(lab: &mut Lab) -> Result<()> {
     Ok(())
 }
 
+/// Lets WebKit work for a moment.
+fn turn() {
+    // SAFETY: this is the main thread and nothing else runs its loop.
+    unsafe {
+        let turn: Retained<AnyObject> =
+            msg_send![class!(NSDate), dateWithTimeIntervalSinceNow: 0.01_f64];
+        let main: Retained<AnyObject> = msg_send![class!(NSRunLoop), mainRunLoop];
+        let _: () = msg_send![&main, runUntilDate: &*turn];
+    }
+}
+
 pub(crate) fn run() -> Result<()> {
     let dir = tempfile::tempdir()?;
     ensure!(
@@ -1204,7 +1209,10 @@ pub(crate) fn run() -> Result<()> {
     fn held(view: &WebView) -> &std::cell::Cell<bool> {
         &view.delegate.ivars().held
     }
-    crate::ui::dock::check_tab(view, &address, held, parent, dir.path())
+    fn watched(view: &WebView) -> &std::cell::Cell<bool> {
+        &view.delegate.ivars().watched
+    }
+    crate::ui::dock::check_tab(view, &address, held, watched, turn, parent, dir.path())
         .context("A tab with a web view")?;
 
     let view = WebView::new(parent, dir.path(), Default::default(), true)?;

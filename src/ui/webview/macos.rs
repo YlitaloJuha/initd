@@ -34,10 +34,10 @@ use objc2_foundation::{
 };
 use objc2_web_kit::{
     WKContentRuleList, WKContentWorld, WKFrameInfo, WKMediaCaptureType, WKNavigation,
-    WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKOpenPanelParameters,
-    WKPermissionDecision, WKScriptMessage, WKScriptMessageHandler, WKSecurityOrigin, WKUIDelegate,
-    WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView,
-    WKWebViewConfiguration, WKWebsiteDataStore,
+    WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationType,
+    WKOpenPanelParameters, WKPermissionDecision, WKScriptMessage, WKScriptMessageHandler,
+    WKSecurityOrigin, WKUIDelegate, WKUserContentController, WKUserScript,
+    WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -420,6 +420,8 @@ define_class!(
             }
             if allowed && embedded {
                 state.framed(&address);
+            } else if unsafe { action.navigationType() } == WKNavigationType::BackForward {
+                state.send(Event::History);
             }
             if allowed && frame.is_some() {
                 if embedded {

@@ -162,6 +162,9 @@ pub(super) enum Event {
     Answered(u64),
     /// The user clicked or typed in the page while an agent used it.
     Used,
+    /// The tab goes back or forward, maybe because the user swiped in the page.
+    #[cfg(target_os = "macos")]
+    History,
     /// The page agrees that its tab closes.
     #[cfg_attr(windows, expect(dead_code))]
     Close,

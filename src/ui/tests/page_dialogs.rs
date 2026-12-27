@@ -193,6 +193,70 @@ fn a_page_gets_no_keyboard_while_the_user_writes_in_its_question() -> Result<()>
     Ok(())
 }
 
+/// In a low pane the title, the text and the fields scroll above the answers.
+#[test]
+fn a_question_in_a_low_pane_shows_its_answers_and_the_field_that_has_the_keyboard() -> Result<()> {
+    let site = "https://low-pane.test";
+    let sign = Ask::SignIn {
+        secure: false,
+        again: true,
+    };
+    let prompt = Ask::Prompt {
+        default: String::new(),
+    };
+    let long = "many words ".repeat(180);
+    for size in [[790, 570], [1100, 720], [1500, 720]] {
+        for (ask, fields, yes) in [
+            (&sign, &["Name", "Password"][..], "Sign in"),
+            (&prompt, &["Answer"], "OK"),
+        ] {
+            for (settings, text) in [(false, &*long), (true, &long), (false, "Short")] {
+                let case = format!("{size:?} {yes} {settings} {}", text.len());
+                let (_dir, mut app, ctx) = app()?;
+                ctx.enable_accesskit();
+                app.dock.loaded_browser(site);
+                let out = settled(&mut app, &ctx, size, 0.);
+                if settings {
+                    click(&mut app, &ctx, size, button_pos(&out, "Browser settings"));
+                }
+                app.dock.beside("https://below.test");
+                app.dock.select_pane(0);
+                app.dock
+                    .browser_event(&ctx, dialog(2, ask.clone(), text, site));
+                let out = later(&mut app, &ctx, size);
+                for name in ["Cancel", yes] {
+                    // A second pane has no question, so these are its own.
+                    let seen = out.shapes.iter().any(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text() == name => {
+                            s.clip_rect.contains_rect(t.visual_bounding_rect())
+                        }
+                        _ => false,
+                    });
+                    assert!(seen, "{case}: {name}");
+                }
+                for name in fields {
+                    let field = egui::Id::new(("page dialog", 2_u64)).with(name);
+                    for tabs in 0.. {
+                        assert!(tabs < 80, "{case}: Tab does not get to {name}");
+                        let t = ctx.input(|i| i.time);
+                        frame(&mut app, &ctx, size, t + 0.1, vec![key(Key::Tab)]);
+                        if ctx.memory(|m| m.has_focus(field)) {
+                            break;
+                        }
+                    }
+                    for _ in 0..8 {
+                        let t = ctx.input(|i| i.time);
+                        render(&mut app, &ctx, size, t + 0.1);
+                    }
+                    let seen = ctx.read_response(field).context("no field")?.interact_rect;
+                    assert!(seen.height() > 15., "{case}: {name} {seen}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn a_dialog_waits_in_its_tab_and_the_tab_says_so() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
