@@ -517,6 +517,9 @@ pub(super) struct Browser {
     pub(super) touched: bool,
     /// What each agent knows of the page here.
     knows: [Knows; 2],
+    /// The address when a page opened or an agent looked. A page can change it
+    /// without a new one.
+    known_at: String,
     /// An agent has just got the page, or what it asks.
     looked: [bool; 2],
     /// The user is typing an address or an answer above the page.
@@ -600,6 +603,7 @@ impl Browser {
             paused: false,
             touched: false,
             knows: [Knows::Nothing; 2],
+            known_at: String::new(),
             looked: [false; 2],
             writes: false,
             fresh: false,
@@ -840,9 +844,10 @@ impl Browser {
             Event::Ready => self.ready = true,
             Event::Opened(address) => {
                 self.reset_page();
-                let same = address == self.opened;
+                let same = address == self.known_at;
                 let knows = self.knows.map(Knows::on_another_page);
                 self.knows = knows.map(|knows| knows.opened(same));
+                self.known_at.clone_from(&address);
                 self.opened = address;
                 self.tried = None;
                 self.framed.clear();

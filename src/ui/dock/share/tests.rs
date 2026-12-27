@@ -1111,6 +1111,16 @@ fn an_agent_looks_again_after_a_page_went_elsewhere_by_itself() {
         }
         panel.send(0, Event::Source(at("a#part")));
         assert_eq!(done(&mut panel, p, scroll()), Ok(()));
+        // What it has seen is the place where the page is now, and not the one
+        // where it began.
+        panel.send(0, Event::Source(at("inside")));
+        assert_eq!(done(&mut panel, p, Task::Inspect), Ok(()));
+        comes(&mut panel, "a");
+        looks_first(&mut panel, p, "back where the page began");
+        panel.send(0, Event::Source(at("inside")));
+        assert_eq!(done(&mut panel, p, Task::Inspect), Ok(()));
+        comes(&mut panel, "inside");
+        assert_eq!(done(&mut panel, p, scroll()), Ok(()));
         comes(&mut panel, "b");
         looks_first(&mut panel, p, "after a look");
 

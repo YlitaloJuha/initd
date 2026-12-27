@@ -225,6 +225,7 @@ impl Browser {
     /// The agent has seen the page as it is now.
     pub(super) fn learns(&mut self, p: Provider) {
         self.knows[p as usize] = Knows::Page;
+        self.known_at.clone_from(&self.source);
         // The next page can be one of the user.
         if let Some(view) = &self.view {
             view.tell_use();
