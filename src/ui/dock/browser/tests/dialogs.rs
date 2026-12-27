@@ -154,7 +154,7 @@ fn what_the_user_answers_is_about_this_tab_and_page() {
         (native::Said::No, from),
         (native::Said::Yes, "https://goes-to.test/"),
     ] {
-        tab.browser.address = "https://goes-to.test/".into();
+        tab.browser.gives("https://goes-to.test/".into());
         tab.browser.touched = false;
         tab.send(shown(1, Ask::Leave { closes: false }, "", from));
         tab.browser.answer(Choice::Say(said));

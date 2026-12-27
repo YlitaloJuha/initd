@@ -205,6 +205,36 @@ fn no_tab_comes_while_the_user_answers_a_page() {
     }
 }
 
+/// The page asks whether it may be left. An agent may answer that too.
+#[test]
+fn staying_on_a_page_keeps_the_address_that_the_user_types() {
+    let page = "https://stays.test/a";
+    for typed in [None, Some("docs.rs")] {
+        let mut panel = Panel::with(&[page]);
+        let url = "https://stays.test/b".into();
+        let go = panel.ask(Claude, Task::Navigate { url });
+        assert!(go.answer().is_ok());
+        let dialog = Shown {
+            id: 1,
+            ask: Kindly::Leave { closes: false },
+            text: String::new(),
+            from: page.into(),
+            again: false,
+        };
+        panel.send(0, Event::Dialog(dialog));
+        if let Some(words) = typed {
+            panel.tab(0).type_address(words);
+        }
+        let stay = Task::AnswerDialog {
+            dialog: 1,
+            accept: false,
+            text: None,
+        };
+        assert!(panel.ask(Claude, stay).answer().is_ok());
+        assert_eq!(panel.tab(0).in_address_field(), typed.unwrap_or(page));
+    }
+}
+
 #[test]
 fn no_tab_comes_while_the_user_marks_a_page() {
     let mut png = std::io::Cursor::new(vec![]);

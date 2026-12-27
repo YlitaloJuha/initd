@@ -1155,7 +1155,10 @@ impl Browser {
     fn say(&mut self, id: u64, said: native::Said) {
         let leaves = |open: &ask::Open| matches!(open.dialog.ask, Ask::Leave { .. });
         if self.dialogs.first().is_some_and(leaves) && matches!(said, native::Said::No) {
-            self.gives(self.source.clone());
+            // The user may be typing the next address already.
+            if self.address == self.given {
+                self.gives(self.source.clone());
+            }
         }
         #[cfg(test)]
         self.said.push((
@@ -2524,6 +2527,9 @@ impl Browser {
     }
     pub(super) fn type_address(&mut self, words: &str) {
         self.address = words.into();
+    }
+    pub(super) fn in_address_field(&self) -> &str {
+        &self.address
     }
     /// While the address has the focus.
     pub(super) fn send_while_selected(&mut self, ctx: &Context, event: Event) {
