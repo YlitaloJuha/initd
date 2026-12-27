@@ -150,6 +150,31 @@ fn knows(
     there(&mut tab, "?sent-on")?;
     ensure!(refused(&mut tab), "the user went back");
 
+    // The tests of the panel take the order of these events for granted. A load
+    // ends before its error, and one of a place in the page ends too.
+    let ends = |tab: &mut Browser, what: &str, over: fn(&Browser) -> bool| -> anyhow::Result<()> {
+        let late = Instant::now() + Duration::from_secs(20);
+        while tab.loading || !over(tab) {
+            ensure!(Instant::now() < late, "{what} did not end");
+            turn();
+            let _ = tab.events(&ctx, false);
+        }
+        Ok(())
+    };
+    tab.address = "127.0.0.1:1".into();
+    tab.navigate(Ok("http://127.0.0.1:1/".into()));
+    ends(&mut tab, "an address", |tab| !tab.error.is_empty())?;
+    ensure!(tab.address == "127.0.0.1:1", "it is gone: {}", tab.address);
+    if let Some(view) = &tab.view {
+        view.reload();
+    }
+    ends(&mut tab, "a reload", |tab| tab.error.is_empty())?;
+    ensure!(tab.address == tab.source, "it stays: {}", tab.address);
+    let place = format!("{}#place", tab.source);
+    go(&mut tab, &place);
+    ends(&mut tab, "a place", |tab| tab.knows[0] != Knows::Next)?;
+    ensure!(tab.source == place && refused(&mut tab), "a place is known");
+
     // An agent may read while the user has the tab, and then they go on there.
     let waits = |tab: &Browser| tab.view.as_ref().is_some_and(|view| watched(view).take());
     waits(&tab);

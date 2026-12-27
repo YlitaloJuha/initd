@@ -1132,17 +1132,18 @@ fn an_address_that_does_not_open_stays_for_the_user_to_correct() {
     tab.browser.address = "example.test".into();
     tab.browser
         .event(&tab.ctx, Event::Source(page.into()), true);
+    tab.send(Event::Loading(false));
     tab.send(Event::Error("No such host".into()));
     assert_eq!(tab.browser.address, "example.test");
 
     // What failed later was not from the user.
     opens(&mut tab, "exmaple.test");
     tab.open(dest);
-    tab.send(Event::Error("The frame did not load".into()));
+    tab.send(Event::Loading(false));
+    tab.send(Event::Error("The connection was lost".into()));
     assert_eq!(tab.browser.address, dest);
     opens(&mut tab, "exmaple.test");
     let url = "https://typed.test/c".to_owned();
-    tab.send(Event::Loading(false));
     tab.send(CLEAN);
     let _asked = tab.allow(Task::Navigate { url });
     fails(&mut tab);

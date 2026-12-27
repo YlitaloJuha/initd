@@ -1160,6 +1160,40 @@ fn an_agent_looks_again_after_a_page_went_elsewhere_by_itself() {
             comes(&mut panel, path);
         }
         clicks(&mut panel, p, "its click led there");
+        // So do a text and an answer that it gives after a look.
+        assert_eq!(done(&mut panel, p, Task::Inspect), Ok(()));
+        let (selector, text) = ("#go".into(), "x".into());
+        assert_eq!(done(&mut panel, p, Task::Type { selector, text }), Ok(()));
+        comes(&mut panel, "typed");
+        clicks(&mut panel, p, "its text led there");
+        assert_eq!(done(&mut panel, p, Task::Inspect), Ok(()));
+        let ask = Kindly::Confirm;
+        let (text, from) = (String::new(), at("typed"));
+        let (id, again) = (1, false);
+        let asks = Shown {
+            id,
+            ask,
+            text,
+            from,
+            again,
+        };
+        panel.send(0, Event::Dialog(asks));
+        let (dialog, accept, text) = (1, true, None);
+        let answers = Task::AnswerDialog {
+            dialog,
+            accept,
+            text,
+        };
+        assert_eq!(done(&mut panel, p, answers), Ok(()));
+        comes(&mut panel, "answered");
+        clicks(&mut panel, p, "its answer led there");
+        // Once the user has done something in the page, it can be from them.
+        panel.send(0, Event::Used);
+        panel.tab(0).let_go();
+        clicks(&mut panel, p, "the user pressed something there");
+        comes(&mut panel, "of-the-user");
+        looks_first(&mut panel, p, "a page after a press of the user");
+        clicks(&mut panel, p, "it has looked at that one");
         let url = at("e");
         assert_eq!(done(&mut panel, p, Task::Navigate { url }), Ok(()));
         for path in ["e", "f"] {
@@ -1170,6 +1204,9 @@ fn an_agent_looks_again_after_a_page_went_elsewhere_by_itself() {
         // Much later, the page does it alone.
         panel.tab(0).long_ago();
         clicks(&mut panel, p, "the page is still there");
+        panel.tab(0).long_ago();
+        comes(&mut panel, "f");
+        clicks(&mut panel, p, "the page has loaded itself again");
         panel.tab(0).long_ago();
         comes(&mut panel, "g");
         looks_first(&mut panel, p, "long after a click");
