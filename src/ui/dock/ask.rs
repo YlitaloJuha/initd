@@ -238,6 +238,10 @@ impl Open {
                         .desired_width(f32::INFINITY);
                     let edit = ui.add(edit);
                     art::field_name(&edit, name);
+                    // Tab can lead to one that is scrolled out of sight.
+                    if edit.gained_focus() {
+                        edit.scroll_to_me(None);
+                    }
                     enter |= edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 };
                 match self.dialog.ask {
