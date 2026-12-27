@@ -21,6 +21,7 @@ pub(in crate::ui) fn run(
 ) -> anyhow::Result<()> {
     opens_from(address, held, parent, dir)?;
     knows(address, watched, turn, parent, dir)?;
+    loads_again(address, turn, parent, dir)?;
     let mut tab = Browser::new(String::new());
     tab.ready = true;
     keyboard(&mut tab, view, held)?;
@@ -184,6 +185,45 @@ fn knows(
     // An agent goes on in a page where the user has pressed something before.
     tab.takes(Provider::Claude, &asks, "");
     ensure!(waits(&tab), "nothing would say that the user takes over");
+    Ok(())
+}
+
+/// The first address of a tab did not open, as with a server that starts later.
+fn loads_again(
+    address: &str,
+    turn: fn(),
+    parent: isize,
+    dir: &std::path::Path,
+) -> anyhow::Result<()> {
+    let ctx = Context::default();
+    let mut desk = crate::store::Desk {
+        session_cookies: true,
+        ..Default::default()
+    };
+    desk.blocking.on = false;
+    let rests = |tab: &mut Browser| -> anyhow::Result<()> {
+        let late = Instant::now() + Duration::from_secs(20);
+        while tab.loading || tab.error.is_empty() && tab.opened.is_empty() {
+            ensure!(Instant::now() < late, "nothing came: {}", tab.source);
+            turn();
+            let _ = tab.events(&ctx, false);
+        }
+        Ok(())
+    };
+    let mut tab = Browser::new("127.0.0.1:1".into());
+    tab.make_view(parent, &ctx, &desk, dir);
+    rests(&mut tab)?;
+    tab.load_again();
+    ensure!(tab.error.is_empty(), "Reload does nothing: {}", tab.error);
+    rests(&mut tab)?;
+    ensure!(!tab.error.is_empty(), "it cannot open");
+    ensure!(tab.address == "127.0.0.1:1", "it is gone: {}", tab.address);
+    // The server is there now.
+    tab.source = address.into();
+    tab.load_again();
+    rests(&mut tab)?;
+    ensure!(tab.opened == address, "it did not open: {}", tab.opened);
+    ensure!(tab.address == address, "it names {}", tab.address);
     Ok(())
 }
 

@@ -1980,16 +1980,24 @@ impl Browser {
         };
         ui.add_enabled_ui(self.loading || !self.source.is_empty(), |ui| {
             if tool(ui, icon, None, c.muted, hint).clicked() {
-                self.take_over();
-                self.lead_ends();
-                self.tried = None;
-                match &self.view {
-                    Some(view) if self.loading => view.stop(),
-                    Some(view) => view.reload(),
-                    None => {}
-                }
+                self.load_again();
             }
         });
+    }
+    /// Loads the page again, or stops the one on its way.
+    fn load_again(&mut self) {
+        // WebKit has nothing to load again where no page has opened yet.
+        if self.opened.is_empty() && !self.loading {
+            return self.navigate(Ok(self.source.clone()));
+        }
+        self.take_over();
+        self.lead_ends();
+        self.tried = None;
+        match &self.view {
+            Some(view) if self.loading => view.stop(),
+            Some(view) => view.reload(),
+            None => {}
+        }
     }
 
     fn address(
