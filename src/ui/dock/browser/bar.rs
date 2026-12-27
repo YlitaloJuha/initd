@@ -191,6 +191,10 @@ impl Browser {
             view.tell_use();
         }
     }
+    /// Whether this agent has got the page, or what it asks, since the last call.
+    pub(in crate::ui::dock) fn just_looked(&mut self, p: Provider) -> bool {
+        std::mem::take(&mut self.looked[p as usize])
+    }
     /// Why this agent may not use the page now.
     pub(super) fn not_known(&self, p: Provider) -> Option<String> {
         matches!(self.knows[p as usize], Knows::Nothing | Knows::Next).then(|| UNKNOWN.to_owned())

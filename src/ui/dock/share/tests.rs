@@ -642,10 +642,45 @@ fn an_agent_whose_tab_was_closed_looks_at_the_one_in_front_and_goes_on_there() {
 }
 
 #[test]
+fn an_agent_whose_tab_was_closed_may_answer_the_page_in_front_once_it_has_heard_it() {
+    let from = "https://asks-in-front.test";
+    let mut panel = Panel::with(&[from]);
+    let opened = panel.ask(Claude, open("https://goes-away.test/"));
+    assert!(opened.answer().is_ok());
+    panel.dock.close(0, 1);
+    let dialog = Shown {
+        id: 1,
+        ask: Kindly::Confirm,
+        text: "Go on?".into(),
+        from: from.into(),
+        again: false,
+    };
+    panel.send(0, Event::Dialog(dialog));
+    let answer = || Task::AnswerDialog {
+        dialog: 1,
+        accept: true,
+        text: None,
+    };
+    let error = panel.ask(Claude, answer()).answer().unwrap_err();
+    assert!(error.contains("Your tab is closed"), "{error}");
+    let look = panel.ask(Claude, Task::Inspect).answer().unwrap();
+    assert!(look.contains("Go on?"));
+    let answered = panel.ask(Claude, answer()).answer();
+    assert!(answered.unwrap().contains("is answered"));
+    // It has not seen the page behind the question.
+    panel.tab(0).open_by_user(from);
+    panel.send(0, Event::Opened(from.into()));
+    panel.send(0, Event::Watch { password: false });
+    panel.tab(0).let_go();
+    let error = panel.ask(Claude, click()).answer().unwrap_err();
+    assert!(error.contains("not looked at the page"), "{error}");
+}
+
+#[test]
 fn an_agent_without_a_tab_gets_none_by_asking_in_vain() {
     let url = "https://asks-in-vain.test/";
     let gone = 9_999_999;
-    for case in 0..4 {
+    for case in 0..7 {
         let mut panel = Panel::with(&["https://of-the-user.test/"]);
         assert!(panel.ask(Claude, open(url)).answer().is_ok());
         panel.dock.close(0, 1);
@@ -664,12 +699,35 @@ fn an_agent_without_a_tab_gets_none_by_asking_in_vain() {
                 let select = panel.ask(Claude, Task::SelectTab { tab: gone });
                 assert!(select.answer().is_err());
             }
-            _ => {
+            3 => {
                 // It took its call back before its turn came.
                 let other = panel.ask(Codex, click());
                 panel.ask(Claude, Task::Inspect).cancel();
                 panel.tab(0).refuse_all("");
                 assert!(other.answer().is_err());
+                panel.tab(0).let_go();
+            }
+            // It asks for a look, and gets none.
+            4 => {
+                panel.desk.sessions[0].order.profiles[0].mode = "manual".into();
+                let look = panel.ask(Claude, Task::Screenshot);
+                let (_, question) = panel.questions.remove(0);
+                question.respond(interaction::Reply::Decline);
+                panel.frame();
+                assert!(look.answer().unwrap_err().contains("declined"));
+                panel.desk.sessions[0].order.profiles[0].mode = FREE[0].into();
+            }
+            5 => {
+                panel.tab(0).annotate_now();
+                let look = panel.ask(Claude, Task::Inspect);
+                assert!(look.answer().unwrap_err().contains("annotating"));
+                panel.send(0, Event::Screenshot(0, Err("no picture".into())));
+            }
+            _ => {
+                let look = panel.ask(Claude, Task::Inspect);
+                panel.tab(0).refuse_all("no answer");
+                panel.frame();
+                assert!(look.answer().is_err());
                 panel.tab(0).let_go();
             }
         }

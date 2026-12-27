@@ -513,6 +513,8 @@ pub(super) struct Browser {
     pub(super) touched: bool,
     /// What each agent knows of the page here.
     knows: [Knows; 2],
+    /// An agent has just got the page, or what it asks.
+    looked: [bool; 2],
     /// The user is typing an address or an answer above the page.
     writes: bool,
     /// An agent asked for this tab, and no page is on its way yet.
@@ -592,6 +594,7 @@ impl Browser {
             paused: false,
             touched: false,
             knows: [Knows::Nothing; 2],
+            looked: [false; 2],
             writes: false,
             fresh: false,
             first: None,
@@ -1354,6 +1357,7 @@ impl Browser {
     }
     /// Hands over a result, with what the agent has to know about the page.
     fn finished(&mut self, request: Request, agent: &Agent, result: Reply<String>) {
+        self.looked[agent.provider as usize] |= result.is_ok() && !acts(&request.action);
         // There is no room for words beside a picture. The next result has them.
         let picture = matches!(request.action, Task::Screenshot) && self.blocking().is_none();
         let result = result.map(|mut text| {

@@ -155,7 +155,7 @@ impl Dock {
             ask: &mut |p, question| ask(index, p, question),
         };
         let parent = self.native_parent;
-        for (_, active, browser) in self.browsers() {
+        for (id, active, browser) in self.browsers() {
             scene.visible = panel && active;
             for p in BOTH {
                 if grant.share.is_stopped(p) {
@@ -163,6 +163,10 @@ impl Dock {
                 }
             }
             browser.tend(around.ctx, &mut scene);
+            for p in BOTH {
+                let side = &mut grant.share.0[p as usize];
+                side.lost &= !browser.just_looked(p) || side.tab != Some(id);
+            }
         }
         for p in BOTH {
             self.work(&mut grant.share, p, around, &mut scene);
@@ -255,7 +259,6 @@ impl Dock {
                 let Some(request) = side.waiting.pop_front() else {
                     return;
                 };
-                side.lost = false;
                 browser.request(request, scene);
                 continue;
             }
