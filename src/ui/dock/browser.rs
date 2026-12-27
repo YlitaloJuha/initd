@@ -464,6 +464,8 @@ pub(super) struct Browser {
     given: String,
     /// What the user opened last, until a page is there.
     tried: Option<String>,
+    /// The same once that is over without a page, until something else loads.
+    failed: Option<String>,
     source: String,
     copied_until: f64,
     title: String,
@@ -562,6 +564,7 @@ impl Browser {
             focus: address.is_empty(),
             given: address.clone(),
             tried: None,
+            failed: None,
             address,
             source: String::new(),
             copied_until: 0.,
@@ -867,8 +870,13 @@ impl Browser {
                 if start {
                     self.reset_page();
                     self.error.clear();
+                    let failed = self.failed.take();
+                    if !editing_address && failed.as_ref() == Some(&self.address) {
+                        self.gives(self.source.clone());
+                    }
                 } else {
                     self.keyboard_back();
+                    self.failed = self.tried.take();
                 }
             }
             Event::Title(s) => self.title = chrome::short(&s, 150),
@@ -902,8 +910,10 @@ impl Browser {
             Event::Error(e) => {
                 // The page before is still there. The user can correct what
                 // they typed, unless they have gone on.
-                if let Some(typed) = self.tried.take().filter(|_| self.address == self.given) {
-                    self.address = typed;
+                if let Some(typed) = &self.failed
+                    && self.address == self.given
+                {
+                    self.address.clone_from(typed);
                 }
                 self.knows = self.knows.map(Knows::failed);
                 self.loading = false;

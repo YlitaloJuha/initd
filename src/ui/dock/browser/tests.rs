@@ -1148,3 +1148,61 @@ fn an_address_that_does_not_open_stays_for_the_user_to_correct() {
     fails(&mut tab);
     assert_eq!(tab.browser.address, page);
 }
+
+/// A place in the page needs no new page, and the user may stay on it.
+#[test]
+fn an_address_that_is_over_does_not_come_back() {
+    let page = "https://over.test/a";
+    let loads = |tab: &mut Tab, words: &str, stays: &str, error: Option<&str>| {
+        tab.browser.address = words.into();
+        let dest = format!("https://{words}");
+        tab.browser.navigate(Ok(dest.clone()));
+        tab.send(Event::Source(dest));
+        tab.send(Event::Loading(true));
+        tab.send(Event::Source(stays.into()));
+        tab.send(Event::Loading(false));
+        if let Some(e) = error {
+            tab.send(Event::Error(e.into()));
+        }
+    };
+    let download = |tab: &mut Tab, from: &str| {
+        tab.send(Event::Source("https://over.test/file".into()));
+        tab.send(Event::Loading(true));
+        tab.send(Event::Source(from.into()));
+        tab.send(Event::Loading(false));
+        tab.send(Event::Error("Interrupted".into()));
+    };
+    for stays in ["https://over.test/a#part", page] {
+        let mut tab = Tab::on(page);
+        loads(&mut tab, "over.test/a#part", stays, None);
+        assert_eq!(tab.browser.address, stays);
+        for on in [stays, "https://over.test/a#next"] {
+            tab.send(Event::Source(on.into()));
+            download(&mut tab, on);
+            assert_eq!(tab.browser.address, on);
+        }
+    }
+    // One that failed goes when the page before it loads again, unless the user
+    // is about to correct it or has done so.
+    for (editing, words, left) in [
+        (false, None, page),
+        (true, None, "ovre.test"),
+        (false, Some("over.te"), "over.te"),
+    ] {
+        let mut tab = Tab::on(page);
+        loads(&mut tab, "ovre.test", page, Some("No such host"));
+        assert_eq!(tab.browser.address, "ovre.test");
+        if let Some(words) = words {
+            tab.browser.address = words.into();
+        }
+        tab.browser.event(&tab.ctx, Event::Loading(true), editing);
+        assert_eq!(tab.browser.address, left);
+        tab.send(Event::Opened(page.into()));
+        tab.send(Event::Loading(false));
+        assert_eq!(tab.browser.address, left);
+        // It does not come back with what fails later.
+        tab.browser.gives(page.into());
+        download(&mut tab, page);
+        assert_eq!(tab.browser.address, page);
+    }
+}
