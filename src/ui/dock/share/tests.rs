@@ -972,12 +972,6 @@ fn an_agent_uses_only_a_page_that_it_has_looked_at_or_opened() {
             let mut panel = Panel::with(&[known]);
             panel.desk.sessions[0].order.profiles[n].mode = mode.into();
             looks(&mut panel, p);
-            // A page that goes elsewhere by itself is still the one it knows.
-            comes(&mut panel, "https://known.test/c");
-            let runs = panel.ask(p, click());
-            assert!(runs.waiting(), "{case}");
-            panel.tab(0).refuse_all("");
-            panel.questions.clear();
             match case {
                 "address" => panel.tab(0).open_by_user(other),
                 "click" | "in place" => panel.send(0, Event::Used),
@@ -1044,5 +1038,74 @@ fn an_agent_uses_only_a_page_that_it_has_looked_at_or_opened() {
         } else {
             assert!(panel.ask(Claude, click()).waiting());
         }
+    }
+}
+
+/// The page goes elsewhere by itself. What an agent brings there with a click
+/// or an address is known, also through a page that sends it on.
+#[test]
+fn an_agent_looks_again_after_a_page_went_elsewhere_by_itself() {
+    let at = |path: &str| format!("https://by-itself.test/{path}");
+    let comes = |panel: &mut Panel, path: &str| {
+        panel.send(0, Event::Loading(true));
+        panel.send(0, Event::Source(at(path)));
+        panel.send(0, Event::Opened(at(path)));
+        panel.send(0, Event::Watch { password: false });
+        panel.send(0, Event::Loading(false));
+    };
+    let done = |panel: &mut Panel, p, action: Task| {
+        let asked = panel.ask(p, action);
+        panel.play(0, json!({"text":"hello", "clicked":true, "x":0, "y":1}));
+        panel.frame();
+        asked.answer().map(|_| ())
+    };
+    let scroll = || Task::Scroll { x: 0, y: 1 };
+    let clicks = |panel: &mut Panel, p, case: &str| {
+        assert_eq!(done(panel, p, click()), Ok(()), "{case}");
+    };
+    let looks_first = |panel: &mut Panel, p, case: &str| {
+        for action in [click(), scroll()] {
+            let error = panel.ask(p, action).answer().unwrap_err();
+            assert!(error.contains("not looked at the page"), "{case}: {error}");
+        }
+        assert_eq!(done(panel, p, Task::Inspect), Ok(()), "{case}");
+    };
+    for p in BOTH {
+        let mut panel = Panel::with(&[&at("a")]);
+        comes(&mut panel, "a");
+        looks_first(&mut panel, p, "nobody has looked");
+        // One that loads itself again and again never shuts an agent out, and
+        // neither does one that only changes its address.
+        for _ in 0..3 {
+            comes(&mut panel, "a");
+        }
+        panel.send(0, Event::Source(at("a#part")));
+        assert_eq!(done(&mut panel, p, scroll()), Ok(()));
+        comes(&mut panel, "b");
+        looks_first(&mut panel, p, "after a look");
+
+        clicks(&mut panel, p, "it has looked");
+        for path in ["c", "d"] {
+            comes(&mut panel, path);
+        }
+        clicks(&mut panel, p, "its click led there");
+        let url = at("e");
+        assert_eq!(done(&mut panel, p, Task::Navigate { url }), Ok(()));
+        for path in ["e", "f"] {
+            comes(&mut panel, path);
+        }
+        clicks(&mut panel, p, "its address led there");
+
+        // Much later, the page does it alone.
+        panel.tab(0).long_ago();
+        clicks(&mut panel, p, "the page is still there");
+        panel.tab(0).long_ago();
+        comes(&mut panel, "g");
+        looks_first(&mut panel, p, "long after a click");
+        // So it does if the agent has looked since the click.
+        clicks(&mut panel, p, "it has looked again");
+        assert_eq!(done(&mut panel, p, Task::Inspect), Ok(()));
+        comes(&mut panel, "h");
+        looks_first(&mut panel, p, "a look after a click");
     }
 }

@@ -73,7 +73,6 @@ impl Tab {
             questions: vec![],
         };
         tab.browser.ready = true;
-        tab.browser.knows = [Knows::Page; 2];
         tab.open(address);
         tab.send(CLEAN);
         tab
@@ -88,6 +87,8 @@ impl Tab {
     fn open(&mut self, address: &str) {
         self.send(Event::Source(address.into()));
         self.send(Event::Opened(address.into()));
+        // As if both agents had looked at it.
+        self.browser.knows = [Knows::Page; 2];
     }
     fn send(&mut self, event: Event) {
         assert!(self.browser.event(&self.ctx, event, false).is_none());

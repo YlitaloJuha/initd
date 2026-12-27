@@ -4,6 +4,8 @@ use super::*;
 
 /// How long an agent keeps a tab after its last action.
 const HOLD: Duration = Duration::from_secs(60);
+/// How long a page that opens can come from what an agent did last.
+const SOON: Duration = Duration::from_secs(10);
 pub(super) const TAKEN: &str = "The user has taken over this tab, so nothing was done. Wait until they give it back. You can \
      still read it.";
 
@@ -57,9 +59,12 @@ pub(super) enum Knows {
     Nothing,
     /// It has sent the tab to a page that is not there yet.
     Next,
-    /// It has looked at the page or brought it here.
+    /// It has looked at the page.
     Page,
-    /// The same, but the user or the other agent has used the tab since. The
+    /// It has opened the page or used it since then, so what opens soon after
+    /// is its own doing.
+    Used(Instant),
+    /// One of these two, but the user or the other agent has used the tab since. The
     /// next page comes from them.
     Until,
 }
@@ -71,15 +76,31 @@ impl Knows {
             self
         }
     }
-    pub(super) fn opened(self) -> Self {
-        if self == Self::Next { Self::Page } else { self }
+    /// `same` is a page that loads itself again.
+    pub(super) fn opened(self, same: bool) -> Self {
+        match self {
+            Self::Next => Self::Used(Instant::now()),
+            // The page went there by itself.
+            Self::Page if !same => Self::Nothing,
+            Self::Used(at) if !same && at.elapsed() > SOON => Self::Nothing,
+            _ => self,
+        }
     }
     pub(super) fn on_the_way(self) -> Self {
-        if self == Self::Page { self } else { Self::Next }
+        match self {
+            Self::Page | Self::Used(_) => self.used(),
+            _ => Self::Next,
+        }
+    }
+    fn used(self) -> Self {
+        match self {
+            Self::Page | Self::Used(_) => Self::Used(Instant::now()),
+            _ => self,
+        }
     }
     fn used_by_others(self) -> Self {
         match self {
-            Self::Page | Self::Until => Self::Until,
+            Self::Page | Self::Used(_) | Self::Until => Self::Until,
             Self::Next | Self::Nothing => Self::Nothing,
         }
     }
@@ -91,6 +112,15 @@ pub(in crate::ui::dock) fn acts(action: &Task) -> bool {
 }
 
 impl Browser {
+    /// As if what agents did here last was some time ago.
+    #[cfg(test)]
+    pub(in crate::ui::dock) fn long_ago(&mut self) {
+        for knows in &mut self.knows {
+            if let Knows::Used(at) = knows {
+                *at -= SOON * 2;
+            }
+        }
+    }
     pub(in crate::ui::dock) fn for_agent() -> Self {
         Self {
             focus: false,
@@ -212,6 +242,9 @@ impl Browser {
         }
         if acts(action) {
             self.used_by(Some(p));
+        }
+        if acts(action) && !matches!(action, Task::Scroll { .. }) {
+            self.knows[p as usize] = self.knows[p as usize].used();
         }
         let acted = self
             .hold

@@ -834,7 +834,9 @@ impl Browser {
             Event::Ready => self.ready = true,
             Event::Opened(address) => {
                 self.reset_page();
-                self.knows = self.knows.map(Knows::on_another_page).map(Knows::opened);
+                let same = address == self.opened;
+                let knows = self.knows.map(Knows::on_another_page);
+                self.knows = knows.map(|knows| knows.opened(same));
                 self.opened = address;
                 self.framed.clear();
                 self.page = Page::Unknown;
