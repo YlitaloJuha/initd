@@ -462,6 +462,8 @@ pub(super) struct Browser {
     address: String,
     /// What initd put in the address field last. Anything else is from the user.
     given: String,
+    /// What the user opened last, until a page is there.
+    tried: Option<String>,
     source: String,
     copied_until: f64,
     title: String,
@@ -559,6 +561,7 @@ impl Browser {
             settings_reset: false,
             focus: address.is_empty(),
             given: address.clone(),
+            tried: None,
             address,
             source: String::new(),
             copied_until: 0.,
@@ -838,6 +841,7 @@ impl Browser {
                 let knows = self.knows.map(Knows::on_another_page);
                 self.knows = knows.map(|knows| knows.opened(same));
                 self.opened = address;
+                self.tried = None;
                 self.framed.clear();
                 self.page = Page::Unknown;
             }
@@ -896,6 +900,11 @@ impl Browser {
             Event::Shortcut('t') => return Some(Action::Add),
             Event::Shortcut('b') => return Some(Action::Hide),
             Event::Error(e) => {
+                // The page before is still there. The user can correct what
+                // they typed, unless they have gone on.
+                if let Some(typed) = self.tried.take().filter(|_| self.address == self.given) {
+                    self.address = typed;
+                }
                 self.loading = false;
                 self.error = e;
             }
@@ -1419,7 +1428,9 @@ impl Browser {
                 if let Some(view) = &self.view {
                     view.navigate(&dest);
                 }
+                let typed = self.address.clone();
                 self.coming(dest);
+                self.tried = Some(typed);
             }
             Err(e) => self.error = e,
         }
@@ -1428,6 +1439,7 @@ impl Browser {
     fn coming(&mut self, dest: String) {
         self.reset_page();
         self.error.clear();
+        self.tried = None;
         self.gives(dest);
     }
 
@@ -1947,6 +1959,7 @@ impl Browser {
             if tool(ui, icon, None, c.muted, hint).clicked() {
                 self.take_over();
                 self.lead_ends();
+                self.tried = None;
                 match &self.view {
                     Some(view) if self.loading => view.stop(),
                     Some(view) => view.reload(),

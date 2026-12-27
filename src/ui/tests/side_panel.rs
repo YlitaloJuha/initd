@@ -918,3 +918,41 @@ fn tab_goes_from_the_toolbar_into_the_page() -> Result<()> {
     assert!(!app.dock.away_from_page());
     Ok(())
 }
+
+/// The page before is still there, and the user can correct what they typed.
+#[test]
+fn an_address_that_does_not_open_stays_in_the_field_unless_the_user_stops_it() -> Result<()> {
+    use webview::Event;
+    let size = [1100, 720];
+    let site = "https://stays-there.test/";
+    for stops in [false, true] {
+        let (_dir, mut app, ctx) = app()?;
+        ctx.enable_accesskit();
+        app.dock.loaded_browser(site);
+        let out = settled(&mut app, &ctx, size, 0.);
+        click(&mut app, &ctx, size, field_pos(&out, "Address"));
+        for events in [vec![], typed("exmaple.test"), vec![key(Key::Enter)]] {
+            let t = ctx.input(|i| i.time);
+            frame(&mut app, &ctx, size, t + 0.1, events);
+        }
+        let on_the_way = "https://exmaple.test/";
+        app.dock
+            .browser_event(&ctx, Event::Source(on_the_way.into()));
+        app.dock.browser_event(&ctx, Event::Loading(true));
+        let t = ctx.input(|i| i.time);
+        let out = settled(&mut app, &ctx, size, t + 0.1);
+        assert!(!shows(&out, "stays-there.test"));
+        if stops {
+            click(&mut app, &ctx, size, button_pos(&out, "Stop loading"));
+        }
+        app.dock.browser_event(&ctx, Event::Source(site.into()));
+        app.dock.browser_event(&ctx, Event::Loading(false));
+        app.dock
+            .browser_event(&ctx, Event::Error("No such host".into()));
+        let t = ctx.input(|i| i.time);
+        let out = settled(&mut app, &ctx, size, t + 0.1);
+        assert_eq!(shows(&out, "exmaple.test"), !stops);
+        assert_eq!(shows(&out, "stays-there.test"), stops);
+    }
+    Ok(())
+}

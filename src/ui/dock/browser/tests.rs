@@ -1101,3 +1101,50 @@ fn a_yes_does_not_count_after_a_change_to_a_stricter_mode() {
         assert_eq!(asked.waiting(), runs);
     }
 }
+
+#[test]
+fn an_address_that_does_not_open_stays_for_the_user_to_correct() {
+    let (page, dest) = ("https://typed.test/a", "https://exmaple.test/");
+    let opens = |tab: &mut Tab, words: &str| {
+        tab.browser.address = words.into();
+        tab.browser.navigate(Ok(dest.into()));
+        tab.send(Event::Source(dest.into()));
+        tab.send(Event::Loading(true));
+    };
+    // The view goes back to the page before, and then says why.
+    let fails = |tab: &mut Tab| {
+        tab.send(Event::Source(page.into()));
+        tab.send(Event::Loading(false));
+        tab.send(Event::Error("No such host".into()));
+    };
+    let mut tab = Tab::on(page);
+    opens(&mut tab, "exmaple.test");
+    assert_eq!(tab.browser.address, dest);
+    fails(&mut tab);
+    assert_eq!(tab.browser.address, "exmaple.test");
+    // It is in nobody's way: the next page takes its place, and so does the
+    // address of an agent.
+    tab.open("https://typed.test/b");
+    assert_eq!(tab.browser.address, "https://typed.test/b");
+
+    // The user types on meanwhile.
+    opens(&mut tab, "exmaple.test");
+    tab.browser.address = "example.test".into();
+    tab.browser
+        .event(&tab.ctx, Event::Source(page.into()), true);
+    tab.send(Event::Error("No such host".into()));
+    assert_eq!(tab.browser.address, "example.test");
+
+    // What failed later was not from the user.
+    opens(&mut tab, "exmaple.test");
+    tab.open(dest);
+    tab.send(Event::Error("The frame did not load".into()));
+    assert_eq!(tab.browser.address, dest);
+    opens(&mut tab, "exmaple.test");
+    let url = "https://typed.test/c".to_owned();
+    tab.send(Event::Loading(false));
+    tab.send(CLEAN);
+    let _asked = tab.allow(Task::Navigate { url });
+    fails(&mut tab);
+    assert_eq!(tab.browser.address, page);
+}
