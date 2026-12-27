@@ -2352,7 +2352,7 @@ impl Browser {
             self.settings_open = false;
         }
         if self.settings_open {
-            self.dialog(ui, f32::INFINITY);
+            self.dialog(ui, ui.available_height());
             if !self.settings(ui, app, granted) {
                 return None;
             }

@@ -210,12 +210,15 @@ fn a_question_in_a_low_pane_shows_its_answers_and_the_field_that_has_the_keyboar
             (&sign, &["Name", "Password"][..], "Sign in"),
             (&prompt, &["Answer"], "OK"),
         ] {
-            for text in [&*long, "Short"] {
-                let case = format!("{size:?} {yes} {}", text.len());
+            for (settings, text) in [(false, &*long), (true, &long), (false, "Short")] {
+                let case = format!("{size:?} {yes} {settings} {}", text.len());
                 let (_dir, mut app, ctx) = app()?;
                 ctx.enable_accesskit();
                 app.dock.loaded_browser(site);
-                settled(&mut app, &ctx, size, 0.);
+                let out = settled(&mut app, &ctx, size, 0.);
+                if settings {
+                    click(&mut app, &ctx, size, button_pos(&out, "Browser settings"));
+                }
                 app.dock.beside("https://below.test");
                 app.dock.select_pane(0);
                 app.dock
