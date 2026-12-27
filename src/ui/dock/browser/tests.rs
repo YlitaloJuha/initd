@@ -1184,6 +1184,31 @@ fn an_address_that_does_not_open_stays_for_the_user_to_correct() {
     assert_eq!(tab.browser.address, page);
 }
 
+/// Also where no page has opened yet, and Reload opens the address again.
+#[test]
+fn reload_and_stop_take_the_tab_over() {
+    let page = "https://loads-again.test/";
+    for (opened, loading) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("opened {opened}, loading {loading}");
+        let mut tab = Tab::on(page);
+        let action = Task::Scroll { x: 0, y: 1 };
+        let running = tab.allow(action.clone());
+        let b = &mut tab.browser;
+        b.takes(Provider::Claude, &action, "");
+        // The next page would be its own.
+        b.knows[0] = Knows::Next;
+        b.opened = if opened { page.into() } else { String::new() };
+        b.loading = loading;
+        b.address = "loads-agian.test".into();
+        b.load_again();
+        assert!(b.paused && b.knows[0] == Knows::Nothing, "{case}");
+        // What the user is typing stays where a page can load again.
+        assert_eq!(b.address == "loads-agian.test", opened || loading, "{case}");
+        let error = running.answer().unwrap_err();
+        assert!(error.contains("taken over"), "{case}: {error}");
+    }
+}
+
 /// A place in the page needs no new page, and the user may stay on it.
 #[test]
 fn an_address_that_is_over_does_not_come_back() {

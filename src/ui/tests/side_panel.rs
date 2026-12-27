@@ -956,3 +956,25 @@ fn an_address_that_does_not_open_stays_in_the_field_unless_the_user_stops_it() -
     }
     Ok(())
 }
+
+/// There is something to load again as soon as there was an address, and to stop
+/// also before that.
+#[test]
+fn reload_is_there_for_an_address_that_never_opened() -> Result<()> {
+    let size = [1100, 720];
+    for (source, loading, name, nothing) in [
+        ("", false, "Reload", true),
+        ("", true, "Stop loading", false),
+        ("https://never-there.test/", false, "Reload", false),
+        ("https://never-there.test/", true, "Stop loading", false),
+    ] {
+        let (_dir, mut app, ctx) = app()?;
+        ctx.enable_accesskit();
+        app.dock.loaded_browser(source);
+        app.dock
+            .browser_event(&ctx, webview::Event::Loading(loading));
+        let out = render(&mut app, &ctx, size, 0.);
+        assert_eq!(off(&out, name), nothing, "{name} of {source:?}");
+    }
+    Ok(())
+}

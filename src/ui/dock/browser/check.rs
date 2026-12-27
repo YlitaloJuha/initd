@@ -217,6 +217,18 @@ fn loads_again(
     ensure!(tab.error.is_empty(), "Reload does nothing: {}", tab.error);
     rests(&mut tab, |tab| !tab.error.is_empty())?;
     ensure!(tab.address == "127.0.0.1:1", "it is gone: {}", tab.address);
+    // The user stops it before its page is there, and then wants it after all.
+    tab.source = address.replace("/second", "/slow");
+    tab.load_again();
+    let late = Instant::now() + Duration::from_secs(20);
+    while !tab.loading {
+        ensure!(Instant::now() < late, "it does not load");
+        turn();
+        let _ = tab.events(&ctx, false);
+    }
+    tab.load_again();
+    rests(&mut tab, |_| true)?;
+    ensure!(tab.opened.is_empty(), "Stop does nothing: {}", tab.opened);
     // The server is there now.
     tab.source = address.into();
     tab.load_again();
@@ -351,13 +363,21 @@ fn leads(tab: &mut Browser, address: &str) -> anyhow::Result<()> {
     tab.navigate(Ok(address.into()));
     ensure!(!stops(tab), "the user's own address does not end it");
     // So does an address of its own, which the site can send on.
-    let action = Task::Navigate {
-        url: address.into(),
-    };
-    let (request, _turn) = Asked::new(action, Provider::Claude, "manual");
-    let agent = scene("manual", &mut |_, _| true).agent(&request);
-    tab.go(request, agent);
-    ensure!(stops(tab), "an address does not make the agent lead");
+    // Reload ends that as well, also after the hold and where nothing opened.
+    for opened in ["", HERE] {
+        let action = Task::Navigate {
+            url: address.into(),
+        };
+        let (request, _turn) = Asked::new(action, Provider::Claude, "manual");
+        let agent = scene("manual", &mut |_, _| true).agent(&request);
+        tab.go(request, agent);
+        ensure!(stops(tab), "an address does not make the agent lead");
+        tab.let_go();
+        ensure!(stops(tab), "the end of the hold already ends it");
+        (tab.opened, tab.loading) = (opened.into(), false);
+        tab.load_again();
+        ensure!(!stops(tab), "Reload does not end it: {opened:?}");
+    }
 
     let _turn = click(tab, "bypassPermissions")?;
     ensure!(!stops(tab), "a mode that opens everything");
