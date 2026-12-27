@@ -1347,9 +1347,7 @@ impl Browser {
                 self.start(run, next);
             }
             Step::CheckAgain(_, result) => {
-                if result.is_ok() {
-                    self.learns(run.agent.provider);
-                }
+                self.learns(run.agent.provider);
                 self.finished(run.request, &run.agent, result);
             }
             _ => {}
@@ -1357,7 +1355,7 @@ impl Browser {
     }
     /// Hands over a result, with what the agent has to know about the page.
     fn finished(&mut self, request: Request, agent: &Agent, result: Reply<String>) {
-        self.looked[agent.provider as usize] |= result.is_ok() && !acts(&request.action);
+        self.looked[agent.provider as usize] |= result.is_ok();
         // There is no room for words beside a picture. The next result has them.
         let picture = matches!(request.action, Task::Screenshot) && self.blocking().is_none();
         let result = result.map(|mut text| {

@@ -417,6 +417,23 @@ fn an_agent_does_not_close_or_replace_what_the_user_is_typing_or_marking() {
         let went = goes(&mut panel);
         assert!(went.is_ok(), "{went:?} {sent_on}");
     }
+    // The user stays, so the address is the one of this page again.
+    let leaves = Shown {
+        id: 2,
+        ask: Kindly::Leave { closes: false },
+        text: String::new(),
+        from: from.into(),
+        again: false,
+    };
+    panel.send(1, Event::Dialog(leaves));
+    let stays = Task::AnswerDialog {
+        dialog: 2,
+        accept: false,
+        text: None,
+    };
+    assert!(panel.ask(Claude, stays).answer().is_ok());
+    let went = goes(&mut panel);
+    assert!(went.is_ok(), "{went:?}");
     panel.ctx.memory_mut(|m| m.surrender_focus(edit_id(tab)));
     panel.tab(1).annotate_now();
     assert!(closes(&mut panel).unwrap_err().contains("The user"));
@@ -677,11 +694,43 @@ fn an_agent_whose_tab_was_closed_may_answer_the_page_in_front_once_it_has_heard_
 }
 
 #[test]
+fn a_look_at_another_tab_does_not_lead_an_agent_to_the_one_in_front() {
+    let pages = ["https://in-front.test/", "https://read.test/"];
+    let mut panel = Panel::with(&pages);
+    let read = panel.id(1);
+    let select = panel.ask(Claude, Task::SelectTab { tab: read });
+    assert!(select.answer().is_ok());
+    let look = panel.ask(Claude, Task::Inspect);
+    assert!(
+        panel
+            .ask(Claude, open("https://its.test/"))
+            .answer()
+            .is_ok()
+    );
+    panel.dock.close(0, 2);
+    panel.dock.panes[0].active = 0;
+    let goes = || Task::Navigate {
+        url: "https://goes-on.test/".into(),
+    };
+    let error = panel.ask(Claude, goes()).answer().unwrap_err();
+    assert!(error.contains("Your tab is closed"), "{error}");
+    panel.play(1, json!({"text":"hello"}));
+    assert!(look.answer().is_ok());
+    let error = panel.ask(Claude, goes()).answer().unwrap_err();
+    assert!(error.contains("Your tab is closed"), "{error}");
+}
+
+#[test]
 fn an_agent_without_a_tab_gets_none_by_asking_in_vain() {
     let url = "https://asks-in-vain.test/";
     let gone = 9_999_999;
-    for case in 0..7 {
+    for case in 0..8 {
         let mut panel = Panel::with(&["https://of-the-user.test/"]);
+        // What it saw here before says nothing of what it wants now.
+        let look = panel.ask(Claude, Task::Inspect);
+        panel.play(0, json!({"text":"hello"}));
+        assert!(look.answer().is_ok());
+        panel.tab(0).let_go();
         assert!(panel.ask(Claude, open(url)).answer().is_ok());
         panel.dock.close(0, 1);
         match case {
@@ -722,6 +771,12 @@ fn an_agent_without_a_tab_gets_none_by_asking_in_vain() {
                 let look = panel.ask(Claude, Task::Inspect);
                 assert!(look.answer().unwrap_err().contains("annotating"));
                 panel.send(0, Event::Screenshot(0, Err("no picture".into())));
+            }
+            6 => {
+                let look = panel.ask(Claude, Task::Inspect);
+                panel.play(0, json!({"error":"no page"}));
+                assert!(look.answer().is_err());
+                panel.tab(0).let_go();
             }
             _ => {
                 let look = panel.ask(Claude, Task::Inspect);
