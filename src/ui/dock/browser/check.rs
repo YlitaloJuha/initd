@@ -156,6 +156,9 @@ fn knows(
     tab.learns(Provider::Claude);
     ensure!(!refused(&mut tab), "it has looked");
     ensure!(waits(&tab), "nothing would say that the user goes on");
+    // An agent goes on in a page where the user has pressed something before.
+    tab.takes(Provider::Claude, &asks, "");
+    ensure!(waits(&tab), "nothing would say that the user takes over");
     Ok(())
 }
 
