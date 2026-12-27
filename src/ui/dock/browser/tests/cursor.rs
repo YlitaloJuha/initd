@@ -166,6 +166,14 @@ fn what_happens_on_the_way_stops_the_click() {
         aiming.tab.open("https://cursor-stops.test/next");
         assert!(asked.answer().is_err() && aiming.tab.step() == "none");
 
+        // The user begins to mark the page.
+        let mut aiming = new();
+        let asked = aiming.glides(action.clone());
+        aiming.tab.browser.annotate_now();
+        aiming.frame(0.3);
+        assert!(asked.answer().unwrap_err().contains("annotating"));
+        assert_eq!((aiming.tab.step(), aiming.tab.browser.taken), ("none", 0));
+
         // The page sets out for another one, which is not there yet.
         let mut aiming = new();
         let asked = aiming.glides(action.clone());

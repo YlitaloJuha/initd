@@ -1148,5 +1148,15 @@ fn an_agent_looks_again_after_a_page_went_elsewhere_by_itself() {
         panel.send(0, Event::Error("No such host".into()));
         comes(&mut panel, "j");
         looks_first(&mut panel, p, "an address that did not open");
+        // One that does open sends it on at once.
+        panel.tab(0).open_by_user(&at("k"));
+        comes(&mut panel, "k");
+        panel.tab(0).let_go();
+        let url = at("l");
+        assert_eq!(done(&mut panel, p, Task::Navigate { url }), Ok(()));
+        for path in ["l", "m"] {
+            comes(&mut panel, path);
+        }
+        clicks(&mut panel, p, "its first address here led there");
     }
 }
