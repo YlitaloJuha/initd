@@ -362,6 +362,8 @@ fn an_agent_hears_that_the_address_of_its_new_tab_did_not_open() {
     panel.send(1, Event::Loading(true));
     hears(&mut panel, "to finish loading");
     panel.send(1, Event::Loading(false));
+    // No error follows if the user has stopped it.
+    hears(&mut panel, "did not open");
     panel.send(1, Event::Error("Could not connect".into()));
     hears(&mut panel, "did not open");
     // It tries again, and then the page is there.
@@ -569,6 +571,12 @@ fn one_agent_holds_a_tab_while_the_other_may_still_read_it() {
     assert!(asked.answer().unwrap().contains("hello"));
     assert_eq!(panel.tab(0).held_by(), Some(Claude));
     assert_eq!(panel.list(Codex)[0]["used_by"], "the other agent");
+    // A look of the one who holds it does not end that.
+    let asked = panel.ask(Claude, Task::Inspect);
+    panel.play(0, json!({"text":"hello"}));
+    assert!(asked.answer().is_ok());
+    let error = panel.ask(Codex, click()).answer().unwrap_err();
+    assert!(error.contains("Claude is using this tab"), "{error}");
 
     // It ends some time after the last action, or with the turn.
     for turn in [false, true] {
@@ -924,6 +932,11 @@ fn the_user_takes_over_and_gives_back() {
 
 #[test]
 fn stop_ends_everything_of_one_agent_only() {
+    for in_sight in [true, false] {
+        stops_one(in_sight);
+    }
+}
+fn stops_one(in_sight: bool) {
     let mut panel = Panel::with(&["https://stops-one.test/", "https://stops-two.test/"]);
     let session = panel.desk.sessions[0].id.clone();
     for p in BOTH {
@@ -939,6 +952,7 @@ fn stop_ends_everything_of_one_agent_only() {
             .is_ok()
     );
     let other = panel.ask(Codex, Task::Inspect);
+    panel.dock.panes[0].active = usize::from(!in_sight);
     let grant = panel.dock.grant.as_mut().unwrap();
     grant.share.stop(&session, Claude);
     panel.frame();
@@ -1099,6 +1113,41 @@ fn an_agent_uses_only_a_page_that_it_has_looked_at_or_opened() {
         } else {
             assert!(panel.ask(Claude, click()).waiting());
         }
+    }
+}
+
+/// Neither the other agent nor a turn that is over makes a page known.
+#[test]
+fn a_page_of_the_other_agent_or_of_the_user_is_not_known() {
+    let (page, next) = ("https://not-its-own.test/a", "https://not-its-own.test/b");
+    let done = |panel: &mut Panel, p, action: Task| {
+        let asked = panel.ask(p, action);
+        panel.play(0, json!({"text":"hello", "clicked":true}));
+        panel.frame();
+        asked.answer()
+    };
+    for (p, other) in [(Claude, Codex), (Codex, Claude)] {
+        let mut panel = Panel::with(&[page]);
+        panel.dock.panes[0].tabs.clear();
+        panel.dock.unknown_browser(page);
+        let id = panel.id(0);
+        panel.dock.grant.as_mut().unwrap().share = Share::starting_in(id);
+        assert!(done(&mut panel, p, Task::Inspect).is_ok());
+        panel.tab(0).let_go();
+        let error = done(&mut panel, other, click()).unwrap_err();
+        assert!(error.contains("not looked at the page"), "{error}");
+
+        // The turn ends after a click, and the user goes on in the page at once.
+        assert!(done(&mut panel, p, click()).is_ok());
+        panel.tab(0).let_go();
+        panel.send(0, Event::Used);
+        panel.send(0, Event::Loading(true));
+        panel.send(0, Event::Source(next.into()));
+        panel.send(0, Event::Opened(next.into()));
+        panel.send(0, Event::Watch { password: false });
+        panel.send(0, Event::Loading(false));
+        let error = done(&mut panel, p, click()).unwrap_err();
+        assert!(error.contains("not looked at the page"), "{error}");
     }
 }
 

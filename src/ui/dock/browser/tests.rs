@@ -756,6 +756,12 @@ fn a_question_ends_with_its_page_its_call_and_its_turn() {
     tab.tend();
     assert!(asked.answer().unwrap_err().contains("context changed"));
     assert!(tab.questions.is_empty());
+    // The same page under another address, as an app does it.
+    let asked = tab.ask(Task::Inspect);
+    tab.send(Event::Source("https://question-ends.test/inbox".into()));
+    tab.tend();
+    assert!(asked.answer().unwrap_err().contains("context changed"));
+    assert!(tab.questions.is_empty());
 
     let asked = tab.ask(Task::Inspect);
     asked.cancel();
@@ -846,6 +852,22 @@ fn an_agent_hears_that_its_click_was_kept_from_leaving() {
             );
         }
     }
+
+    // It is about the page that was on show then, and not about the next one.
+    tab.send(Event::Stopped(to.into()));
+    let url = "https://click-leaves.test/next".to_owned();
+    assert!(
+        tab.allow(Task::Navigate { url: url.clone() })
+            .answer()
+            .is_ok()
+    );
+    tab.open(&url);
+    tab.send(CLEAN);
+    let asked = tab.allow(Task::Inspect);
+    tab.check("0");
+    tab.script(json!({"text":"hello"}));
+    tab.check("0");
+    assert!(!asked.answer().unwrap().contains(to));
 
     // A click that opens the next page is not an error.
     let asked = tab.allow(click());

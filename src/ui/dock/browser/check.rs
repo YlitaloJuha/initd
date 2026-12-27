@@ -201,9 +201,9 @@ fn loads_again(
         ..Default::default()
     };
     desk.blocking.on = false;
-    let rests = |tab: &mut Browser| -> anyhow::Result<()> {
+    let rests = |tab: &mut Browser, over: fn(&Browser) -> bool| -> anyhow::Result<()> {
         let late = Instant::now() + Duration::from_secs(20);
-        while tab.loading || tab.error.is_empty() && tab.opened.is_empty() {
+        while tab.loading || !over(tab) {
             ensure!(Instant::now() < late, "nothing came: {}", tab.source);
             turn();
             let _ = tab.events(&ctx, false);
@@ -212,18 +212,24 @@ fn loads_again(
     };
     let mut tab = Browser::new("127.0.0.1:1".into());
     tab.make_view(parent, &ctx, &desk, dir);
-    rests(&mut tab)?;
+    rests(&mut tab, |tab| !tab.error.is_empty())?;
     tab.load_again();
     ensure!(tab.error.is_empty(), "Reload does nothing: {}", tab.error);
-    rests(&mut tab)?;
-    ensure!(!tab.error.is_empty(), "it cannot open");
+    rests(&mut tab, |tab| !tab.error.is_empty())?;
     ensure!(tab.address == "127.0.0.1:1", "it is gone: {}", tab.address);
     // The server is there now.
     tab.source = address.into();
     tab.load_again();
-    rests(&mut tab)?;
+    rests(&mut tab, |tab| !tab.opened.is_empty())?;
     ensure!(tab.opened == address, "it did not open: {}", tab.opened);
     ensure!(tab.address == address, "it names {}", tab.address);
+    // From then on it loads the page anew, also at a place in it.
+    tab.navigate(Ok(format!("{address}#place")));
+    rests(&mut tab, |tab| tab.source.ends_with("#place"))?;
+    tab.opened = "before".into();
+    tab.load_again();
+    rests(&mut tab, |tab| tab.opened != "before")?;
+    ensure!(tab.opened == tab.source, "another page: {}", tab.opened);
     Ok(())
 }
 
@@ -344,6 +350,14 @@ fn leads(tab: &mut Browser, address: &str) -> anyhow::Result<()> {
     ensure!(stops(tab), "a click does not make the agent lead");
     tab.navigate(Ok(address.into()));
     ensure!(!stops(tab), "the user's own address does not end it");
+    // So does an address of its own, which the site can send on.
+    let action = Task::Navigate {
+        url: address.into(),
+    };
+    let (request, _turn) = Asked::new(action, Provider::Claude, "manual");
+    let agent = scene("manual", &mut |_, _| true).agent(&request);
+    tab.go(request, agent);
+    ensure!(stops(tab), "an address does not make the agent lead");
 
     let _turn = click(tab, "bypassPermissions")?;
     ensure!(!stops(tab), "a mode that opens everything");

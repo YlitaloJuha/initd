@@ -535,6 +535,18 @@ fn frames(lab: &mut Lab) -> Result<()> {
             lab.framed
         );
     }
+    // The user goes back in the page, and not when only a frame does.
+    lab.open("second")?;
+    lab.page(
+        "const f = document.createElement('iframe'), then = go => f.onload = () => setTimeout(go, 50); \
+         f.src = '/second?one'; document.body.append(f); \
+         then(() => { then(() => { f.onload = null; history.back() }); f.contentWindow.location = '/second?two' })",
+    )?;
+    let went = |e: &Event| matches!(e, Event::History).then_some(());
+    let back = lab.wait("", Duration::from_secs(1), went);
+    let at = lab.page("return frames[0].location.search")?;
+    ensure!(at == "\"?one\"", "the frame did not go back: {at}");
+    ensure!(back.is_err(), "a frame that goes back counts as the user");
     // It says nothing when Back shows it again, and is asked all the same.
     lab.open("boxed")?;
     for case in ["at first", "after Back"] {
