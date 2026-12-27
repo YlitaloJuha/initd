@@ -1661,6 +1661,13 @@ impl Browser {
         if self.loading || coming || url(&self.source).is_err() {
             return Some("Wait for a live web page to finish loading.".into());
         }
+        if self.opened.is_empty() && self.page == Page::Unknown {
+            return Some(
+                "The address did not open, so there is no page in this tab. Navigate to it again or to \
+                 another one."
+                    .into(),
+            );
+        }
         // The check finds out whether the page's own password is still there.
         let refusal = self.may_touch().err().filter(|r| *r != Refusal::Filled);
         refusal.map(|r| r.to_string())

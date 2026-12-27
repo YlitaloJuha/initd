@@ -345,6 +345,37 @@ fn a_new_tab_goes_again_if_the_user_says_no() {
     assert!(error.unwrap_err().contains("Close one"));
 }
 
+/// A local server may not run yet. Nothing loads, so there is nothing to wait for.
+#[test]
+fn an_agent_hears_that_the_address_of_its_new_tab_did_not_open() {
+    let mut panel = Panel::with(&["https://beside-it.test/"]);
+    let url = "http://localhost:3999/";
+    assert!(panel.ask(Claude, open(url)).answer().is_ok());
+    let hears = |panel: &mut Panel, words: &str| {
+        for action in [Task::Inspect, Task::Screenshot, click()] {
+            let error = panel.ask(Claude, action).answer().unwrap_err();
+            assert!(error.contains(words), "{error}");
+        }
+    };
+    hears(&mut panel, "to finish loading");
+    panel.send(1, Event::Source(url.into()));
+    panel.send(1, Event::Loading(true));
+    hears(&mut panel, "to finish loading");
+    panel.send(1, Event::Loading(false));
+    panel.send(1, Event::Error("Could not connect".into()));
+    hears(&mut panel, "did not open");
+    // It tries again, and then the page is there.
+    let again = panel.ask(Claude, Task::Navigate { url: url.into() });
+    assert!(again.answer().is_ok());
+    panel.send(1, Event::Loading(true));
+    hears(&mut panel, "to finish loading");
+    panel.send(1, Event::Opened(url.into()));
+    panel.send(1, Event::Loading(false));
+    hears(&mut panel, "not ready yet");
+    panel.send(1, Event::Watch { password: false });
+    assert!(panel.ask(Claude, Task::Inspect).waiting());
+}
+
 #[test]
 fn after_a_no_an_agent_goes_on_where_it_was() {
     let mut panel = Panel::with(&["https://was-here.test/", "https://user-here.test/"]);
