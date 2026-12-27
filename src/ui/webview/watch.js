@@ -78,7 +78,7 @@ say => {
     // What the boxes around an element leave of it to see, now or once the user
     // has scrolled there. Nobody scrolls to what a box hides for good. Most
     // fields of a page share their boxes, so each is measured once in a turn. The
-    // last number says how far down they are scrolled.
+    // last numbers say how far down and to the side they are scrolled.
     const free = [-Infinity, Infinity], none = [Infinity, -Infinity];
     let rooms = new Map();
     const limit = (old, from, to, kind, later) => {
@@ -92,13 +92,14 @@ say => {
         let up = carrier(el);
         for (; up && up !== document.body && up !== document.documentElement && !rooms.has(up); up = carrier(up)) ways.push(up);
         const page = document.scrollingElement === document.body ? 0 : document.body?.scrollTop ?? 0;
-        let now = rooms.get(up) ?? [free, free, free, free, up ? scrollY + page : 0];
+        let now = rooms.get(up) ?? [free, free, free, free, ...up ? [scrollY + page, scrollX] : [0, 0]];
         for (const way of ways.reverse()) {
             const box = way.getBoundingClientRect(), {display, overflowX, overflowY} = getComputedStyle(way);
             // These two have no box of their own to hide anything.
             if (!["contents", "inline"].includes(display)) now = [limit(now[0], box.left, box.right, overflowX), limit(now[1], box.top, box.bottom, overflowY),
                 limit(now[2], box.left, box.right, overflowX, true), limit(now[3], box.top, box.bottom, overflowY, true),
-                now[4] + way.scrollTop];
+                // A box that turns by its whole width puts one field in place of another.
+                now[4] + way.scrollTop, now[5] + (way.scrollLeft % way.clientWidth ? way.scrollLeft : 0)];
             rooms.set(way, now);
         }
         return now;
@@ -109,8 +110,8 @@ say => {
             .some(el => el && ["hidden", "clip"].includes(getComputedStyle(el).overflowX)));
         return rooms.get(document);
     };
-    const cut = (el, later) => {
-        const at = el.getBoundingClientRect(), [x, y] = room(el).slice(later ? 2 : 0);
+    const cut = (el, side, down = side) => {
+        const at = el.getBoundingClientRect(), all = room(el), x = all[side ? 2 : 0], y = all[down ? 3 : 1];
         return at.right <= x[0] || at.left >= x[1] || at.bottom <= y[0] || at.top >= y[1] ||
             at.left >= innerWidth && narrow();
     };
@@ -155,8 +156,8 @@ say => {
     // Where a field is. The user scrolls down a long form, and then another field
     // is where the password field was on the screen.
     const spot = el => {
-        const box = el.getBoundingClientRect(), y = room(el)[4];
-        return {left: box.left + scrollX, right: box.right + scrollX, top: box.top + y, bottom: box.bottom + y};
+        const box = el.getBoundingClientRect(), [y, x] = room(el).slice(4);
+        return {left: box.left + x, right: box.right + x, top: box.top + y, bottom: box.bottom + y};
     };
     // Show password can also put a plain field where the first one was. However
     // the page does that, the new one shows up in the same place.
@@ -171,7 +172,9 @@ say => {
             if (old === el || differs(el, was.words)) return false;
             // The page may also lay one over the other. Only the upper one counts.
             // A row that opens above the first one takes the place it had before.
-            const there = inView(old), at = there ? spot(old) : was, more = there ? 0 : box.bottom - box.top;
+            // A box may have scrolled it up or down, but one that turns to the side
+            // can put another field in its place.
+            const there = inView(old) || near(old) && !cut(old, false, true), at = there ? spot(old) : was, more = there ? 0 : box.bottom - box.top;
             return x > at.left && x < at.right && y > at.top - more && y < at.bottom + more ||
                 // The page may have moved since, but not what held the field.
                 !there && was.holder?.deref()?.contains(el);

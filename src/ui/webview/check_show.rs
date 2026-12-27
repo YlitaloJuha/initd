@@ -6,7 +6,7 @@ use crate::browser_tools::Action;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 /// `t` shows the password and `z` is where it is typed then.
-const SWAPS: [(&str, &str); 50] = [
+const SWAPS: [(&str, &str); 52] = [
     (
         "s1",
         "<div id=b><input id=a type=password name=login_pass></div><button id=t onclick=\"b.innerHTML='<input id=z name=login_pass>'\">t</button>",
@@ -203,12 +203,21 @@ const SWAPS: [(&str, &str); 50] = [
         "<div style='height:200px;overflow:auto' id=s><div style='height:80px'></div><div id=b><p><input id=a type=password></p></div><div style='height:600px'></div></div><button id=t onclick=\"b.innerHTML='<p><input id=z></p>';setTimeout(()=>s.scrollTop=70,50)\">t</button>",
     ),
     (
+        "aside",
+        "<div style='width:400px;overflow:auto' id=s><div style='width:1500px;padding-left:200px'><div id=b><p><input id=a type=password></p></div></div></div><button id=t onclick=\"b.innerHTML='<p><input id=z></p>';setTimeout(()=>s.scrollLeft=150,50)\">t</button>",
+    ),
+    (
         "floating",
-        "<div style='height:2000px'></div><div style='position:fixed;left:20px;top:60px'><div id=b><p><input id=a type=password></p></div><button id=t onclick=\"b.innerHTML='<p><input id=z></p>';setTimeout(()=>window.scrollTo(0,300),50)\">t</button></div>",
+        "<div style='width:2000px;height:2000px'></div><div style='position:fixed;left:20px;top:60px'><div id=b><p><input id=a type=password></p></div><button id=t onclick=\"b.innerHTML='<p><input id=z></p>';setTimeout(()=>window.scrollTo(300,300),50)\">t</button></div>",
     ),
     (
         "placed",
-        "<div style='height:2000px'></div><div style='position:absolute;left:20px;top:200px'><div id=b><p><input id=a type=password></p></div><button id=t onclick=\"b.innerHTML='<p><input id=z></p>';setTimeout(()=>window.scrollTo(0,100),50)\">t</button></div>",
+        "<div style='width:2000px;height:2000px'></div><div style='position:absolute;left:200px;top:200px'><div id=b><p><input id=a type=password></p></div><button id=t onclick=\"b.innerHTML='<p><input id=z></p>';setTimeout(()=>window.scrollTo(150,100),50)\">t</button></div>",
+    ),
+    // Without a doctype the body stands for the page.
+    (
+        "quirks",
+        "<div style='height:200px'></div><div id=b><p><input id=a type=password></p></div><button id=t onclick=\"b.innerHTML='<p><input id=z></p>';setTimeout(()=>window.scrollTo(0,100),50)\">t</button><div style='height:2000px'></div>",
     ),
     (
         "bodily",
@@ -227,7 +236,7 @@ const SWAPS: [(&str, &str); 50] = [
         "<div style='text-align:center' id=c><div id=b><input id=a type=password></div></div><button id=t onclick=\"b.innerHTML='<input id=z>';setTimeout(()=>c.style.paddingLeft='400px',50)\">t</button>",
     ),
 ];
-const OTHERS: [(&str, &str); 57] = [
+const OTHERS: [(&str, &str); 60] = [
     // The text is the user's, whatever the page says about it.
     (
         "r1",
@@ -449,6 +458,21 @@ const OTHERS: [(&str, &str); 57] = [
         "long",
         "<div id=s style='height:200px;overflow:auto'><p id=p>Key <input type=password></p><div style='height:600px'></div><p id=q>City <input id=z name=city></p><div style='height:600px'></div></div><button id=t onclick='s.scrollTop=q.offsetTop-p.offsetTop'>t</button>",
     ),
+    // Such a row in an app that scrolls in a box, and the user scrolls on.
+    (
+        "onward",
+        "<div id=s style='height:200px;overflow:auto'><p><button id=t onclick='r.hidden=false'>Company</button></p><p id=r hidden>Company <input id=z name=company oninput='setTimeout(()=>s.scrollTop=400,50)'></p><p>Password <input type=password></p><div style='height:900px'></div></div>",
+    ),
+    // The same to the side, in a table with many columns.
+    (
+        "columns",
+        "<div id=s style='width:400px;overflow:auto'><table><tr><th>Name<th>Key<th>City<th>Plan<tr><td><input name=who><td><input id=a type=password name=key><td><input name=city><td><input id=z name=plan><td><div style='width:900px'></div></table></div><button id=t onclick='s.scrollLeft=z.getBoundingClientRect().left-a.getBoundingClientRect().left'>t</button>",
+    ),
+    // The password field cannot be used, but it is still there.
+    (
+        "off",
+        "<p><button id=t onclick='r.hidden=false'>Company</button></p><p id=r hidden>Company <input id=z name=company></p><p>Password <input type=password disabled></p>",
+    ),
     (
         "trap",
         "<form><input type=password style='display:none' name=trap><label for=z>Project title</label><input id=z></form>",
@@ -484,7 +508,12 @@ pub(super) fn page(path: &str) -> Option<String> {
     } else {
         (*body).to_owned()
     };
-    Some(format!("<!doctype html><title>{name}</title>{body}"))
+    let kind = if name == "quirks" {
+        ""
+    } else {
+        "<!doctype html>"
+    };
+    Some(format!("{kind}<title>{name}</title>{body}"))
 }
 
 /// Ten seconds without a sound. The page notes what the player reports.
@@ -625,6 +654,12 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
     lab.page("t.click(); field.focus()")?;
     lab.enter("", "made-up-word")?;
     lab.closed("a field in a part of its own")?;
+    // It comes with one press, and the next one follows at once.
+    lab.open("show/part")?;
+    lab.page("const n = document.body.appendChild(document.createElement('div')); n.onclick = () => { field = n.attachShadow({mode: 'open'}).appendChild(document.createElement('input')); field.type = 'password' }; n.click()")?;
+    lab.page("t.click(); field.focus()")?;
+    lab.enter("", "made-up-word")?;
+    lab.closed("a part that came with the last press")?;
     lab.open("show/pressed")?;
     lab.page("t.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true})); t.click()")?;
     lab.enter("z", "made-up-word")?;
@@ -682,6 +717,9 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
         "generated",
         "rows",
         "long",
+        "onward",
+        "columns",
+        "off",
         "letters",
     ] {
         lab.open(&format!("show/{name}"))?;
