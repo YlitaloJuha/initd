@@ -226,6 +226,8 @@ impl WebView {
     /// agent may go. `before_agent` comes first.
     pub(super) fn open_for(&self, agent: Agent, process: Weak<()>, address: &str) {
         self.lead().take(agent, process, Some(address));
+        // The tab can be new, so nothing else has asked for this yet.
+        self.tell_use();
         self.navigate(address);
     }
 }

@@ -128,6 +128,9 @@ fn knows(
             }
             go(&mut tab, url);
             tab.make_view(parent, &ctx, &desk, dir);
+            // Also in the new tab, which had no view when the agent asked.
+            let waits = tab.view.as_ref().is_some_and(|view| watched(view).get());
+            ensure!(waits, "nothing would say that the user is there");
             if by_user {
                 tab.event(&ctx, Event::Used, false);
                 tab.let_go();
