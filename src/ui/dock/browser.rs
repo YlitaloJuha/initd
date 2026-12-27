@@ -339,6 +339,10 @@ fn a_focused_address_follows_the_page_until_it_is_edited() {
     // Clicking a link in the native view leaves egui's focus in the field.
     tab.moved("https://example.org/next".into(), true);
     assert_eq!(tab.address, "https://example.org/next");
+    // An agent opens a page, and the site sends it on.
+    tab.coming("https://example.org/short".into());
+    tab.moved("https://example.org/long".into(), true);
+    assert_eq!(tab.address, "https://example.org/long");
     tab.address = "docs.rs".into();
     tab.moved("https://example.org/last".into(), true);
     assert_eq!(tab.address, "docs.rs");
@@ -456,6 +460,8 @@ pub(super) struct Browser {
     settings_open: bool,
     settings_reset: bool,
     address: String,
+    /// What initd put in the address field last. Anything else is from the user.
+    given: String,
     source: String,
     copied_until: f64,
     title: String,
@@ -548,6 +554,7 @@ impl Browser {
             settings_open: false,
             settings_reset: false,
             focus: address.is_empty(),
+            given: address.clone(),
             address,
             source: String::new(),
             copied_until: 0.,
@@ -798,10 +805,14 @@ impl Browser {
     }
     fn moved(&mut self, source: String, editing_address: bool) {
         self.reset_page();
-        if !editing_address || self.address == self.source {
-            self.address = source.clone();
+        if !editing_address || self.address == self.given {
+            self.gives(source.clone());
         }
         self.source = source;
+    }
+    fn gives(&mut self, address: String) {
+        self.given.clone_from(&address);
+        self.address = address;
     }
     fn events(&mut self, ctx: &Context, editing_address: bool) -> Option<Action> {
         while let Some(event) = self.view.as_mut().and_then(WebView::poll) {
@@ -1072,7 +1083,7 @@ impl Browser {
     }
     /// The same, or an address. One that is only selected loses nothing.
     pub(super) fn writes(&self, ctx: &Context) -> bool {
-        let address = self.address != self.source;
+        let address = self.address != self.given;
         self.answering(ctx) || address && ctx.memory(|m| m.has_focus(edit_id(self.id)))
     }
     pub(super) fn may_close(&self) -> bool {
@@ -1132,7 +1143,7 @@ impl Browser {
     fn say(&mut self, id: u64, said: native::Said) {
         let leaves = |open: &ask::Open| matches!(open.dialog.ask, Ask::Leave { .. });
         if self.dialogs.first().is_some_and(leaves) && matches!(said, native::Said::No) {
-            self.address = self.source.clone();
+            self.gives(self.source.clone());
         }
         #[cfg(test)]
         self.said.push((
@@ -1398,7 +1409,7 @@ impl Browser {
     fn coming(&mut self, dest: String) {
         self.reset_page();
         self.error.clear();
-        self.address = dest;
+        self.gives(dest);
     }
 
     /// Goes on with what an agent does here. Runs in every frame, also while
@@ -2490,6 +2501,13 @@ impl Browser {
 impl Browser {
     pub(super) fn send(&mut self, ctx: &Context, event: Event) {
         assert!(self.event(ctx, event, false).is_none());
+    }
+    pub(super) fn type_address(&mut self, words: &str) {
+        self.address = words.into();
+    }
+    /// While the address has the focus.
+    pub(super) fn send_while_selected(&mut self, ctx: &Context, event: Event) {
+        assert!(self.event(ctx, event, true).is_none());
     }
     pub(super) fn open_by_user(&mut self, address: &str) {
         self.navigate(Ok(address.into()));

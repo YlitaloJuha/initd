@@ -372,6 +372,7 @@ fn an_agent_closes_only_what_it_opened_and_nobody_uses() {
 fn an_agent_does_not_close_or_replace_what_the_user_is_typing_or_marking() {
     let from = "https://closes-under-user.test";
     let mut panel = Panel::with(&["https://stays.test/"]);
+    let ctx = panel.ctx.clone();
     assert!(panel.ask(Claude, open(from)).answer().is_ok());
     let tab = panel.id(1);
     let answer = egui::Id::new(("page dialog", 1_u64)).with("Password");
@@ -394,6 +395,8 @@ fn an_agent_does_not_close_or_replace_what_the_user_is_typing_or_marking() {
                 again: false,
             };
             panel.send(1, Event::Dialog(dialog));
+        } else {
+            panel.tab(1).type_address("docs.r");
         }
         panel.ctx.memory_mut(|m| m.request_focus(field));
         assert!(closes(&mut panel).unwrap_err().contains("The user"));
@@ -401,10 +404,19 @@ fn an_agent_does_not_close_or_replace_what_the_user_is_typing_or_marking() {
         assert!(error.contains("The user is typing"), "{error}");
         panel.ctx.memory_mut(|m| m.surrender_focus(field));
     }
-    panel.ctx.memory_mut(|m| m.request_focus(edit_id(tab)));
     panel.send(1, Event::Answered(1));
     panel.send(1, Event::Source(from.into()));
-    assert!(goes(&mut panel).is_ok(), "the address is only selected");
+    // The address is only selected, also while a page is on its way and after
+    // the site sent it on to another one.
+    panel.ctx.memory_mut(|m| m.request_focus(edit_id(tab)));
+    for sent_on in [false, true, false] {
+        if sent_on {
+            let event = Event::Source("https://sent-on.test/".into());
+            panel.tab(1).send_while_selected(&ctx, event);
+        }
+        let went = goes(&mut panel);
+        assert!(went.is_ok(), "{went:?} {sent_on}");
+    }
     panel.ctx.memory_mut(|m| m.surrender_focus(edit_id(tab)));
     panel.tab(1).annotate_now();
     assert!(closes(&mut panel).unwrap_err().contains("The user"));
