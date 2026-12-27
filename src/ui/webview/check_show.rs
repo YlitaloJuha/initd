@@ -6,7 +6,7 @@ use crate::browser_tools::Action;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 /// `t` shows the password and `z` is where it is typed then.
-const SWAPS: [(&str, &str); 52] = [
+const SWAPS: [(&str, &str); 54] = [
     (
         "s1",
         "<div id=b><input id=a type=password name=login_pass></div><button id=t onclick=\"b.innerHTML='<input id=z name=login_pass>'\">t</button>",
@@ -203,8 +203,17 @@ const SWAPS: [(&str, &str); 52] = [
         "<div style='height:200px;overflow:auto' id=s><div style='height:80px'></div><div id=b><p><input id=a type=password></p></div><div style='height:600px'></div></div><button id=t onclick=\"b.innerHTML='<p><input id=z></p>';setTimeout(()=>s.scrollTop=70,50)\">t</button>",
     ),
     (
-        "aside",
+        "sidestep",
         "<div style='width:400px;overflow:auto' id=s><div style='width:1500px;padding-left:200px'><div id=b><p><input id=a type=password></p></div></div></div><button id=t onclick=\"b.innerHTML='<p><input id=z></p>';setTimeout(()=>s.scrollLeft=150,50)\">t</button>",
+    ),
+    // Further than the box is wide, or by just its height.
+    (
+        "farther",
+        "<div style='width:400px;overflow:auto' id=s><div style='width:1500px;padding-left:600px'><div id=b><p><input id=a type=password></p></div></div></div><button id=t onclick=\"s.scrollLeft=300;a.focus();b.innerHTML='<p><input id=z></p>';setTimeout(()=>s.scrollLeft=500,50)\">t</button>",
+    ),
+    (
+        "level",
+        "<div style='height:200px;overflow:auto' id=s><div style='height:250px'></div><div id=b><p><input id=a type=password></p></div><div style='height:900px'></div></div><button id=t onclick=\"s.scrollTop=100;a.focus();b.innerHTML='<p><input id=z></p>';setTimeout(()=>s.scrollTop=200,50)\">t</button>",
     ),
     (
         "floating",
@@ -553,6 +562,10 @@ impl Lab {
 
 pub(super) fn run(lab: &mut Lab) -> Result<()> {
     let long = Duration::from_secs(20);
+    let mut names = std::collections::HashSet::new();
+    for (name, _) in SWAPS.iter().chain(&OTHERS) {
+        ensure!(names.insert(name), "two pages with the name {name}");
+    }
     for (name, _) in SWAPS {
         for path in [format!("show/{name}"), format!("show/in/{name}")] {
             lab.open(&path)?;
