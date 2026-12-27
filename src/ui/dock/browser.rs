@@ -905,6 +905,7 @@ impl Browser {
                 if let Some(typed) = self.tried.take().filter(|_| self.address == self.given) {
                     self.address = typed;
                 }
+                self.knows = self.knows.map(Knows::failed);
                 self.loading = false;
                 self.error = e;
             }

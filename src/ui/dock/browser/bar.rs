@@ -86,6 +86,14 @@ impl Knows {
             _ => self,
         }
     }
+    /// The page that it sent the tab to does not come.
+    pub(super) fn failed(self) -> Self {
+        if self == Self::Next {
+            Self::Nothing
+        } else {
+            self
+        }
+    }
     pub(super) fn on_the_way(self) -> Self {
         match self {
             Self::Page | Self::Used(_) => self.used(),
