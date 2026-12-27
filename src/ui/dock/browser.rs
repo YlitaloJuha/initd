@@ -505,6 +505,8 @@ pub(super) struct Browser {
     pub(super) paused: bool,
     /// The user has used this tab.
     pub(super) touched: bool,
+    /// The user is typing an address or an answer above the page.
+    writes: bool,
     /// An agent asked for this tab, and no page is on its way yet.
     fresh: bool,
     /// The first page of an agent, until there is a view for it.
@@ -580,6 +582,7 @@ impl Browser {
             hold: None,
             paused: false,
             touched: false,
+            writes: false,
             fresh: false,
             first: None,
             comes: None,
@@ -1067,6 +1070,11 @@ impl Browser {
     pub(super) fn answering(&self, ctx: &Context) -> bool {
         self.dialogs.iter().any(|open| open.writing(ctx))
     }
+    /// The same, or an address. One that is only selected loses nothing.
+    pub(super) fn writes(&self, ctx: &Context) -> bool {
+        let address = self.address != self.source;
+        self.answering(ctx) || address && ctx.memory(|m| m.has_focus(edit_id(self.id)))
+    }
     pub(super) fn may_close(&self) -> bool {
         #[cfg(test)]
         if self.unsaved {
@@ -1075,11 +1083,11 @@ impl Browser {
         self.view.as_ref().is_none_or(WebView::may_close)
     }
     /// The question of the page, for the user.
-    fn dialog(&mut self, ui: &mut Ui) {
+    fn dialog(&mut self, ui: &mut Ui, room: f32) {
         let Some(open) = self.dialogs.first_mut() else {
             return;
         };
-        let Some(choice) = open.show(ui) else {
+        let Some(choice) = open.show(ui, room) else {
             return;
         };
         self.answer(choice);
@@ -1411,6 +1419,7 @@ impl Browser {
             let now = scene.modes[run.agent.provider as usize];
             run.agent.rights = run.agent.rights.stricter(now);
         }
+        self.writes = self.writes(ctx);
         self.advance(ctx, scene);
         self.answered(scene);
         self.keep_hold(ctx, scene.busy);
@@ -1557,6 +1566,14 @@ impl Browser {
             return Some("The user is annotating this page.".into());
         }
         if let Task::Navigate { url: target } | Task::OpenTab { url: target } = action {
+            // Another page would take away what is there so far.
+            if self.writes {
+                return Some(
+                    "The user is typing above this page, so nothing was done. Try again later, or \
+                     use open_tab."
+                        .into(),
+                );
+            }
             return match url(target) {
                 Ok(dest) => {
                     let site = Site::of(&dest);
@@ -2335,7 +2352,7 @@ impl Browser {
             self.settings_open = false;
         }
         if self.settings_open {
-            self.dialog(ui);
+            self.dialog(ui, f32::INFINITY);
             if !self.settings(ui, app, granted) {
                 return None;
             }
@@ -2364,12 +2381,12 @@ impl Browser {
             // The page has to stay on show, because the user may be typing in it.
             // A question leaves it at least this much, so that its answers show too.
             const PAGE: f32 = 32.;
-            let room = ui.available_height();
-            let most = if self.waits() { room - PAGE } else { 0. };
+            let half = ui.available_height() / 2.;
+            let room = if self.waits() { half * 2. - PAGE } else { 0. }.max(half);
             ScrollArea::vertical()
                 .id_salt("browser notices")
                 .min_scrolled_height(0.)
-                .max_height(most.max(room / 2.))
+                .max_height(room)
                 .show(ui, |ui| {
                     // First, so that no page can push Take over and Stop out of sight.
                     if let Some(grant) = grant
@@ -2378,7 +2395,7 @@ impl Browser {
                     {
                         self.bar(ui, app, grant);
                     }
-                    self.dialog(ui);
+                    self.dialog(ui, room - ui.min_rect().height());
                     if !self.error.is_empty() {
                         ui.horizontal(|ui| {
                             if ui

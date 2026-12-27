@@ -246,7 +246,13 @@ fn a_tab_of_an_agent_leaves_a_terminal_and_a_search_to_the_user() -> Result<()> 
 #[test]
 fn a_question_shows_its_answers_and_a_part_of_the_page_in_two_panes() -> Result<()> {
     use webview::Ask;
-    let site = "https://agent-bar.test";
+    let short = ("https://agent-bar.test".to_owned(), "Replace the address?");
+    let words = "many words ".repeat(180);
+    let long = (
+        format!("https://{}attacker.test", "bank.test.".repeat(14)),
+        &*words,
+    );
+    let wordy = (short.0.clone(), &*words);
     let sign = Ask::SignIn {
         secure: true,
         again: false,
@@ -254,12 +260,20 @@ fn a_question_shows_its_answers_and_a_part_of_the_page_in_two_panes() -> Result<
     let prompt = Ask::Prompt {
         default: String::new(),
     };
-    for (size, ask, names) in [
-        ([1100, 720], Ask::Confirm, ["Cancel", "OK"]),
-        ([1100, 720], prompt.clone(), ["Cancel", "OK"]),
-        ([1440, 900], sign, ["Cancel", "Sign in"]),
-        ([1440, 900], prompt, ["Cancel", "OK"]),
-    ] {
+    let asks = [
+        (Ask::Confirm, ["Cancel", "OK"]),
+        (sign, ["Cancel", "Sign in"]),
+        (prompt, ["Cancel", "OK"]),
+    ];
+    let sizes = [[790, 570], [1100, 720], [1500, 720]];
+    for n in 0..20 {
+        // At the end, an ordinary site with a long text and a field.
+        let ((site, text), size, (ask, names)) = if n < 18 {
+            let size = sizes[n / 6];
+            ([&short, &long][n / 3 % 2], size, asks[n % 3].clone())
+        } else {
+            (&wordy, sizes[n - 17], asks[2].clone())
+        };
         let (_dir, mut app, ctx) = shared(size, Claude)?;
         app.dock.beside("https://of-codex.test/");
         app.dock.agent_clicked(Codex, "");
@@ -270,9 +284,9 @@ fn a_question_shows_its_answers_and_a_part_of_the_page_in_two_panes() -> Result<
         let event = webview::Event::Dialog(webview::Dialog {
             id: 1,
             ask,
-            text: "Replace the address?".into(),
-            from: site.into(),
-            again: false,
+            text: (*text).into(),
+            from: site.clone(),
+            again: true,
         });
         app.dock.browser_event(&ctx, event);
         next(&mut app, &ctx, size);
@@ -286,9 +300,20 @@ fn a_question_shows_its_answers_and_a_part_of_the_page_in_two_panes() -> Result<
                 }
                 _ => false,
             });
-            assert!(seen, "{name} {size:?}");
+            assert!(seen, "{name} {size:?} {site}");
         }
-        assert!(app.dock.page_on_screen() && page.height() >= 24., "{page}");
+        assert!(app.dock.page_on_screen() && page.height() >= 23., "{page}");
+        // The fields show as well, but for the lowest panes and an address of many lines.
+        for field in ["Name", "Password", "Answer"] {
+            let field = egui::Id::new(("page dialog", 1_u64)).with(field);
+            if size != sizes[0]
+                && *site != long.0
+                && let Some(field) = ctx.read_response(field)
+            {
+                let seen = field.interact_rect.height();
+                assert!(seen > 20., "{size:?} {seen} {n}");
+            }
+        }
     }
     Ok(())
 }
