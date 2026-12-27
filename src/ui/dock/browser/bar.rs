@@ -86,8 +86,9 @@ impl Knows {
             _ => self,
         }
     }
-    /// The page that it sent the tab to does not come.
-    pub(super) fn failed(self) -> Self {
+    /// Nothing is on its way any more. The address can have failed, the user can
+    /// have stayed, or it was a place in the page.
+    pub(super) fn over(self) -> Self {
         if self == Self::Next {
             Self::Nothing
         } else {

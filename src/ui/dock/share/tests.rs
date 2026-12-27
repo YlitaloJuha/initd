@@ -1138,16 +1138,27 @@ fn an_agent_looks_again_after_a_page_went_elsewhere_by_itself() {
         comes(&mut panel, "h");
         looks_first(&mut panel, p, "a look after a click");
 
-        // Its address does not open, and then the page of the user goes on.
-        panel.tab(0).open_by_user(&at("i"));
-        comes(&mut panel, "i");
-        panel.tab(0).let_go();
-        let url = at("gone");
-        assert_eq!(done(&mut panel, p, Task::Navigate { url }), Ok(()));
-        panel.send(0, Event::Source(at("i")));
-        panel.send(0, Event::Error("No such host".into()));
-        comes(&mut panel, "j");
-        looks_first(&mut panel, p, "an address that did not open");
+        // Its address brings no page, and then the page of the user goes on.
+        for (case, to, stays, fails) in [
+            ("an address that did not open", "gone", "i", true),
+            ("the user stays", "away", "i", false),
+            ("a place in the page", "i#part", "i#part", false),
+        ] {
+            panel.tab(0).open_by_user(&at("i"));
+            comes(&mut panel, "i");
+            panel.tab(0).let_go();
+            let url = at(to);
+            assert_eq!(done(&mut panel, p, Task::Navigate { url }), Ok(()));
+            panel.send(0, Event::Source(at(to)));
+            panel.send(0, Event::Loading(true));
+            panel.send(0, Event::Source(at(stays)));
+            panel.send(0, Event::Loading(false));
+            if fails {
+                panel.send(0, Event::Error("No such host".into()));
+            }
+            comes(&mut panel, "j");
+            looks_first(&mut panel, p, case);
+        }
         // One that does open sends it on at once.
         panel.tab(0).open_by_user(&at("k"));
         comes(&mut panel, "k");

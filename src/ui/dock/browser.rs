@@ -877,6 +877,7 @@ impl Browser {
                 } else {
                     self.keyboard_back();
                     self.failed = self.tried.take();
+                    self.knows = self.knows.map(Knows::over);
                 }
             }
             Event::Title(s) => self.title = chrome::short(&s, 150),
@@ -915,7 +916,6 @@ impl Browser {
                 {
                     self.address.clone_from(typed);
                 }
-                self.knows = self.knows.map(Knows::failed);
                 self.loading = false;
                 self.error = e;
             }
