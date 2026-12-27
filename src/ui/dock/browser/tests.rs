@@ -73,6 +73,7 @@ impl Tab {
             questions: vec![],
         };
         tab.browser.ready = true;
+        tab.browser.knows = [Knows::Page; 2];
         tab.open(address);
         tab.send(CLEAN);
         tab

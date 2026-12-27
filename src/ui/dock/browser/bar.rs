@@ -7,6 +7,9 @@ const HOLD: Duration = Duration::from_secs(60);
 pub(super) const TAKEN: &str = "The user has taken over this tab, so nothing was done. Wait until they give it back. You can \
      still read it.";
 
+const UNKNOWN: &str = "You have not looked at the page in this tab yet, or it is another one since, so nothing was done. \
+     Inspect it before you use it, or open a tab of your own with open_tab.";
+
 /// An agent that uses a tab.
 pub(in crate::ui::dock) struct Hold {
     pub provider: Provider,
@@ -44,6 +47,41 @@ impl Hold {
     /// When it ends without another action, or `None` if it has ended.
     pub(in crate::ui::dock) fn left(&self) -> Option<Duration> {
         HOLD.checked_sub(self.at.elapsed())
+    }
+}
+
+/// What an agent knows of the page in a tab. A selector says nothing about
+/// another page, so it clicks, types and scrolls only on one that it knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Knows {
+    Nothing,
+    /// It has sent the tab to a page that is not there yet.
+    Next,
+    /// It has looked at the page or brought it here.
+    Page,
+    /// The same, but the user or the other agent has used the tab since. The
+    /// next page comes from them.
+    Until,
+}
+impl Knows {
+    pub(super) fn on_another_page(self) -> Self {
+        if self == Self::Until {
+            Self::Nothing
+        } else {
+            self
+        }
+    }
+    pub(super) fn opened(self) -> Self {
+        if self == Self::Next { Self::Page } else { self }
+    }
+    pub(super) fn on_the_way(self) -> Self {
+        if self == Self::Page { self } else { Self::Next }
+    }
+    fn used_by_others(self) -> Self {
+        match self {
+            Self::Page | Self::Until => Self::Until,
+            Self::Next | Self::Nothing => Self::Nothing,
+        }
     }
 }
 
@@ -145,10 +183,31 @@ impl Browser {
             other.provider.name()
         ))
     }
+    /// The agent has seen the page as it is now.
+    pub(super) fn learns(&mut self, p: Provider) {
+        self.knows[p as usize] = Knows::Page;
+        // The next page can be one of the user.
+        if let Some(view) = &self.view {
+            view.tell_use();
+        }
+    }
+    /// Why this agent may not use the page now.
+    pub(super) fn not_known(&self, p: Provider) -> Option<String> {
+        matches!(self.knows[p as usize], Knows::Nothing | Knows::Next).then(|| UNKNOWN.to_owned())
+    }
+    /// The user, or else this agent, does something here.
+    fn used_by(&mut self, agent: Option<Provider>) {
+        for p in BOTH.into_iter().filter(|p| Some(*p) != agent) {
+            self.knows[p as usize] = self.knows[p as usize].used_by_others();
+        }
+    }
     /// An agent does something here now.
     pub(in crate::ui::dock) fn takes(&mut self, p: Provider, action: &Task, label: &str) {
         if !acts(action) && self.held_against(p) {
             return;
+        }
+        if acts(action) {
+            self.used_by(Some(p));
         }
         let acted = self
             .hold
@@ -229,6 +288,7 @@ impl Browser {
     /// The user works here now, and the agent waits.
     pub(in crate::ui::dock) fn take_over(&mut self) {
         self.touched = true;
+        self.used_by(None);
         if self.hold.is_none() {
             return;
         }

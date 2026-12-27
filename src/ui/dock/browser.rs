@@ -18,8 +18,8 @@ use crate::shared::{
 use crate::store::SearchEngine;
 use crate::ui::motion::glide::Glide;
 use crate::ui::webview::{self as native, Ask, Event, Seen, Shield, WebView};
-use bar::Hold;
 pub(super) use bar::acts;
+use bar::{Hold, Knows};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -511,6 +511,8 @@ pub(super) struct Browser {
     pub(super) paused: bool,
     /// The user has used this tab.
     pub(super) touched: bool,
+    /// What each agent knows of the page here.
+    knows: [Knows; 2],
     /// The user is typing an address or an answer above the page.
     writes: bool,
     /// An agent asked for this tab, and no page is on its way yet.
@@ -589,6 +591,7 @@ impl Browser {
             hold: None,
             paused: false,
             touched: false,
+            knows: [Knows::Nothing; 2],
             writes: false,
             fresh: false,
             first: None,
@@ -805,6 +808,7 @@ impl Browser {
     }
     fn moved(&mut self, source: String, editing_address: bool) {
         self.reset_page();
+        self.knows = self.knows.map(Knows::on_another_page);
         if !editing_address || self.address == self.given {
             self.gives(source.clone());
         }
@@ -827,6 +831,7 @@ impl Browser {
             Event::Ready => self.ready = true,
             Event::Opened(address) => {
                 self.reset_page();
+                self.knows = self.knows.map(Knows::on_another_page).map(Knows::opened);
                 self.opened = address;
                 self.framed.clear();
                 self.page = Page::Unknown;
@@ -1338,7 +1343,12 @@ impl Browser {
                 };
                 self.start(run, next);
             }
-            Step::CheckAgain(_, result) => self.finished(run.request, &run.agent, result),
+            Step::CheckAgain(_, result) => {
+                if result.is_ok() {
+                    self.learns(run.agent.provider);
+                }
+                self.finished(run.request, &run.agent, result);
+            }
             _ => {}
         }
     }
@@ -1631,6 +1641,9 @@ impl Browser {
                 let told = self.told(agent, false).unwrap_or_else(|e| e);
                 Some(format!("Nothing was done.\n{told}"))
             }
+            Task::Click { .. } | Task::Type { .. } | Task::Scroll { .. } => {
+                self.not_known(agent.provider)
+            }
             _ => None,
         })
     }
@@ -1817,6 +1830,7 @@ impl Browser {
         self.stopped = None;
         let p = agent.provider;
         self.takes(p, &request.action, "");
+        self.knows[p as usize] = self.knows[p as usize].on_the_way();
         self.before_agent();
         match &self.view {
             Some(view) => view.open_for(agent, request.process(), &dest),
@@ -2542,8 +2556,17 @@ impl Dock {
         browser.ready = true;
         browser.source = source.into();
         browser.page = Page::Clean;
+        // As if both agents had looked at it.
+        browser.knows = [Knows::Page; 2];
         self.open = true;
         self.add(0, None, Kind::Browser(Box::new(browser)));
+    }
+    /// One that no agent has looked at.
+    pub(super) fn unknown_browser(&mut self, source: &str) {
+        self.loaded_browser(source);
+        if let Some(browser) = self.panes[0].tabs.last_mut().and_then(Tool::browser) {
+            browser.knows = [Knows::Nothing; 2];
+        }
     }
     /// The same page in a pane of its own, and which one has the keyboard.
     pub(in crate::ui) fn beside(&mut self, source: &str) {

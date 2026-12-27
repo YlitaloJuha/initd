@@ -171,6 +171,7 @@ fn leads(tab: &mut Browser, address: &str) -> anyhow::Result<()> {
         tab.reset_page();
         (tab.source, tab.opened) = (HERE.into(), HERE.into());
         (tab.page, tab.loading) = (Page::Clean, false);
+        tab.knows = [Knows::Page; 2];
         let selector = "#pay".to_owned();
         let (request, asked) = Asked::new(Task::Click { selector }, Provider::Claude, mode);
         tab.consider(

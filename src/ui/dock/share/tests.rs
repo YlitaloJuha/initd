@@ -811,3 +811,118 @@ fn a_page_behind_another_can_be_read_and_never_used() {
     assert!(shared::may_touch(Some(&site), Page::Clean).is_err());
     shared::let_in_again(&site, true);
 }
+
+/// The user goes elsewhere in a tab that an agent knows, or the other agent does.
+#[test]
+fn an_agent_uses_only_a_page_that_it_has_looked_at_or_opened() {
+    let (known, other) = ("https://known.test/a", "https://known.test/b");
+    let on_page = || {
+        let selector = String::from("#go");
+        let text = "hello".into();
+        let scroll = Task::Scroll { x: 0, y: 1 };
+        [click(), Task::Type { selector, text }, scroll]
+    };
+    let comes = |panel: &mut Panel, source: &str| {
+        panel.send(0, Event::Loading(true));
+        panel.send(0, Event::Source(source.into()));
+        panel.send(0, Event::Opened(source.into()));
+        panel.send(0, Event::Watch { password: false });
+        panel.send(0, Event::Loading(false));
+    };
+    let looks = |panel: &mut Panel, p| {
+        let look = panel.ask(p, Task::Inspect);
+        if let Some((_, question)) = panel.questions.pop() {
+            question.respond(interaction::Reply::Approve);
+            panel.frame();
+        }
+        panel.play(0, json!({"text":"hello"}));
+        assert!(look.answer().is_ok());
+    };
+    let refused = |panel: &mut Panel, p, case: &str| {
+        for action in on_page() {
+            let error = panel.ask(p, action).answer().unwrap_err();
+            assert!(error.contains("not looked at the page"), "{case}: {error}");
+        }
+        assert!(panel.questions.is_empty(), "{case}");
+    };
+    for (n, mode) in [(0, FREE[0]), (1, FREE[1]), (0, "manual")] {
+        let p = BOTH[n];
+        for case in [
+            "address",
+            "click",
+            "later",
+            "in place",
+            "the other",
+            "shared again",
+        ] {
+            let mut panel = Panel::with(&[known]);
+            panel.desk.sessions[0].order.profiles[n].mode = mode.into();
+            looks(&mut panel, p);
+            // A page that goes elsewhere by itself is still the one it knows.
+            comes(&mut panel, "https://known.test/c");
+            let runs = panel.ask(p, click());
+            assert!(runs.waiting(), "{case}");
+            panel.tab(0).refuse_all("");
+            panel.questions.clear();
+            match case {
+                "address" => panel.tab(0).open_by_user(other),
+                "click" | "in place" => panel.send(0, Event::Used),
+                "later" => {
+                    panel.tab(0).let_go();
+                    panel.send(0, Event::Used);
+                }
+                "the other" => {
+                    panel.tab(0).let_go();
+                    let q = BOTH[1 - n];
+                    let click = panel.ask(q, click());
+                    panel.play(0, json!({"clicked":true}));
+                    assert!(click.answer().is_ok());
+                }
+                _ => {
+                    panel.dock.panes[0].tabs.clear();
+                    panel.dock.unknown_browser(known);
+                    let id = panel.id(0);
+                    panel.dock.grant.as_mut().unwrap().share = Share::starting_in(id);
+                }
+            }
+            // What the user did leaves the same page there.
+            if !["address", "shared again"].contains(&case) {
+                panel.tab(0).let_go();
+                assert!(panel.ask(p, click()).waiting(), "{case}");
+                panel.tab(0).refuse_all("");
+                panel.questions.clear();
+            }
+            match case {
+                "in place" => panel.send(0, Event::Source(other.into())),
+                "shared again" => {}
+                _ => comes(&mut panel, other),
+            }
+            panel.tab(0).let_go();
+            refused(&mut panel, p, case);
+            looks(&mut panel, p);
+            assert!(panel.ask(p, click()).waiting(), "{case}");
+        }
+    }
+    // A page that it opens is known once it is there, unless the user was faster.
+    for by_user in [false, true] {
+        let mut panel = Panel::with(&[known]);
+        panel.tab(0).open_by_user(other);
+        comes(&mut panel, other);
+        refused(&mut panel, Claude, "before");
+        let url = "https://known.test/d";
+        let go = panel.ask(Claude, Task::Navigate { url: url.into() });
+        assert!(go.answer().is_ok());
+        // The user stays on the page before, or its site cannot be reached.
+        refused(&mut panel, Claude, "on the way");
+        if by_user {
+            panel.send(0, Event::Used);
+            panel.tab(0).let_go();
+        }
+        comes(&mut panel, url);
+        if by_user {
+            refused(&mut panel, Claude, "the user was there");
+        } else {
+            assert!(panel.ask(Claude, click()).waiting());
+        }
+    }
+}
