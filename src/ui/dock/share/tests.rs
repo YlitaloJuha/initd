@@ -505,6 +505,24 @@ fn an_agent_does_not_close_or_replace_what_the_user_is_typing_or_marking() {
     assert!(closes(&mut panel).is_ok());
 }
 
+/// The address did not open, and the user corrects it.
+#[test]
+fn an_agent_does_not_replace_an_address_with_a_typo() {
+    let mut panel = Panel::with(&["https://has-typo.test/"]);
+    let tab = panel.id(0);
+    panel.tab(0).type_address("wrnog.test");
+    panel.tab(0).open_by_user("https://wrnog.test/");
+    panel.tab(0).let_go();
+    panel.send(0, Event::Loading(true));
+    panel.send(0, Event::Loading(false));
+    panel.send(0, Event::Error("No such host".into()));
+    assert_eq!(panel.tab(0).in_address_field(), "wrnog.test");
+    panel.ctx.memory_mut(|m| m.request_focus(edit_id(tab)));
+    let url = "https://has-typo.test/next".into();
+    let error = panel.ask(Claude, Task::Navigate { url }).answer();
+    assert!(error.unwrap_err().contains("The user is typing"));
+}
+
 #[test]
 fn the_list_says_nothing_of_pages_that_an_agent_may_not_read() {
     let names =
@@ -1201,6 +1219,12 @@ fn an_agent_looks_again_after_a_page_went_elsewhere_by_itself() {
         assert_eq!(done(&mut panel, p, Task::Inspect), Ok(()));
         comes(&mut panel, "inside");
         assert_eq!(done(&mut panel, p, scroll()), Ok(()));
+        // A click is no look at the place that the page has moved to.
+        panel.send(0, Event::Source(at("moved")));
+        clicks(&mut panel, p, "the page is still there");
+        panel.tab(0).long_ago();
+        comes(&mut panel, "moved");
+        looks_first(&mut panel, p, "it has only clicked there");
         comes(&mut panel, "b");
         looks_first(&mut panel, p, "after a look");
 
@@ -1240,6 +1264,13 @@ fn an_agent_looks_again_after_a_page_went_elsewhere_by_itself() {
         panel.send(0, Event::Used);
         panel.tab(0).let_go();
         clicks(&mut panel, p, "the user pressed something there");
+        // It was a download or a place in the page.
+        panel.send(0, Event::Loading(true));
+        panel.send(0, Event::Loading(false));
+        panel.tab(0).let_go();
+        clicks(&mut panel, p, "the page is still the same");
+        panel.send(0, Event::Used);
+        panel.tab(0).let_go();
         comes(&mut panel, "of-the-user");
         looks_first(&mut panel, p, "a page after a press of the user");
         clicks(&mut panel, p, "it has looked at that one");

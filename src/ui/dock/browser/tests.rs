@@ -746,6 +746,18 @@ fn an_address_with_data_opens_only_from_a_link_or_with_a_yes() {
     assert!(tab.questions.is_empty());
 }
 
+/// The first page of a tab waits for its web view.
+#[test]
+fn the_last_address_of_an_agent_is_the_one_that_opens() {
+    let mut tab = Tab::on("https://waits-for-view.test/");
+    for url in ["https://one.test/", "https://two.test/"] {
+        let url = url.to_owned();
+        assert!(tab.allow(Task::Navigate { url }).answer().is_ok());
+    }
+    let (_, _, first) = tab.browser.first.as_ref().unwrap();
+    assert_eq!(first, "https://two.test/");
+}
+
 #[test]
 fn a_question_ends_with_its_page_its_call_and_its_turn() {
     let address = "https://question-ends.test/";
