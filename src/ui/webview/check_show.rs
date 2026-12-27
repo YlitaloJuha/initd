@@ -648,6 +648,11 @@ pub(super) fn run(lab: &mut Lab) -> Result<()> {
         }
         lab.closed(name)?;
     }
+    // The page hides the text itself, and the user shows it before they type.
+    lab.open("show/undone")?;
+    lab.page("t.click()")?;
+    lab.enter("z", "made-up-word")?;
+    lab.closed("a text that was hidden")?;
     for name in [
         "words", "pair", "twice", "several", "carousel", "modal", "shifted", "sunk", "greyed",
     ] {

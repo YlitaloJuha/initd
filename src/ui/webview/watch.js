@@ -268,9 +268,12 @@ say => {
             attributeFilter: ["type"], attributeOldValue: true});
         fields(root);
     };
-    // A part of the page with a shadow root of its own does not say when it came.
+    // A part of the page with a shadow root of its own does not say when it came,
+    // and neither does a field whose text the page hides itself until this press.
     const parts = root => {
-        for (const el of root.querySelectorAll("*")) if (el.shadowRoot) {
+        for (const el of root.querySelectorAll("*")) {
+            if (el.localName === "input" && masked(el)) keep(el);
+            if (!el.shadowRoot) continue;
             follow(el.shadowRoot);
             parts(el.shadowRoot);
         }
