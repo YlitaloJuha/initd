@@ -408,26 +408,46 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn many_small_files_move_quickly() -> Result<()> {
+    fn move_batch() -> Result<std::time::Duration> {
         let home = tempfile::tempdir()?;
         let dir = filled(home.path())?;
         fs::create_dir(dir.join("node_modules"))?;
+        let body = |n| format!("{n:04}{}", "x".repeat(1996));
         for n in 0..600 {
-            fs::write(dir.join(format!("node_modules/{n}")), "x".repeat(2000))?;
+            fs::write(dir.join(format!("node_modules/{n}")), body(n))?;
         }
         let to = home.path().join("disk");
         fs::create_dir(&to)?;
         let t = std::time::Instant::now();
         across(&dir, &to, &names(&dir)?)?;
-        // Waiting for the disk after every file took over ten times as long.
-        assert!(t.elapsed().as_secs() < 8, "{:?}", t.elapsed());
+        let elapsed = t.elapsed();
         assert!(names(&dir)?.is_empty());
         assert_eq!(names(&to.join("node_modules"))?.len(), 600);
-        assert_eq!(
-            fs::read_to_string(to.join("node_modules/599"))?,
-            "x".repeat(2000)
-        );
+        for n in 0..600 {
+            assert_eq!(
+                fs::read_to_string(to.join(format!("node_modules/{n}")))?,
+                body(n)
+            );
+        }
+        assert_eq!(fs::read_to_string(to.join("src/app.py"))?, "print()");
+        assert_eq!(fs::read_to_string(to.join("notes.md"))?, "Notes");
+        Ok(elapsed)
+    }
+
+    #[test]
+    fn every_small_file_keeps_its_own_contents() -> Result<()> {
+        move_batch()?;
+        Ok(())
+    }
+
+    // Both desktop jobs run this separately. Hundreds of other writes in the
+    // parallel test suite can hide a regression in the number of disk flushes.
+    #[test]
+    #[ignore = "timed on its own after the regular tests"]
+    fn many_small_files_move_quickly() -> Result<()> {
+        let elapsed = move_batch()?;
+        eprintln!("Moved 600 small files in {elapsed:?}");
+        assert!(elapsed < std::time::Duration::from_secs(8), "{elapsed:?}");
         Ok(())
     }
 }

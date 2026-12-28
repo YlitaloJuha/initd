@@ -29,6 +29,7 @@ fi
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+cargo test --locked --lib many_small_files_move_quickly -- --ignored --nocapture
 
 for feature in "$@"; do
     case "$feature" in
