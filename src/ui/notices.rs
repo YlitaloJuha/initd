@@ -183,12 +183,12 @@ impl Default for Notices {
 impl Notices {
     /// Take clicks from now on. Nothing is shown or cleared yet.
     pub(crate) fn listen() -> Self {
-        #[allow(unused_mut)]
-        let mut notices = Self::default();
+        let notices = Self::default();
         #[cfg(any(windows, target_os = "macos"))]
-        {
-            notices.system = native::system(notices.reports.clone());
-        }
+        let notices = Self {
+            system: native::system(notices.reports.clone()),
+            ..notices
+        };
         notices
     }
 

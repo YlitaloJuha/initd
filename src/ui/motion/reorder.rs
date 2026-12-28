@@ -33,6 +33,17 @@ pub(in crate::ui) enum Axis {
     Down = 1,
 }
 
+/// Positions are measured along `axis`, in screen coordinates.
+pub(in crate::ui) struct Layout {
+    pub axis: Axis,
+    /// Leading edge of the first row.
+    pub start: f32,
+    /// Distance between consecutive rows, including the gap.
+    pub step: f32,
+    /// Visible part of the list that accepts a drop.
+    pub area: Rect,
+}
+
 #[derive(Clone, Copy)]
 struct Glide {
     from: f32,
@@ -166,22 +177,22 @@ pub(in crate::ui) struct Reorder {
 }
 
 impl Reorder {
-    /// `start` is where the first row begins on the screen, `step` the distance
-    /// from one row to the next and `area` where a drop counts. `rows` are the
-    /// ids of what is dragged. An id must stay with its row when others come
+    /// `rows` are the ids of what is dragged. An id must stay with its row when others come
     /// and go, or the drag ends. `moves` tells for a row and its new place what
     /// goes along with it and where that begins afterwards.
-    #[expect(clippy::too_many_arguments)]
     pub(in crate::ui) fn new(
         ui: &Ui,
         list: Id,
-        axis: Axis,
-        start: f32,
-        step: f32,
-        area: Rect,
+        layout: Layout,
         rows: &[Id],
         moves: impl Fn(usize, usize) -> (Range<usize>, usize),
     ) -> Self {
+        let Layout {
+            axis,
+            start,
+            step,
+            area,
+        } = layout;
         let ctx = ui.ctx();
         let axis = axis as usize;
         let (now, pass) = (ctx.input(|i| i.time), ctx.cumulative_pass_nr());

@@ -298,10 +298,12 @@ impl App {
                                 let order = Reorder::new(
                                     ui,
                                     ui.id().with("order"),
-                                    Axis::Sideways,
-                                    all.left(),
-                                    step,
-                                    strip,
+                                    reorder::Layout {
+                                        axis: Axis::Sideways,
+                                        start: all.left(),
+                                        step,
+                                        area: strip,
+                                    },
                                     &tabs.iter().map(tab_id).collect::<Vec<_>>(),
                                     |from, to| (from..from + 1, to),
                                 );

@@ -169,10 +169,12 @@ fn rows(ui: &mut Ui, s: &Session, size: f32, job: Option<&Job>) -> Option<Action
             let order = Reorder::new(
                 ui,
                 list,
-                Axis::Down,
-                all.top(),
-                height,
-                ui.clip_rect(),
+                reorder::Layout {
+                    axis: Axis::Down,
+                    start: all.top(),
+                    step: height,
+                    area: ui.clip_rect(),
+                },
                 &grips,
                 |from, to| s.steps(from, to),
             );
