@@ -126,7 +126,7 @@ impl App {
             .collect();
     }
 
-    fn can_switch_checkout(&self) -> Result<()> {
+    pub(super) fn can_switch_checkout(&self) -> Result<()> {
         let i = self.desk.active;
         let s = self.desk.session();
         ensure!(
@@ -142,7 +142,7 @@ impl App {
         );
         if let Some(ex) = self.explorer.get(&i) {
             ensure!(
-                ex.saving.is_empty() && !ex.docs.iter().any(Document::dirty),
+                ex.saving.is_empty() && !ex.has_unsaved(),
                 "Save or close unsaved files before switching."
             );
         }
@@ -175,7 +175,6 @@ impl App {
         };
         if let Some(ex) = self.explorer.get_mut(&i) {
             ex.forget_folders(changed);
-            ex.recent_files.retain(|path| !changed(path));
             ex.jump = None;
             ex.code = Default::default();
         }
@@ -394,7 +393,7 @@ impl App {
             );
             if let Some(ex) = self.explorer.get(&i) {
                 ensure!(
-                    ex.saving.is_empty() && !ex.docs.iter().any(|d| d.dirty()),
+                    ex.saving.is_empty() && !ex.has_unsaved(),
                     "Save editor changes first"
                 );
                 #[cfg(any(windows, target_os = "macos"))]

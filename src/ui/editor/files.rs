@@ -28,6 +28,16 @@ pub(in crate::ui) struct Reload {
 }
 
 impl Explorer {
+    /// An image paste is already an edit while the clipboard is being read.
+    /// Its file and Markdown link are published together when the tab paints.
+    pub(in crate::ui) fn unsaved(&self, doc: &Document) -> bool {
+        doc.dirty() || self.pages.get(&doc.path).is_some_and(|p| p.paste.is_some())
+    }
+
+    pub(in crate::ui) fn has_unsaved(&self) -> bool {
+        self.docs.iter().any(Document::dirty) || self.pages.values().any(|p| p.paste.is_some())
+    }
+
     pub(in crate::ui) fn updated_docs(&mut self, docs: Vec<Reload>) {
         for Reload { path, saved, disk } in docs {
             let Some(doc) = self.docs.iter_mut().find(|doc| doc.path == path) else {
@@ -42,7 +52,11 @@ impl Explorer {
                 Some(updated) if updated.path == path && doc.same_revision(&updated) => {
                     self.stale.remove(&path);
                 }
-                Some(updated) if updated.path == path && !doc.dirty() => {
+                Some(updated)
+                    if updated.path == path
+                        && !doc.dirty()
+                        && self.pages.get(&path).is_none_or(|p| p.paste.is_none()) =>
+                {
                     *doc = updated;
                     self.pages.remove(&path);
                     self.stale.remove(&path);

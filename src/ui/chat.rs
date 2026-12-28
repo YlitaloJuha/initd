@@ -809,7 +809,7 @@ impl App {
             {
                 self.background_bar(ui, index, ctx);
             }
-            if self.explorer[&index].docs.iter().any(Document::dirty) {
+            if self.explorer[&index].has_unsaved() {
                 ui.colored_label(colors().warn, "Unsaved edits stay local");
             }
             let size_id = egui::Id::new(("composer height", index));
