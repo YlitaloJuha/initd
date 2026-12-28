@@ -308,7 +308,7 @@ fn keeping_the_files_in_a_folder_the_chat_has_leaves_it_usable() -> Result<()> {
         } else {
             result?;
             moved(&mut app, &ctx);
-            assert_eq!(app.desk.session().folders, [b.clone()]);
+            assert_eq!(app.desk.session().folders, std::slice::from_ref(&b));
             assert_eq!(std::fs::read_to_string(b.join("notes.md"))?, "Notes");
         }
         send(&mut app, &ctx, Provider::Claude, "Go on")?;

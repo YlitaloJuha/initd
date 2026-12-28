@@ -46,7 +46,7 @@ fn a_chat_using_a_subfolder_keeps_its_open_file_after_the_move() -> Result<()> {
     let held = app.moving(1);
     wait_while(&mut app, &ctx, |app| app.keeping.is_some());
     let new = to.join("src");
-    assert_eq!(app.desk.sessions[1].folders, [new.clone()]);
+    assert_eq!(app.desk.sessions[1].folders, std::slice::from_ref(&new));
     assert!(held && !app.moving(1));
     let doc = &mut app.explorer.get_mut(&1).unwrap().docs[0];
     assert_eq!(doc.path, new.join("lib.rs"));
