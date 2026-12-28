@@ -426,6 +426,10 @@ fn fit(side: Side, size: Vec2, button: Rect, window: Rect, clear: &[Rect]) -> Op
             _ if !across && area.bottom() <= button.top() => {
                 room.min.y = room.min.y.max(area.bottom() + GAP);
             }
+            // A page that ends beside the button leaves the line below it.
+            _ if !across && area.bottom() <= button.bottom() => {
+                room.min.y = room.min.y.max(area.bottom() + 0.5);
+            }
             Side::Below => min.y = area.bottom() + GAP,
             Side::Above => min.y = area.top() - GAP - size.y,
             Side::Right => min.x = area.right() + GAP,

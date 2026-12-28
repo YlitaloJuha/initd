@@ -224,6 +224,12 @@ fn a_tooltip_of_the_browser_bar_stays_out_of_the_page() -> Result<()> {
         }
         let (rect, text) = hand.waits(site).unwrap();
         assert!(text == page && rect.bottom() < bar.top());
+        // The page ends beside Settings, and the line below it has room.
+        let settings = place(&all, "Settings");
+        let (rect, text) = hand.waits(settings.center()).unwrap();
+        assert!(text == "Settings" && rect.right() < settings.left());
+        let page = hand.app.dock.page_area().context("no page")?;
+        assert!(page.bottom() > settings.top() && rect.top() > page.bottom());
     }
     Ok(())
 }
@@ -427,10 +433,6 @@ fn every_icon_button_has_it_and_it_never_covers_anything_it_should_not() -> Resu
                 at: Pos2::ZERO,
             };
             let shown = hand.waits(rect.center());
-            // The page reaches as far as this button and leaves no room.
-            if page && name == "Settings" {
-                continue;
-            }
             let (at, text) = shown.unwrap_or_else(|| panic!("{name} at {rect:?} has none"));
             assert!(!at.intersects(rect), "{text:?} covers its button");
             assert!(!text.is_empty());
