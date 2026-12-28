@@ -210,7 +210,7 @@ impl Place<'_> {
             Ok(())
         };
         let folder = path.parent().context("No folder")?;
-        let Some((saved, bytes)) = &to else {
+        let Some(target @ (saved, bytes)) = &to else {
             replace::remove(&path, same)?;
             let mut folder = name.parent();
             while let Some(name) = folder.filter(|f| self.made.contains(*f)) {
@@ -254,7 +254,10 @@ impl Place<'_> {
         if self.expected(name, &from, &to)? {
             match from {
                 None => replace::create(new, &path)?,
-                Some(_) => replace::checked(new, &path, same)?,
+                Some(_) => replace::checked(new, &path, same, |at| {
+                    at.symlink_metadata()
+                        .is_ok_and(|meta| holds(at, &meta, target).unwrap_or(false))
+                })?,
             }
         }
         Ok(true)
