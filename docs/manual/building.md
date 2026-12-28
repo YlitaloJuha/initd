@@ -92,6 +92,8 @@ The verification scripts select opt-in tests by their full names. If you move or
 
 Run `cargo test --locked --lib -- skillopt sleep` for the offline consent, scope, prompt and engine fixtures. To render the Macro, review and Sleep panels at desktop and small-window sizes, use `INITD_SKILLOPT_PREVIEW=1 cargo test --locked --lib -- --ignored --exact ui::tests::previews`.
 
+To render a selection, run `INITD_SHOTS=code-stats,code-stats-small sh scripts/run-ignored.sh ui::tests::previews`. Choose names from one set of previews at a time. Every named image must be written by this run, even if a PNG with that name already exists in `build/`.
+
 Run `cargo test --locked --lib -- onboarding provider::setup setup_does_not_wait` for the setup tests alone. They run the [welcome screen and settings](../../src/ui/tests/onboarding.rs) offscreen and compile a [local stand-in](../../scripts/fixtures/provider-setup.rs) into temporary storage. No provider download, browser session, user account or model usage is needed.
 
 To check that a test covers a change, run it on the code from before the change as well.
