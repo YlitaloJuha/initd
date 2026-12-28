@@ -45,6 +45,18 @@ impl Page {
     }
 }
 
+/// Whether the settings are there in full, to take a picture of them.
+pub(super) fn shown(ctx: &Context) -> bool {
+    let area = egui::AreaState::load(ctx, egui::Id::new(("dialog", "Settings")));
+    let since = area.and_then(|area| area.last_became_visible_at);
+    let wait = if motion::on(ctx) { motion::SHOW } else { 0. };
+    let shown = since.is_some_and(|since| ctx.input(|i| i.time) - since > f64::from(wait));
+    if !shown {
+        ctx.request_repaint();
+    }
+    shown
+}
+
 impl App {
     pub(super) fn page_open(&self) -> bool {
         self.plugins.opened() || self.page.is_some()
@@ -54,18 +66,6 @@ impl App {
     pub(super) fn open_page(&mut self, page: Page, back: Option<egui::Id>, ctx: &Context) {
         self.page = Some(page);
         self.sheet.open(ctx, back);
-    }
-
-    /// Whether the settings are there in full, to take a picture of them.
-    pub(super) fn settings_shown(&self, ctx: &Context) -> bool {
-        let area = egui::AreaState::load(ctx, egui::Id::new(("dialog", "Settings")));
-        let since = area.and_then(|area| area.last_became_visible_at);
-        let wait = if motion::on(ctx) { motion::SHOW } else { 0. };
-        let shown = since.is_some_and(|since| ctx.input(|i| i.time) - since > f64::from(wait));
-        if !shown {
-            ctx.request_repaint();
-        }
-        shown
     }
 
     pub(super) fn leave_page(&mut self, ctx: &Context) {
@@ -98,7 +98,7 @@ impl App {
                     Page::Notes(p) => self.release_notes(ui, ctx, p),
                     Page::Rules => self.learning_page(ui, ctx, false),
                     Page::Suggestions => self.learning_page(ui, ctx, true),
-                    Page::Learning => self.learning_help(ui),
+                    Page::Learning => skillopt::learning_help(ui),
                     Page::Licenses => about::licenses(ui),
                 });
         });

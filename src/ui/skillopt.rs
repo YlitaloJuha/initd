@@ -197,49 +197,6 @@ impl App {
         ui.add_space(8.);
     }
 
-    /// What the switches do in full, and whose ideas these are.
-    pub(super) fn learning_help(&self, ui: &mut Ui) {
-        ui.spacing_mut().item_spacing.y = 6.;
-        ui.add_space(4.);
-        for (name, text) in [
-            (
-                "Project rules",
-                "Instructions for one model or for the whole project. You review each change. Turn approved rules on for a chat in Macro, then check Preview prompt before sending.",
-            ),
-            (
-                "Suggest rules",
-                "A model reads finished turns and proposes a change for you to review. The switch starts no runs. A single run uses the turns you select. Runs when idle can use future turns. Both require separate consent and may incur provider charges.",
-            ),
-            (
-                "Turning them off",
-                "Saved rules, handwritten macros and existing queued or scheduled prompts stay. Turning off Suggest rules also cancels runs when idle.",
-            ),
-        ] {
-            ui.label(rows::name(name));
-            ui.add(egui::Label::new(label(text).size(13.)).wrap());
-            ui.add_space(6.);
-        }
-        rows::boxed(ui, |ui| {
-            for (name, about, page) in [
-                (
-                    "SkillOpt",
-                    "Microsoft · Behind Project rules",
-                    "https://github.com/microsoft/SkillOpt",
-                ),
-                (
-                    "SkillOpt-Sleep",
-                    "Microsoft · Behind Suggest rules",
-                    "https://github.com/microsoft/SkillOpt/blob/main/docs/sleep/README.md",
-                ),
-            ] {
-                rows::line(name)
-                    .about(about)
-                    .open(ui, rows::End::Web(page), |_| {});
-            }
-        });
-        ui.add_space(8.);
-    }
-
     fn unsaved_learning(&mut self, ui: &mut Ui) {
         if self.learning.unsaved_disable {
             ui.colored_label(
@@ -731,6 +688,49 @@ impl App {
             }
         }
     }
+}
+
+/// What the switches do in full, and whose ideas these are.
+pub(super) fn learning_help(ui: &mut Ui) {
+    ui.spacing_mut().item_spacing.y = 6.;
+    ui.add_space(4.);
+    for (name, text) in [
+        (
+            "Project rules",
+            "Instructions for one model or for the whole project. You review each change. Turn approved rules on for a chat in Macro, then check Preview prompt before sending.",
+        ),
+        (
+            "Suggest rules",
+            "A model reads finished turns and proposes a change for you to review. The switch starts no runs. A single run uses the turns you select. Runs when idle can use future turns. Both require separate consent and may incur provider charges.",
+        ),
+        (
+            "Turning them off",
+            "Saved rules, handwritten macros and existing queued or scheduled prompts stay. Turning off Suggest rules also cancels runs when idle.",
+        ),
+    ] {
+        ui.label(rows::name(name));
+        ui.add(egui::Label::new(label(text).size(13.)).wrap());
+        ui.add_space(6.);
+    }
+    rows::boxed(ui, |ui| {
+        for (name, about, page) in [
+            (
+                "SkillOpt",
+                "Microsoft · Behind Project rules",
+                "https://github.com/microsoft/SkillOpt",
+            ),
+            (
+                "SkillOpt-Sleep",
+                "Microsoft · Behind Suggest rules",
+                "https://github.com/microsoft/SkillOpt/blob/main/docs/sleep/README.md",
+            ),
+        ] {
+            rows::line(name)
+                .about(about)
+                .open(ui, rows::End::Web(page), |_| {});
+        }
+    });
+    ui.add_space(8.);
 }
 
 fn names(folders: &[PathBuf]) -> String {

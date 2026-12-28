@@ -164,7 +164,7 @@ impl App {
                 self.open_page(Page::Notes(None), from_key(ui, &notes), ctx);
             }
         });
-        if self.setup.jump_to_updates && self.settings_shown(ctx) {
+        if self.setup.jump_to_updates && settings::shown(ctx) {
             self.setup.jump_to_updates = false;
             self.open_page(Page::Notes(None), None, ctx);
         }

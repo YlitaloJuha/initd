@@ -443,7 +443,7 @@ impl Diff {
         view: &mut View,
         notes: &mut Notes,
         spots: &[Spot],
-        rows: Range<usize>,
+        mut rows: Range<usize>,
         subject: &Subject,
     ) {
         let origin = ui.max_rect().top();
@@ -547,8 +547,8 @@ impl Diff {
                     None => open = true,
                 }
             }
-            if resp.gained_focus() && !(rows.start..rows.end).contains(&view.cursor) {
-                let first = rows.clone().find(|n| self.rows[*n].numbered());
+            if resp.gained_focus() && !rows.contains(&view.cursor) {
+                let first = rows.find(|n| self.rows[*n].numbered());
                 view.go(&self.rows, first.unwrap_or(view.cursor));
                 view.anchor = view.cursor;
             }
