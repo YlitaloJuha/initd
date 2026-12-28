@@ -20,6 +20,9 @@ python3 scripts/check-secrets.py
 python3 scripts/test-secrets.py
 python3 scripts/test-blocklist.py
 python3 scripts/test-prove-test.py
+if command -v zsh >/dev/null; then
+    python3 scripts/test-fixture.py
+fi
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked

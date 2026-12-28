@@ -140,6 +140,8 @@ Each test starts two agents in a temporary project and asks the parent to recall
 
 To preview a multi-repository workspace on macOS, generate a disposable fixture. This also verifies the real Git diff for `demo/src/cart.ts` and produces a double-resolution `build/demo.png`. Run this from the repository root.
 
+Use an empty folder the first time. Running the command again in a marked sample workspace replaces the sample repositories and their worktrees, including edits inside them. Files beside those repositories stay in place.
+
 ```sh
 mkdir -p build
 fixture=$(mktemp -d "$PWD/build/sample-XXXXXX")
