@@ -269,13 +269,32 @@ fn log_path(dir: &Path, id: &str) -> Result<PathBuf> {
     Ok(dir.join("history").join(format!("{id}.jsonl")))
 }
 
+/// Open the final path component itself, including on a retry after the
+/// index was not published. Never truncate a linked copy of another file.
+fn journal_file(path: &Path, options: &mut fs::OpenOptions) -> Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    ensure!(file.metadata()?.is_file(), "Invalid session log");
+    Ok(file)
+}
+
 fn read_log<T: serde::de::DeserializeOwned>(
     path: &Path,
     rows: &mut Vec<T>,
     cursor: Cursor,
 ) -> Result<()> {
     ensure!(rows.is_empty(), "Multiple history sources for one session");
-    let f = File::open(path)?;
+    let f = journal_file(path, File::options().read(true))?;
     ensure!(
         f.metadata()?.len() >= cursor.bytes,
         "Truncated session history"
@@ -302,11 +321,18 @@ fn push_row<T: Serialize>(log: &mut Vec<u8>, row: &T) -> Result<()> {
 }
 
 fn append_log(path: &Path, rows: &[u8], committed: u64) -> Result<()> {
-    let mut f = File::options()
-        .create(committed == 0)
-        .truncate(false)
-        .write(true)
-        .open(path)?;
+    let mut f = journal_file(
+        path,
+        File::options()
+            .create(committed == 0)
+            .truncate(false)
+            .write(true),
+    )?;
+    ensure!(
+        crate::workspace::replace::links(&f)? == 1,
+        "Cannot append to a session log with multiple links: {}",
+        path.display()
+    );
     let len = f.metadata()?.len();
     ensure!(len >= committed, "Session history was truncated");
     // An interrupted save may leave an uncommitted tail. Never overwrite
@@ -344,6 +370,11 @@ impl Batch {
         for (path, text) in self.results {
             // A save that failed later on may have written this one already.
             if path.try_exists()? {
+                ensure!(
+                    crate::workspace::replace::matches(&path, text.as_bytes())?,
+                    "A pending tool result changed. Move {} aside and retry the save.",
+                    path.display()
+                );
                 continue;
             }
             let mut tmp = tempfile::NamedTempFile::new_in(dir.join("history"))?;
@@ -619,6 +650,11 @@ impl Store {
                 for detail in row.work.iter_mut().flat_map(|work| &mut work.details) {
                     if let Some(key) = &detail.output_file {
                         let path = log_path(&self.dir, key)?.with_extension("tool.txt");
+                        // Older inline histories can refer to a result only
+                        // on disk. Such a reference has no bytes to publish.
+                        if detail.output.is_empty() {
+                            continue;
+                        }
                         batch
                             .results
                             .push((path, std::mem::take(&mut detail.output)));
@@ -1346,6 +1382,86 @@ mod tests {
     }
 
     #[test]
+    fn a_link_in_place_of_a_history_log_cannot_change_another_file() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut store, mut desk) = Store::open(dir.path().into())?;
+        store.save(&mut desk)?;
+        let id = desk.session().id.clone();
+        let path = log_path(dir.path(), &id)?;
+        let other = dir.path().join("another file");
+        fs::write(&other, "keep this")?;
+        desk.session_mut().note("new message", false);
+        let mut check = || -> Result<()> {
+            let result = store.save(&mut desk);
+            assert_eq!(fs::read_to_string(&other)?, "keep this");
+            assert!(result.is_err());
+            assert_eq!(store.saved_rows(&id), 0);
+            fs::remove_file(&path)?;
+            Ok(())
+        };
+        fs::hard_link(&other, &path)?;
+        check()?;
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&other, &path)?;
+            check()?;
+        }
+        store.save(&mut desk)?;
+        drop(store);
+        let (_store, desk) = Store::open(dir.path().into())?;
+        assert_eq!(desk.session().history[0].body, "new message");
+        Ok(())
+    }
+
+    #[test]
+    fn retrying_a_save_never_substitutes_another_tool_result() -> Result<()> {
+        use crate::model::{Entry, StepDetail, Work};
+        let dir = tempfile::tempdir()?;
+        let (mut store, mut desk) = Store::open(dir.path().into())?;
+        store.save(&mut desk)?;
+        let id = desk.session().id.clone();
+        let original = "A".repeat(9000);
+        let mut reply = Entry::output("Claude", "Answer");
+        reply.work = Some(Work {
+            details: vec![StepDetail {
+                output: original.clone(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        desk.session_mut().history.push(reply);
+        let path = log_path(dir.path(), &id)?;
+        fs::create_dir(&path)?;
+        assert!(store.save(&mut desk).is_err());
+        fs::remove_dir(&path)?;
+        let work = desk.session().history[0].work.as_ref().unwrap();
+        let key = work.details[0].output_file.clone().unwrap();
+        let file = log_path(dir.path(), &key)?.with_extension("tool.txt");
+        assert_eq!(fs::read_to_string(&file)?, original);
+        // The size is unchanged. Check every byte, including the final chunk.
+        let mut different = original.clone();
+        different.pop();
+        different.push('B');
+        fs::write(&file, &different)?;
+        store.start(&mut desk, || {})?;
+        let result = store.finish(&mut desk);
+        assert!(desk.session().history[0].work.as_ref().unwrap().details[0].output == original);
+        assert_eq!(store.saved_rows(&id), 0);
+        assert!(result.unwrap_err().to_string().contains("tool result"));
+        assert_eq!(fs::read_to_string(&file)?, different);
+        fs::rename(&file, dir.path().join("other result"))?;
+        store.save(&mut desk)?;
+        drop(store);
+        let (_store, desk) = Store::open(dir.path().into())?;
+        let detail = &desk.session().history[0].work.as_ref().unwrap().details[0];
+        assert_eq!(
+            Store::tool_output(dir.path(), detail.output_file.as_deref().unwrap())?,
+            original
+        );
+        Ok(())
+    }
+
+    #[test]
     fn a_retried_save_keeps_large_results_that_already_have_a_file() -> Result<()> {
         use crate::model::{Entry, StepDetail, Work};
         let dir = tempfile::tempdir()?;
@@ -1439,6 +1555,32 @@ mod tests {
         let bodies: Vec<_> = desk.session().history.iter().map(|e| &e.body).collect();
         assert_eq!(bodies, ["Answer", "later"]);
         assert_eq!(result(&desk), (String::new(), key));
+        Ok(())
+    }
+
+    #[test]
+    fn migrating_an_inline_history_never_fabricates_missing_tool_output() -> Result<()> {
+        use crate::model::{Entry, StepDetail, Work};
+        let dir = tempfile::tempdir()?;
+        let key = uuid::Uuid::new_v4().to_string();
+        let mut reply = Entry::output("Claude", "Answer");
+        reply.work = Some(Work {
+            details: vec![StepDetail {
+                output_file: Some(key.clone()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let mut data = serde_json::to_value(Desk::default())?;
+        data["sessions"][0]["history"] = serde_json::json!([reply]);
+        fs::write(dir.path().join("sessions.json"), serde_json::to_vec(&data)?)?;
+        let (mut store, mut desk) = Store::open(dir.path().into())?;
+        store.save(&mut desk)?;
+        drop(store);
+        let (_store, desk) = Store::open(dir.path().into())?;
+        let work = desk.session().history[0].work.as_ref().unwrap();
+        assert_eq!(work.details[0].output_file.as_deref(), Some(key.as_str()));
+        assert!(Store::tool_output(dir.path(), &key).is_err());
         Ok(())
     }
 
