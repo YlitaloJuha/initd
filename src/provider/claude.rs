@@ -1725,10 +1725,15 @@ mod tests {
             request[field] = value;
             request
         };
+        // A provider can give both identifiers. An unfamiliar agent name
+        // must not hide a task we already know has finished.
+        let mut finished = with("task_id", json!("done"));
+        finished["agent_id"] = json!("other");
         let deny = json!({"behavior":"deny","message":"Request declined","toolUseID":"call"});
         for (mode, request, expected) in [
             ("dontAsk", edit.clone(), &deny),
             ("manual", with("agent_id", json!("done")), &deny),
+            ("manual", finished, &deny),
             ("manual", with("subtype", json!("unknown")), &deny),
             ("manual", with("tool_name", json!(" ")), &deny),
             ("manual", with("input", Value::Null), &deny),
