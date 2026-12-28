@@ -12,6 +12,8 @@ Group chat replaces the Local workflow panel in the [development build](building
 - To reverse the roles, try “@Codex explain the bug and have @Claude verify your explanation.”
 - For independent opinions, try “Propose a fix. @Codex suggest a separate approach.”
 
+Names in quoted lines beginning with `>`, inline code and fenced code blocks stay literal. To invite the other provider, mention them in your own question outside the quote or code.
+
 Both participants start in their own threads. They can work independently or use **chat_wait** to receive the other participant’s finished reply. Look for **Waiting for Claude** or **Waiting for Codex**. The queue advances after both finish. **Stop** in the composer stops both active participants. The app rejects circular waits and only your messages can invite another provider. Each participant uses its own account, model, permissions and project access. Both can see the same files, so avoid overlapping edits. Use regular chat for two participants. FreeHand runs separately.
 
 **Preview prompt** shows the initial text prepared for each provider. Both receive your question. Only the first gets the attached files. Each provider keeps its own conversation and any enabled macro. Each mention includes up to four recent messages (6,600 bytes total) and up to three short excerpts of earlier user decisions or constraints, selected locally. When a thread resumes, initd uses its saved position to limit repeated context. A regular message without a mention stays with the selected provider.

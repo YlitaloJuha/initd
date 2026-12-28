@@ -333,6 +333,36 @@ fn a_mention_waits_for_background_work_of_its_participants() -> Result<()> {
 }
 
 #[test]
+fn quoting_an_invitation_keeps_the_next_turn_with_the_selected_provider() -> Result<()> {
+    for primary in BOTH {
+        let (_f, _dir, mut app, ctx) = stand_in()?;
+        let peer = model::other(primary);
+        let quote = format!(
+            "> Check with @{} before publishing.\n\nExplain this.",
+            peer.name()
+        );
+        send(&mut app, &ctx, primary, &quote)?;
+        until(&mut app, &ctx, idle);
+        let s = app.desk.session();
+        assert!(s.thread(primary, false).id.is_some());
+        assert!(s.thread(peer, false).id.is_none());
+        assert!(!s.history.iter().any(|e| e.author == peer.name()));
+
+        let ask = format!("{quote} Please join in, @{}.", peer.name());
+        send(&mut app, &ctx, primary, &ask)?;
+        until(&mut app, &ctx, idle);
+        let s = app.desk.session();
+        assert!(s.thread(peer, false).id.is_some());
+        assert!(
+            s.history
+                .iter()
+                .any(|e| e.author == peer.name() && !e.failed)
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_mention_quotes_only_what_its_participant_has_not_seen() -> Result<()> {
     for p in BOTH {
         let (_f, _dir, mut app, ctx) = stand_in()?;
