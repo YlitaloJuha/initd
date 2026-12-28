@@ -152,73 +152,7 @@ pub(super) fn write(
     draw(&mut app, "editor", [1300, 800])?;
     app.tab = Tab::Changes;
     draw(&mut app, "git", [1160, 730])?;
-    if filter.is_none_or(|v| {
-        ["commit-tree", "commit-details", "review"]
-            .iter()
-            .any(|name| v.contains(name))
-    }) {
-        let (_temp, mut demo, _) = self::app()?;
-        let shop = root.join("storefront");
-        commits::fixture(&shop)?;
-        std::fs::write(
-            shop.join("README.md"),
-            "# Tea shop\n\nThe cart stores **whole cents** and applies discounts before shipping.\n\n## Checkout\n\n1. Sum the price of each item times its quantity.\n2. Subtract the discount, down to a minimum of zero.\n3. Add shipping for orders below €50.\n\n## Example order\n\n| Tea | Quantity | Unit price |\n| --- | ---: | ---: |\n| Earl Grey | 2 | €4.90 |\n| Sencha | 1 | €8.50 |\n\n> The subtotal is **€18.30** before discounts.\n\n## Run the tests\n\n```sh\nnpm test\n```\n",
-        )?;
-        let projects = model::folders(&[shop.clone(), root.join("api"), root.join("web")])?;
-        demo.desk.session_mut().folders = vec![projects[2].clone()];
-        demo.desk.session_mut().title = "Landing page".into();
-        demo.desk.new_session(false);
-        demo.desk.show_session(1);
-        let s = demo.desk.session_mut();
-        s.folders = projects.clone();
-        s.title = "Cart totals".into();
-        s.history = app.desk.session().history.clone();
-        s.history[0].files.push(shop.join("src/cart.ts"));
-        for (i, request) in ["Review cart rounding", "Check discount coverage"]
-            .into_iter()
-            .enumerate()
-        {
-            s.subsessions.push_back(model::Subsession {
-                provider: Provider::Codex,
-                id: format!("preview-{i}"),
-                description: request.into(),
-                status: "completed".into(),
-            });
-        }
-        let ex = demo.explorer.entry(1).or_default();
-        ex.workspace = workspace::scan(projects.clone());
-        ex.docs
-            .push(Document::open(shop.join("README.md"), &projects)?);
-        ex.active = Some(0);
-        demo.tab = Tab::Changes;
-        draw(&mut demo, "commit-tree", [1440, 862])?;
-        let head = workspace::history::log(&shop, false, 1)?.commits.remove(0);
-        demo.commit = Some(history::Inspection::new(&ctx, shop, head));
-        demo.dialog = Dialog::Commit;
-        draw(&mut demo, "commit-details", [1250, 800])?;
-        demo.dialog = Dialog::None;
-        demo.tab = Tab::Sessions;
-        draw(&mut demo, "session-tabs", [1360, 790])?;
-        let shop = projects[0].clone();
-        commits::edits(&shop)?;
-        demo.tab = Tab::Changes;
-        let ex = demo.explorer.get_mut(&1).unwrap();
-        ex.workspace = workspace::scan(projects.clone());
-        let cart = shop.join("src/cart.ts");
-        ex.docs.push(Document::open(cart.clone(), &projects)?);
-        ex.active = Some(1);
-        draw(&mut demo, "review-count", [1440, 862])?;
-        demo.review_file(&cart);
-        draw(&mut demo, "review", [1250, 800])?;
-        let ex = demo.explorer.get_mut(&1).unwrap();
-        ex.docs[1].edit(|text| text.push_str("// Not saved yet\n"));
-        draw(&mut demo, "review-small", [790, 570])?;
-        demo.desk.appearance.scheme = crate::store::Scheme::Light;
-        demo.review_file(&cart);
-        draw(&mut demo, "review-light", [1250, 800])?;
-        demo.review_file(&shop.join("src/shipping/rates/international-express.ts"));
-        draw(&mut demo, "review-long", [790, 570])?;
-    }
+    repository_previews(&root, &app, &ctx, filter, &mut draw)?;
     app.tab = Tab::Files;
     draw(&mut app, "narrow", [800, 580])?;
     {
@@ -548,5 +482,118 @@ pub(super) fn write(
         background::until(&mut live, &ctx, |app| app.background_jobs.is_empty());
         draw(&mut live, "background-result", [790, 570])?;
     }
+    Ok(())
+}
+
+fn repository_previews(
+    root: &Path,
+    source: &App,
+    ctx: &Context,
+    filter: Option<&str>,
+    mut draw: impl FnMut(&mut App, &str, [u32; 2]) -> Result<()>,
+) -> Result<()> {
+    if let Some(names) = filter
+        && !names.split(',').any(|name| {
+            matches!(
+                name,
+                "commit-tree" | "commit-details" | "session-tabs" | "review"
+            ) || name.starts_with("review-")
+        })
+    {
+        return Ok(());
+    }
+    let (_temp, mut demo, _) = app()?;
+    let shop = root.join("storefront");
+    commits::fixture(&shop)?;
+    std::fs::write(
+        shop.join("README.md"),
+        "# Tea shop\n\nThe cart stores **whole cents** and applies discounts before shipping.\n\n## Checkout\n\n1. Sum the price of each item times its quantity.\n2. Subtract the discount, down to a minimum of zero.\n3. Add shipping for orders below €50.\n\n## Example order\n\n| Tea | Quantity | Unit price |\n| --- | ---: | ---: |\n| Earl Grey | 2 | €4.90 |\n| Sencha | 1 | €8.50 |\n\n> The subtotal is **€18.30** before discounts.\n\n## Run the tests\n\n```sh\nnpm test\n```\n",
+    )?;
+    let projects = model::folders(&[shop.clone(), root.join("api"), root.join("web")])?;
+    demo.desk.session_mut().folders = vec![projects[2].clone()];
+    demo.desk.session_mut().title = "Landing page".into();
+    demo.desk.new_session(false);
+    demo.desk.show_session(1);
+    let s = demo.desk.session_mut();
+    s.folders = projects.clone();
+    s.title = "Cart totals".into();
+    s.history = source.desk.session().history.clone();
+    s.history[0].files.push(shop.join("src/cart.ts"));
+    for (i, request) in ["Review cart rounding", "Check discount coverage"]
+        .into_iter()
+        .enumerate()
+    {
+        s.subsessions.push_back(model::Subsession {
+            provider: Provider::Codex,
+            id: format!("preview-{i}"),
+            description: request.into(),
+            status: "completed".into(),
+        });
+    }
+    let ex = demo.explorer.entry(1).or_default();
+    ex.workspace = workspace::scan(projects.clone());
+    ex.docs
+        .push(Document::open(shop.join("README.md"), &projects)?);
+    ex.active = Some(0);
+    demo.tab = Tab::Changes;
+    draw(&mut demo, "commit-tree", [1440, 862])?;
+    let head = workspace::history::log(&shop, false, 1)?.commits.remove(0);
+    demo.commit = Some(history::Inspection::new(ctx, shop, head));
+    demo.dialog = Dialog::Commit;
+    draw(&mut demo, "commit-details", [1250, 800])?;
+    demo.dialog = Dialog::None;
+    demo.tab = Tab::Sessions;
+    draw(&mut demo, "session-tabs", [1360, 790])?;
+    let shop = projects[0].clone();
+    commits::edits(&shop)?;
+    demo.tab = Tab::Changes;
+    let ex = demo.explorer.get_mut(&1).unwrap();
+    ex.workspace = workspace::scan(projects.clone());
+    let cart = shop.join("src/cart.ts");
+    ex.docs.push(Document::open(cart.clone(), &projects)?);
+    ex.active = Some(1);
+    draw(&mut demo, "review-count", [1440, 862])?;
+    demo.review_file(&cart);
+    draw(&mut demo, "review", [1250, 800])?;
+    let ex = demo.explorer.get_mut(&1).unwrap();
+    ex.docs[1].edit(|text| text.push_str("// Not saved yet\n"));
+    draw(&mut demo, "review-small", [790, 570])?;
+    demo.desk.appearance.scheme = crate::store::Scheme::Light;
+    demo.review_file(&cart);
+    draw(&mut demo, "review-light", [1250, 800])?;
+    demo.review_file(&shop.join("src/shipping/rates/international-express.ts"));
+    draw(&mut demo, "review-long", [790, 570])?;
+    Ok(())
+}
+
+#[test]
+fn the_session_tabs_preview_works_without_a_commit_or_review_request() -> Result<()> {
+    let (dir, mut source, ctx) = app()?;
+    for name in ["api", "web"] {
+        std::fs::create_dir(dir.path().join(name))?;
+    }
+    source
+        .desk
+        .session_mut()
+        .history
+        .push(asked("You", "Review the cart"));
+    let mut shown = 0;
+    repository_previews(
+        dir.path(),
+        &source,
+        &ctx,
+        Some("session-tabs"),
+        |scene, name, size| {
+            if name == "session-tabs" {
+                assert!(matches!(scene.tab, Tab::Sessions));
+                let out = render(scene, &ctx, size, 1.);
+                assert!(shows(&out, "Cart totals"));
+                assert!(shows(&out, "Landing page"));
+                shown += 1;
+            }
+            Ok(())
+        },
+    )?;
+    assert_eq!(shown, 1);
     Ok(())
 }
