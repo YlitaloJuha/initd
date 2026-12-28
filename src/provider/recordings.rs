@@ -497,7 +497,7 @@ mod harness_probe {
     use super::*;
     use serde_json::json;
 
-    fn codex_case(status: &str, notice: bool) -> Result<Observed> {
+    fn codex_frames(items: &[(&str, Value)], status: &str, final_items: Value) -> Result<Observed> {
         let observed = RefCell::new(Observed::default());
         let cancel = AtomicBool::new(false);
         let record = |event| observed.borrow_mut().record(event);
@@ -510,51 +510,12 @@ mod harness_probe {
             p["turnId"] = json!("t");
             stream.receive(method, &p, &events, &mut queue)
         };
-        send("turn/started", json!({"turn":{"id":"t"}}))?;
-        // The run id names the hook, which fires again for a steered message.
-        for text in ["Check configuration", "Check configuration", "Use dry run"] {
-            send(
-                "hook/completed",
-                json!({"run":{"id":"user-prompt-submit:0:/w/.codex/hooks.json","eventName":"userPromptSubmit",
-                "status":"completed","entries":[{"kind":"warning","text":format!("\u{1b}[33m{text}\u{1b}[0m")}]}}),
-            )?;
+        assert!(!send("turn/started", json!({"turn":{"id":"t"}}))?);
+        for (method, p) in items {
+            assert!(!send(method, p.clone())?);
         }
-        send(
-            "item/completed",
-            json!({"item":{"type":"agentMessage","id":"c",
-            "phase":"commentary","text":"Checking"}}),
-        )?;
-        for (id, delta) in [("a", "Draft A"), ("b", "Draft B")] {
-            send(
-                "item/started",
-                json!({"item":{"id":id,"type":"agentMessage",
-                "phase":"final_answer","text":""}}),
-            )?;
-            send(
-                "item/agentMessage/delta",
-                json!({"itemId":id,"delta":delta}),
-            )?;
-            if notice {
-                send(
-                    "error",
-                    json!({"willRetry":true,"error":{"message":"Reconnecting"}}),
-                )?;
-            }
-        }
-        let mut items = vec![];
-        if status == "completed" {
-            let item =
-                json!({"id":"f","type":"agentMessage","phase":"final_answer","text":"Final"});
-            // Some servers name the final message only when the turn ends.
-            if notice {
-                send("item/completed", json!({"item":item}))?;
-            }
-            items.push(item);
-        }
-        let result = send(
-            "turn/completed",
-            json!({"turn":{"id":"t","status":status,"items":items}}),
-        );
+        let turn = json!({"id":"t","status":status,"items":final_items});
+        let result = send("turn/completed", json!({"turn":turn}));
         if status == "completed" {
             assert!(result?);
         } else {
@@ -562,6 +523,154 @@ mod harness_probe {
         }
         events.flush();
         Ok(observed.take())
+    }
+
+    fn answer(id: &str, text: &str) -> Value {
+        json!({"type":"agentMessage","id":id,"phase":"final_answer","text":text})
+    }
+
+    #[test]
+    fn the_final_snapshot_can_fill_or_correct_a_completed_message() -> Result<()> {
+        for earlier in ["", "Wrong answer", "Final answer"] {
+            let items = [
+                ("item/completed", json!({"item":answer("a", earlier)})),
+                (
+                    "item/agentMessage/delta",
+                    json!({"itemId":"a","delta":"late"}),
+                ),
+            ];
+            let full = answer("a", "Final answer");
+            assert_eq!(
+                codex_frames(&items, "completed", json!([full]))?.body,
+                "Final answer"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_late_abandoned_draft_cannot_follow_a_confirmed_answer() -> Result<()> {
+        let progress =
+            json!({"type":"agentMessage","id":"c","phase":"commentary","text":"Checking"});
+        let items = [
+            ("item/completed", json!({"item":progress})),
+            ("item/started", json!({"item":answer("a", "")})),
+            (
+                "item/agentMessage/delta",
+                json!({"itemId":"a","delta":"First"}),
+            ),
+            ("item/started", json!({"item":answer("b", "")})),
+            (
+                "item/agentMessage/delta",
+                json!({"itemId":"b","delta":"Other"}),
+            ),
+        ];
+        let full = answer("a", "First answer");
+        assert_eq!(
+            codex_frames(&items, "completed", json!([full]))?.body,
+            "Checking\n\nFirst answer"
+        );
+        // Without a final snapshot, the last draft is the only answer left.
+        assert_eq!(
+            codex_frames(&items, "completed", json!([]))?.body,
+            "Checking\n\nOther"
+        );
+        Ok(())
+    }
+
+    fn claude_reply(delta: &str, block: Option<&str>, result: &str) -> Result<String> {
+        let observed = RefCell::new(Observed::default());
+        let cancel = AtomicBool::new(false);
+        let record = |event| observed.borrow_mut().record(event);
+        let events = Events::new(&record, &cancel);
+        let mut stream = claude::Stream::default();
+        if !delta.is_empty() {
+            let start = json!({"type":"message_start","message":{"id":"m"}});
+            let part = json!({"type":"content_block_delta","index":0,
+                "delta":{"type":"text_delta","text":delta}});
+            for frame in [start, part] {
+                assert!(!stream.receive(&json!({"type":"stream_event","event":frame}), &events)?);
+            }
+            events.flush();
+            assert_eq!(observed.borrow().body, delta);
+        }
+        if let Some(text) = block {
+            let message = json!({"id":"m","content":[{"type":"text","text":text}]});
+            assert!(!stream.receive(&json!({"type":"assistant","message":message}), &events)?);
+        }
+        let result = json!({"type":"result","subtype":"success","result":result});
+        assert!(stream.receive(&result, &events)?);
+        events.flush();
+        Ok(observed.take().body)
+    }
+
+    #[test]
+    fn a_claude_result_can_finish_an_interrupted_text_stream() -> Result<()> {
+        assert_eq!(
+            claude_reply("Partia", None, "Partial no longer.")?,
+            "Partial no longer."
+        );
+        // Unrelated result text must not replace the assistant's own reply.
+        assert_eq!(claude_reply("Done", Some("Done."), "Status")?, "Done.");
+        assert_eq!(claude_reply("Partial", None, "")?, "Partial");
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_assistant_block_cannot_hide_the_claude_result() -> Result<()> {
+        for text in ["", "  ", "Complete"] {
+            assert_eq!(
+                claude_reply("", Some(text), "Complete")?,
+                "Complete",
+                "{text:?}"
+            );
+            assert_eq!(
+                claude_reply(text, Some(text), "Complete")?,
+                "Complete",
+                "{text:?}"
+            );
+        }
+        Ok(())
+    }
+
+    fn codex_case(status: &str, notice: bool) -> Result<Observed> {
+        let mut frames = vec![];
+        // The run id names the hook, which fires again for a steered message.
+        for text in ["Check configuration", "Check configuration", "Use dry run"] {
+            frames.push((
+                "hook/completed",
+                json!({"run":{"id":"user-prompt-submit:0:/w/.codex/hooks.json","eventName":"userPromptSubmit",
+                "status":"completed","entries":[{"kind":"warning","text":format!("\u{1b}[33m{text}\u{1b}[0m")}]}}),
+            ));
+        }
+        frames.push((
+            "item/completed",
+            json!({"item":{"type":"agentMessage","id":"c",
+            "phase":"commentary","text":"Checking"}}),
+        ));
+        for (id, delta) in [("a", "Draft A"), ("b", "Draft B")] {
+            frames.push(("item/started", json!({"item":answer(id, "")})));
+            frames.push((
+                "item/agentMessage/delta",
+                json!({"itemId":id,"delta":delta}),
+            ));
+            if notice {
+                frames.push((
+                    "error",
+                    json!({"willRetry":true,"error":{"message":"Reconnecting"}}),
+                ));
+            }
+        }
+        let mut items = vec![];
+        if status == "completed" {
+            let item = answer("f", "Final");
+            // Some servers name the final message only when the turn ends.
+            if notice {
+                frames.push(("item/completed", json!({"item":item})));
+            }
+            items.push(item);
+        }
+        codex_frames(&frames, status, Value::Array(items))
     }
 
     #[test]

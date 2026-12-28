@@ -536,6 +536,9 @@ impl Stream {
     }
 
     fn notice(&mut self, s: &str, events: &Events) {
+        if s.trim().is_empty() {
+            return;
+        }
         self.serial += 1;
         let key = format!("notice:{}", self.serial);
         self.transcript.complete(&key, s, events);
@@ -972,9 +975,8 @@ impl Stream {
                 if let Some(error) = self.compact_error.take() {
                     bail!(error);
                 }
-                if self.transcript.is_empty() {
-                    self.notice(v["result"].as_str().unwrap_or(""), events);
-                }
+                self.transcript
+                    .result(v["result"].as_str().unwrap_or(""), events);
                 return Ok(true);
             }
             _ => {}

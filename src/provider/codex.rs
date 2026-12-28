@@ -655,7 +655,7 @@ impl Stream {
                         && !text.trim().is_empty()
                     {
                         self.drafts.insert(key.into());
-                        self.transcript.complete(key, text, events);
+                        self.transcript.confirm(key, text, events);
                     }
                 }
                 self.transcript.reconcile(&self.drafts, &reported, events);
