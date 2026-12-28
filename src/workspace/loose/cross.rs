@@ -33,6 +33,19 @@ pub(super) fn across(from: &Path, to: &Path, files: &[OsString]) -> Result<()> {
         .iter()
         .map(|name| Tree::stage(from, &mut staging, name))
         .collect::<Result<Vec<_>>>()?;
+    publish(from, to, staging, copies)
+}
+
+fn publish(from: &Path, to: &Path, mut staging: Staging, copies: Vec<Tree>) -> Result<()> {
+    // Account for new top-level names too. Once published, none of these
+    // paths belong exclusively to us, even if a later rename fails.
+    ensure!(
+        names(from)?.len() == copies.len(),
+        "The temporary folder changed during the copy. Nothing was moved."
+    );
+    for entry in copies.iter().flat_map(|tree| &tree.entries) {
+        unchanged(&from.join(&entry.relative), &entry.source, true)?;
+    }
     let mut placed = Vec::new();
     for tree in copies {
         if let Err(error) = staging.publish(&tree.name, to) {
@@ -43,6 +56,11 @@ pub(super) fn across(from: &Path, to: &Path, files: &[OsString]) -> Result<()> {
         }
         placed.push(tree);
     }
+    drop(staging);
+    #[cfg(target_os = "macos")]
+    File::open(to)?
+        .sync_all()
+        .context("Could not flush the copies. The originals are still in the temporary folder.")?;
     clean(&placed, from, to, Side::Originals)
 }
 
@@ -194,6 +212,27 @@ fn same_bytes(one: &Path, two: &Path) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_written_during_a_copy_is_not_lost() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let base = normalise(home.path())?;
+        let from = base.join("chat");
+        let to = base.join("project");
+        fs::create_dir(&from)?;
+        fs::create_dir(&to)?;
+        fs::write(from.join("notes.md"), "Notes")?;
+        let mut stage = Staging::new(&to)?;
+        let tree = Tree::stage(&from, &mut stage, OsStr::new("notes.md"))?;
+        // Write at the exact boundary, without waiting for a worker to
+        // notice a temporary name that might already have disappeared.
+        fs::write(from.join("late.txt"), "late")?;
+        assert!(publish(&from, &to, stage, vec![tree]).is_err());
+        assert!(names(&to)?.is_empty());
+        assert_eq!(fs::read_to_string(from.join("notes.md"))?, "Notes");
+        assert_eq!(fs::read_to_string(from.join("late.txt"))?, "late");
+        Ok(())
+    }
 
     #[test]
     fn staging_removes_only_the_unpublished_copies() -> Result<()> {

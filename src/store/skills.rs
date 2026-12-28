@@ -119,6 +119,26 @@ impl Project {
 }
 
 impl Skills {
+    /// The rules of a folder go with it to its new place.
+    pub fn follow(&mut self, from: &std::path::Path, to: &std::path::Path) {
+        let place = |folders: &[PathBuf]| -> Vec<PathBuf> {
+            let there = |dir: &PathBuf| crate::model::follow(dir, from, to);
+            let mut seen = std::collections::HashSet::new();
+            let folders = folders.iter().map(there);
+            folders.filter(|dir| seen.insert(dir.clone())).collect()
+        };
+        for i in 0..self.projects.len() {
+            let folders = place(&self.projects[i].folders);
+            // Rules that are there already stay.
+            if self.project(&folders).is_none() {
+                self.projects[i].folders = folders;
+            }
+        }
+        if let Some(plan) = &mut self.idle {
+            plan.folders = place(&plan.folders);
+        }
+    }
+
     pub fn allows_sleep(&self) -> bool {
         self.enabled && self.sleep_enabled
     }

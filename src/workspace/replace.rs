@@ -16,6 +16,12 @@ pub(super) fn require_single_link(source: &File) -> Result<()> {
 
 /// Gives a new file what else belongs to the one that it will replace.
 pub(crate) fn dress(tmp: &File, path: &Path) -> Result<()> {
+    copy_metadata(tmp, path)?;
+    tmp.sync_all()?;
+    Ok(())
+}
+
+pub(super) fn copy_metadata(_tmp: &File, path: &Path) -> Result<()> {
     let source = File::open(path)?;
     require_single_link(&source)?;
     #[cfg(target_os = "macos")]
@@ -25,7 +31,7 @@ pub(crate) fn dress(tmp: &File, path: &Path) -> Result<()> {
         if unsafe {
             libc::fcopyfile(
                 source.as_raw_fd(),
-                tmp.as_raw_fd(),
+                _tmp.as_raw_fd(),
                 std::ptr::null_mut(),
                 libc::COPYFILE_ACL | libc::COPYFILE_XATTR,
             )
@@ -34,7 +40,6 @@ pub(crate) fn dress(tmp: &File, path: &Path) -> Result<()> {
             return Err(std::io::Error::last_os_error().into());
         }
     }
-    tmp.sync_all()?;
     Ok(())
 }
 

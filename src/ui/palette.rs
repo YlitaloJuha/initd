@@ -464,7 +464,11 @@ impl App {
                 #[cfg(any(windows, target_os = "macos"))]
                 Target::Side(kind) => self.dock.launch(kind),
                 #[cfg(any(windows, target_os = "macos"))]
-                Target::Run(saved) => self.dock.run(ctx, saved),
+                Target::Run(saved) => {
+                    if self.stays() {
+                        self.dock.run(ctx, saved)
+                    }
+                }
                 #[cfg(any(windows, target_os = "macos"))]
                 Target::Window(Dialog::ProjectCommands) => self.open_commands(ctx),
                 Target::File(path) => self.open_file(ctx, path),

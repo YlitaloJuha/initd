@@ -407,4 +407,27 @@ mod tests {
         assert!(result.is_err() && !to.join("notes").exists());
         Ok(())
     }
+
+    #[test]
+    fn many_small_files_move_quickly() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let dir = filled(home.path())?;
+        fs::create_dir(dir.join("node_modules"))?;
+        for n in 0..600 {
+            fs::write(dir.join(format!("node_modules/{n}")), "x".repeat(2000))?;
+        }
+        let to = home.path().join("disk");
+        fs::create_dir(&to)?;
+        let t = std::time::Instant::now();
+        across(&dir, &to, &names(&dir)?)?;
+        // Waiting for the disk after every file took over ten times as long.
+        assert!(t.elapsed().as_secs() < 8, "{:?}", t.elapsed());
+        assert!(names(&dir)?.is_empty());
+        assert_eq!(names(&to.join("node_modules"))?.len(), 600);
+        assert_eq!(
+            fs::read_to_string(to.join("node_modules/599"))?,
+            "x".repeat(2000)
+        );
+        Ok(())
+    }
 }

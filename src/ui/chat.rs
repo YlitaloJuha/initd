@@ -1689,8 +1689,14 @@ impl App {
         if let Some(place) = keep {
             self.keep_files(ctx, place);
         }
-        if compact && let Err(e) = self.compact(ctx) {
-            self.notice = e.to_string();
+        if compact {
+            match context_back(ctx) {
+                Some(button) => ctx.memory_mut(|m| m.request_focus(button)),
+                None => self.focus_prompt = true,
+            }
+            if let Err(e) = self.compact(ctx) {
+                self.notice = e.to_string();
+            }
         }
         if !stop
             && keys

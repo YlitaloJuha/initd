@@ -49,8 +49,20 @@ impl Staging {
         io::copy(&mut File::open(path)?, &mut file)?;
         file.set_modified(source.modified()?)?;
         file.set_permissions(source.permissions())?;
-        // Checks hard links, copies macOS ACLs and extended attributes, then syncs.
-        replace::dress(&file, path)
+        replace::copy_metadata(&file, path)?;
+        // On a Mac, flush the file here and wait for the physical device once
+        // for the whole batch, after every name is in its final location.
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::fd::AsRawFd;
+            // SAFETY: the file stays open throughout the call.
+            if unsafe { libc::fsync(file.as_raw_fd()) } != 0 {
+                return Err(io::Error::last_os_error().into());
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        file.sync_all()?;
+        Ok(())
     }
 
     #[cfg(windows)]

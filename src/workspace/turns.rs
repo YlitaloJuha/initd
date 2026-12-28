@@ -821,13 +821,9 @@ pub(crate) fn relocate(store: &Path, id: &str, from: &Path, to: &Path) -> Result
     let mut repos = open(store, id)?;
     let mut changed = false;
     for repo in &mut repos {
-        if let Ok(rest) = repo.root.strip_prefix(from) {
-            repo.root = match rest.as_os_str().is_empty() {
-                true => to.to_owned(),
-                false => to.join(rest),
-            };
-            changed = true;
-        }
+        let root = crate::model::follow(&repo.root, from, to);
+        changed |= root != repo.root;
+        repo.root = root;
     }
     if changed {
         save(&folder(store, id)?, &repos)?;

@@ -548,6 +548,9 @@ pub struct Usage {
 pub struct Thread {
     #[serde(default)]
     pub seen: usize,
+    /// How much of the chat came before a move and has not reached this conversation yet.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub before: usize,
     pub id: Option<String>,
     pub usage: Usage,
 }
@@ -842,6 +845,9 @@ pub struct Session {
     pub(crate) unread: Option<bool>,
     #[serde(skip)]
     pub(crate) told: usize,
+    // What the latest reply made or changed, until the file list shows it.
+    #[serde(skip)]
+    pub(crate) touched: Vec<PathBuf>,
     // MCP servers this chat already mentioned, by provider and state.
     #[serde(skip)]
     pub(crate) servers: HashSet<(Provider, &'static str, String)>,
@@ -918,13 +924,12 @@ impl Session {
     pub fn carried(&self, order: &Order, text: &str) -> Option<String> {
         let (p, free) = (order.primary(), order.freehand());
         let own = |e: &Entry| e.author == p.name() && e.freehand == free;
-        if self.moved.is_none()
-            || order.compact
+        let before = self.thread(p, free).before.min(self.history.len());
+        if order.compact
             || order.clear
             // A command is only one at the start of a message.
-            || text.trim_start().starts_with('/')
-            || self.thread(p, free).id.is_some()
-            || !self.history.iter().any(own)
+            || is_command(text)
+            || !self.history[..before].iter().any(own)
         {
             return None;
         }
@@ -941,10 +946,10 @@ impl Session {
 
     /// Where a file from before a move is now.
     pub fn current(&self, path: &Path) -> PathBuf {
-        let moved = self.moved.as_ref();
-        moved
-            .and_then(|(old, new)| Some(new.join(path.strip_prefix(old).ok()?)))
-            .unwrap_or_else(|| path.to_owned())
+        match &self.moved {
+            Some((from, to)) => follow(path, from, to),
+            None => path.to_owned(),
+        }
     }
 
     pub fn new(folders: Vec<PathBuf>, route: Route) -> Self {
@@ -960,6 +965,7 @@ impl Session {
             suggestion: None,
             unread: None,
             told: 0,
+            touched: vec![],
             servers: HashSet::new(),
             connectors: [None, None],
             reset: None,
@@ -1150,8 +1156,10 @@ impl Session {
         if let Some(check) = self.queue.front_mut().filter(|_| has_check) {
             check.draft.turn = Some((self.history.len(), None));
         }
-        // Only the first of those that waited together starts the new conversation.
-        if next.draft.carried.is_some() {
+        // Only the first of those that waited together brings the old text along. The recent
+        // text for a check or a mention has it already.
+        next.draft.carried = None;
+        if !next.draft.check && next.draft.group.is_none() {
             next.draft.carried = self.carried(&next.order, &next.draft.text);
         }
         if next.draft.check {
@@ -1325,6 +1333,27 @@ pub enum Command {
     Set(Setting, String),
     Terminal(String),
     Unsupported,
+}
+
+/// Where a path leads once a folder is in another place.
+pub fn follow(path: &Path, from: &Path, to: &Path) -> PathBuf {
+    match path.strip_prefix(from) {
+        Ok(rest) if rest.as_os_str().is_empty() => to.to_owned(),
+        Ok(rest) => to.join(rest),
+        Err(_) => path.to_owned(),
+    }
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// Whether a message starts with a command, and not with a path.
+pub fn is_command(text: &str) -> bool {
+    let first = text.split_whitespace().next().unwrap_or_default();
+    first
+        .strip_prefix('/')
+        .is_some_and(|name| !name.contains('/'))
 }
 
 pub fn command(text: &str, route: Route) -> Command {

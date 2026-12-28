@@ -78,7 +78,8 @@ pub fn cut(text: &str, limit: usize) -> &str {
 
 pub fn excerpt(s: &Session, p: Provider, free: bool) -> String {
     let thread = s.thread(p, free);
-    let seen = if thread.id.is_some() {
+    let known = thread.id.is_some() && thread.before == 0;
+    let seen = if known {
         thread.seen.min(s.history.len())
     } else {
         0
@@ -91,7 +92,7 @@ pub fn excerpt(s: &Session, p: Provider, free: bool) -> String {
             break;
         }
         let Some(who) = author(e, free) else { continue };
-        if thread.id.is_some() && who == p.name() {
+        if known && who == p.name() {
             continue;
         }
         if rows.len() < 4 && remaining > 0 {

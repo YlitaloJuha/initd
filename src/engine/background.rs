@@ -303,17 +303,32 @@ impl Job {
         }
         live.checkpoint(s, p);
         let mut line = live.take_output(p.name().into(), error, failed, Some(worked));
+        let root = s.folders.first().cloned().unwrap_or_default();
+        s.touched
+            .extend(line.files.iter().map(|file| root.join(file)));
         line.changes = live.changes.take().map(|(mut changes, paths)| {
-            let root = s.folders.first().cloned().unwrap_or_default();
             let listed = |file: &PathBuf| paths.contains(&root.join(file));
             changes.others = line.files.iter().filter(|f| !listed(f)).cloned().collect();
             changes.beside = std::mem::take(&mut self.beside);
+            s.touched.extend(paths);
             changes
         });
         if line.body.trim().is_empty() {
             line.body = if failed { "Stopped." } else { "Turn complete." }.into();
         }
         s.history.push(line);
+        // Everything but a command brought the old text of a moved chat along.
+        let asked = s.history.iter().rev();
+        let asked = asked
+            .filter(|e| e.input)
+            .find(|e| e.author.starts_with("You  ·  "));
+        let told = asked.is_some_and(|e| !model::is_command(&e.body));
+        let free = self.sides[p as usize].freehand();
+        let thread = s.thread_mut(p, free);
+        // Without an ID it never got that far.
+        if told && thread.id.is_some() {
+            thread.before = 0;
+        }
         s.finish(!failed);
         s.reset = s.reset.max(reset);
     }

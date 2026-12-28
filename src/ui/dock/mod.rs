@@ -321,6 +321,7 @@ impl Dock {
         let kind = match what {
             Launch::New => Kind::Launcher(launcher::Launcher::new()),
             Launch::Browser => Kind::Browser(Box::new(Browser::new(value))),
+            Launch::Terminal if !app.stays() => return,
             Launch::Terminal => {
                 let cwd = app
                     .desk
@@ -352,6 +353,7 @@ impl Dock {
             Action::CloseTab(i) => self.request_close(n, i, &mut app.dialog),
             Action::Add => self.create(app, ctx, n, Launch::New, String::new(), false),
             Action::Replace(what, v) => self.create(app, ctx, n, what, v, true),
+            Action::Run(_) if !app.stays() => {}
             Action::Run(saved) => {
                 self.selected = n;
                 self.run(ctx, saved);
