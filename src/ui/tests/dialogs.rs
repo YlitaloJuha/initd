@@ -412,6 +412,7 @@ fn a_menu_and_the_box_for_a_quote_leave_as_fast() -> Result<()> {
 }
 
 /// A native page is above everything that initd draws.
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn a_page_stays_away_until_the_dialog_or_menu_has_left() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;

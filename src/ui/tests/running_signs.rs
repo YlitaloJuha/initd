@@ -343,6 +343,7 @@ fn a_session_that_needs_the_person_does_not_move_in_the_lists() -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn a_browser_that_starts_moves_at_the_shared_pace_and_is_read_out() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
@@ -428,10 +429,13 @@ pub(super) fn previews(draw: &mut Draw) -> Result<()> {
         let (_dir, mut app, _) = self::app()?;
         app.desk.appearance.scheme = scheme;
         app.desk.session_mut().history.push(asked("You", "Hello"));
-        app.dock.loading_browser("");
-        draw(&mut app, &format!("dots-browser-{theme}"), SIZE)?;
-        app.dock.loading_browser("https://example.org/");
-        draw(&mut app, &format!("dots-page-{theme}"), SIZE)?;
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            app.dock.loading_browser("");
+            draw(&mut app, &format!("dots-browser-{theme}"), SIZE)?;
+            app.dock.loading_browser("https://example.org/");
+            draw(&mut app, &format!("dots-page-{theme}"), SIZE)?;
+        }
         app.dialog = Dialog::GitHub;
         app.github.busy = true;
         draw(&mut app, &format!("dots-github-{theme}"), SIZE)?;

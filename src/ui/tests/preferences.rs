@@ -842,7 +842,7 @@ pub(super) fn pictures(
 ) -> Result<()> {
     let (size, small) = ([1100, 720], [790, 570]);
     for (scheme, end) in [(Scheme::Dark, ""), (Scheme::Light, "-light")] {
-        let (_dir, mut app, clicks) = app()?;
+        let (_dir, mut app, _clicks) = app()?;
         app.desk.appearance.scheme = scheme;
         app.changed(ctx);
         let mut shot = |app: &mut App, name: &str| -> Result<()> {
@@ -946,12 +946,15 @@ pub(super) fn pictures(
         app.desk.news.app.latest = Some("0.4.0".into());
         shot(&mut app, "about-update")?;
         app.dialog = Dialog::None;
-        clicks.enable_accesskit();
-        app.dock.loaded_browser("https://example.org/");
-        let out = settled(&mut app, &clicks, size, 0.);
-        let settings = button_pos(&out, "Browser settings");
-        click(&mut app, &clicks, size, settings);
-        shot(&mut app, "browser")?;
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            _clicks.enable_accesskit();
+            app.dock.loaded_browser("https://example.org/");
+            let out = settled(&mut app, &_clicks, size, 0.);
+            let settings = button_pos(&out, "Browser settings");
+            click(&mut app, &_clicks, size, settings);
+            shot(&mut app, "browser")?;
+        }
     }
     Ok(())
 }

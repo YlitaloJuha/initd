@@ -2,6 +2,7 @@
 //! input. Only the opt-in signed-in tests submit prompts to providers.
 use super::*;
 mod accessibility;
+#[cfg(any(windows, target_os = "macos"))]
 mod agent_bar;
 #[cfg(unix)]
 mod alerts;
@@ -36,6 +37,7 @@ mod loose;
 #[cfg(unix)]
 mod notifications;
 mod onboarding;
+#[cfg(any(windows, target_os = "macos"))]
 mod page_dialogs;
 mod pages;
 #[cfg(unix)]
@@ -2638,6 +2640,7 @@ fn previews() -> Result<()> {
     if std::env::var("INITD_SHOTS").is_ok_and(|s| s.starts_with("dialog-")) {
         return dialogs::previews(&mut draw);
     }
+    #[cfg(any(windows, target_os = "macos"))]
     if std::env::var("INITD_SHOTS").is_ok_and(|s| s.starts_with("agent-")) {
         return agent_bar::previews(&mut draw);
     }

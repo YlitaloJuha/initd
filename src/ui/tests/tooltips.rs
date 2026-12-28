@@ -412,10 +412,11 @@ fn every_icon_button_has_it_and_it_never_covers_anything_it_should_not() -> Resu
         (Tab::Files, SIZE, false),
         (Tab::Sessions, SIZE, false),
         (Tab::Files, SMALL, false),
+        #[cfg(any(windows, target_os = "macos"))]
         (Tab::Files, SIZE, true),
     ] {
-        #[cfg(any(windows, target_os = "macos"))]
         if page {
+            #[cfg(any(windows, target_os = "macos"))]
             app.dock.loaded_browser("https://example.org/");
         }
         app.tab = tab;

@@ -425,10 +425,16 @@ fn commands_and_templates_follow_kept_files() -> Result<()> {
             folders: vec![t.clone()],
             ..Default::default()
         });
-    app.keep_in(&ctx, model::normalise(dir.path())?.join("shop"), true)?;
+    let shop = model::normalise(dir.path())?.join("shop");
+    app.keep_in(&ctx, shop.clone(), true)?;
     moved(&mut app, &ctx);
+    #[cfg(target_os = "macos")]
     assert_eq!(app.project_commands().len(), 1);
-    assert!(model::folders(&app.desk.session_templates[0].folders).is_ok());
+    // Read the snapshot from the move without another save in Drop.
+    app.ready_to_close = true;
+    let desk = saved(app)?;
+    assert_eq!(desk.commands[0].folder, shop);
+    assert_eq!(desk.session_templates[0].folders, [shop]);
     Ok(())
 }
 
@@ -587,6 +593,7 @@ fn comments_on_a_reply_follow_kept_files() -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn no_command_starts_in_a_folder_that_is_on_its_way() -> Result<()> {
     use super::commit_files::{now, press};
