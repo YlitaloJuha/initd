@@ -26,6 +26,7 @@ mod find_text;
 #[cfg(unix)]
 mod info;
 mod jump;
+mod keep;
 mod keys;
 mod layout;
 mod leaks;

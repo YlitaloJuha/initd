@@ -995,7 +995,9 @@ mod tests {
         frame(&ctx, &mut app, vec![]);
         let out = frame(&ctx, &mut app, vec![]);
         click(&ctx, &mut app, find(&out, "Write"));
-        app.keeping = path.parent().map(Path::to_owned);
+        app.keeping = path
+            .parent()
+            .map(|p| crate::ui::loose::Moving::new(p, &p.with_file_name("shop")));
         let out = frame(&ctx, &mut app, vec![]);
         click(&ctx, &mut app, find(&out, "Paste image"));
         assert!(app.notice.contains("moved"), "{}", app.notice);

@@ -1,6 +1,7 @@
 //! Chats that start without a folder, and how their files get one.
 use super::background::{idle, send, stand_in, until};
 use super::*;
+use crate::ui::loose::Moving;
 use crate::workspace::loose as scratch;
 
 const SIZE: [u32; 2] = [1100, 720];
@@ -103,30 +104,6 @@ fn a_chat_without_a_folder_starts_at_once_and_its_files_move_when_asked() -> Res
     let app = restart(app)?;
     assert_eq!(app.desk.sessions[0].moved, Some((temporary, shop)));
     drop(f);
-    Ok(())
-}
-
-#[test]
-fn a_message_that_cannot_be_sent_leaves_no_folder_behind() -> Result<()> {
-    let (_dir, mut app, ctx) = app()?;
-    app.desk.session_mut().draft.text = "Hello".into();
-    assert!(app.submit(&ctx, false).is_err());
-    let s = app.desk.session();
-    assert!(s.folders.is_empty() && s.draft.text == "Hello");
-    let left = std::fs::read_dir(app.store.dir.join("initd-scratch"))?;
-    assert_eq!(left.count(), 0);
-    Ok(())
-}
-
-#[test]
-fn a_failed_move_does_not_remove_an_existing_empty_folder() -> Result<()> {
-    let (_f, _dir, mut app, ctx) = stand_in()?;
-    let temporary = began(&mut app, &ctx)?;
-    let inside = temporary.join("existing");
-    std::fs::create_dir(&inside)?;
-    let reason = app.keep_in(&ctx, inside.clone(), true).unwrap_err();
-    assert!(reason.to_string().contains("outside"), "{reason}");
-    assert!(inside.is_dir());
     Ok(())
 }
 
@@ -263,7 +240,7 @@ fn a_finished_move_does_not_take_the_keyboard_from_another_chat() -> Result<()> 
     std::fs::create_dir(&web)?;
     std::fs::create_dir(&shop)?;
     std::fs::write(web.join("a.rs"), "let a = 1;\n")?;
-    app.keeping = Some(t.clone());
+    app.keeping = Some(Moving::new(&t, &shop));
     app.new_chat(&ctx, false);
     app.desk.session_mut().folders = vec![web.clone()];
     app.refresh(&ctx, 1);
@@ -322,8 +299,17 @@ fn keeping_the_files_in_a_folder_the_chat_has_leaves_it_usable() -> Result<()> {
             quiet(app) && app.desk.sessions[1].queue.is_empty()
         });
         let to = if inside { b.join("shop") } else { b.clone() };
-        if app.keep_in(&ctx, to, inside).is_ok() {
+        let result = app.keep_in(&ctx, to.clone(), inside);
+        if inside {
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("outside"), "{error}");
+            assert!(!to.exists());
+            assert!(app.desk.session().loose());
+        } else {
+            result?;
             moved(&mut app, &ctx);
+            assert_eq!(app.desk.session().folders, [b.clone()]);
+            assert_eq!(std::fs::read_to_string(b.join("notes.md"))?, "Notes");
         }
         send(&mut app, &ctx, Provider::Claude, "Go on")?;
         until(&mut app, &ctx, quiet);
@@ -541,7 +527,9 @@ fn nothing_is_saved_into_a_folder_that_is_on_its_way() -> Result<()> {
         frame_at_scale(app, &ctx, SIZE, time, press, 1., command());
         wait_while(app, &ctx, |app| !app.explorer[&0].saving.is_empty());
     };
-    app.keeping = notes.parent().map(Path::to_owned);
+    app.keeping = notes
+        .parent()
+        .map(|p| Moving::new(p, &p.with_file_name("shop")));
     assert_eq!(app.git_work(&app.desk.session().folders), Some("move"));
     save(&mut app, 2.);
     assert!(app.notice.contains("Your text stays"), "{}", app.notice);
@@ -612,19 +600,16 @@ fn no_command_starts_in_a_folder_that_is_on_its_way() -> Result<()> {
         name: "Late".into(),
         ..Default::default()
     });
-    app.keeping = Some(t.clone());
+    app.keeping = Some(Moving::new(&t, &t.with_file_name("shop")));
     app.dock.launch(dock::Launch::New);
     now(&mut app, &ctx, [1400, 900]);
     press(&mut app, &ctx, [1400, 900], "Late · echo late > late.txt");
-    let end = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < end && !t.join("late.txt").exists() {
-        now(&mut app, &ctx, [1400, 900]);
-        thread::sleep(Duration::from_millis(20));
-    }
-    assert!(
-        !t.join("late.txt").exists(),
-        "it ran in the folder on its way"
-    );
+    assert!(app.notice.contains("have moved"), "{}", app.notice);
+    assert!(!app.dock.has_shell() && !t.join("late.txt").exists());
+    app.keeping = None;
+    press(&mut app, &ctx, [1400, 900], "Late · echo late > late.txt");
+    assert!(app.dock.has_shell());
+    wait_while(&mut app, &ctx, |_| !t.join("late.txt").exists());
     Ok(())
 }
 
@@ -980,63 +965,4 @@ pub(super) fn shots(
     app.refresh(ctx, 0);
     wait_while(&mut app, ctx, |app| app.explorer[&0].loading);
     draw(&mut app, "loose-refresh", SIZE)
-}
-
-#[test]
-fn saving_waits_for_the_destination_instead_of_writing_to_the_old_folder() -> Result<()> {
-    let (_dir, mut app, ctx) = app()?;
-    let from = scratch::create(&app.store.dir)?;
-    let path = from.join("draft.txt");
-    std::fs::write(&path, "original")?;
-    app.desk.session_mut().folders = vec![from.clone()];
-    let mut doc = Document::open(path.clone(), &app.desk.session().folders)?;
-    doc.edit(|body| body.push_str(" edit"));
-    let ex = app.explorer.get_mut(&0).unwrap();
-    ex.docs.push(doc);
-    ex.active = Some(0);
-    app.keeping = Some(from.clone());
-    settled(&mut app, &ctx, SIZE, 0.);
-    keys::press(&mut app, &ctx, Key::S, command());
-    assert!(app.explorer[&0].saving.is_empty());
-    assert!(app.explorer[&0].docs[0].dirty());
-    assert_eq!(std::fs::read_to_string(&path)?, "original");
-
-    let to = model::normalise(_dir.path())?.join("shop");
-    std::fs::create_dir(&to)?;
-    scratch::keep(&from, &to)?;
-    app.kept(&ctx, &from, Ok(to.clone()));
-    keys::press(&mut app, &ctx, Key::S, command());
-    wait_while(&mut app, &ctx, |app| !app.explorer[&0].saving.is_empty());
-    assert_eq!(
-        std::fs::read_to_string(to.join("draft.txt"))?,
-        "original edit"
-    );
-    assert!(!path.exists() && !app.explorer[&0].docs[0].dirty());
-    Ok(())
-}
-
-#[test]
-fn quitting_waits_for_the_move_and_its_new_session_paths() -> Result<()> {
-    let (_dir, mut app, ctx) = app()?;
-    let temporary = scratch::create(&app.store.dir)?;
-    app.desk.session_mut().folders = vec![temporary.clone()];
-    app.keeping = Some(temporary.clone());
-    let mut input = egui::RawInput::default();
-    let root = egui::ViewportId::ROOT;
-    input
-        .viewports
-        .get_mut(&root)
-        .unwrap()
-        .events
-        .push(egui::ViewportEvent::Close);
-    let out = ctx.run(input, |ctx| app.render(ctx));
-    assert!(
-        out.viewport_output[&root]
-            .commands
-            .contains(&egui::ViewportCommand::CancelClose)
-    );
-    assert!(app.dialog == Dialog::Closing && !app.ready_to_exit() && !app.ready_to_close);
-    app.kept(&ctx, &temporary, Err("Could not move".into()));
-    assert!(app.ready_to_exit());
-    Ok(())
 }

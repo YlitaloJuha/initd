@@ -10,6 +10,24 @@ pub(super) enum Place {
     Existing,
 }
 
+pub(super) struct Moving {
+    from: PathBuf,
+    to: PathBuf,
+}
+
+impl Moving {
+    pub(super) fn new(from: &Path, to: &Path) -> Self {
+        Self {
+            from: from.into(),
+            to: to.into(),
+        }
+    }
+
+    pub(super) fn affects(&self, path: &Path) -> bool {
+        trees::overlap(&self.from, path) || trees::overlap(&self.to, path)
+    }
+}
+
 /// The two ways out, in a menu below or above what was pressed.
 fn choices(button: &egui::Response, above: bool) -> Option<Place> {
     let align = if above {
@@ -77,9 +95,13 @@ impl App {
     /// Whether the files of this chat are on their way to another folder right now.
     pub(super) fn moving(&self, i: usize) -> bool {
         let folders = &self.desk.sessions[i].folders;
+        self.moving_in(folders)
+    }
+
+    pub(super) fn moving_in(&self, folders: &[PathBuf]) -> bool {
         self.keeping
             .as_ref()
-            .is_some_and(|dir| folders.contains(dir))
+            .is_some_and(|m| folders.iter().any(|p| m.affects(p)))
     }
 
     /// The message was not sent after all.
@@ -189,7 +211,7 @@ impl App {
     fn sharers(&self, dir: &Path) -> Vec<usize> {
         let sessions = self.desk.sessions.iter().enumerate();
         sessions
-            .filter(|(_, s)| s.folders.iter().any(|d| d == dir))
+            .filter(|(_, s)| s.folders.iter().any(|d| d.starts_with(dir)))
             .map(|(i, _)| i)
             .collect()
     }
@@ -240,7 +262,7 @@ impl App {
                 return Err(e);
             }
         };
-        self.keeping = Some(from.clone());
+        self.keeping = Some(Moving::new(&from, &to));
         self.notice.clear();
         // The changes of earlier replies stay with their files.
         let replies = sharers.iter().flat_map(|&i| &self.desk.sessions[i].history);
@@ -273,16 +295,25 @@ impl App {
             !to.starts_with(model::normalise(&self.store.dir)?),
             "Choose a folder outside of the data of initd."
         );
+        if let Some(reason) = self.held_up(&to) {
+            bail!("{reason}");
+        }
         for &i in sharers {
             let s = &self.desk.sessions[i];
-            let others = s.folders.iter().filter(|dir| *dir != from && **dir != to);
-            for other in others {
-                ensure!(
-                    !trees::overlap(other, &to),
-                    "“{}” works in {} too. Choose that folder itself or one outside of it.",
-                    s.name(),
-                    file_name(other)
-                );
+            for root in s.folders.iter().filter(|dir| dir.starts_with(from)) {
+                let target = model::follow(root, from, &to);
+                let others = s
+                    .folders
+                    .iter()
+                    .filter(|dir| !dir.starts_with(from) && **dir != target);
+                for other in others {
+                    ensure!(
+                        !trees::overlap(other, &target),
+                        "“{}” works in {} too. Choose that folder itself or one outside of it.",
+                        s.name(),
+                        file_name(other)
+                    );
+                }
             }
         }
         Ok(to)
@@ -304,8 +335,10 @@ impl App {
                 ex.follow(from, &to);
             }
             let old = self.desk.sessions[i].folders.clone();
-            let place = |dir: &PathBuf| if dir == from { to.clone() } else { dir.clone() };
-            let new = old.iter().map(place).collect();
+            let new = old
+                .iter()
+                .map(|dir| model::follow(dir, from, &to))
+                .collect();
             let reset = self.relocate(ctx, i, &old, new);
             let s = &mut self.desk.sessions[i];
             s.moved = Some((from.to_owned(), to.clone()));

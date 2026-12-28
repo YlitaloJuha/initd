@@ -652,7 +652,7 @@ impl App {
     /// What Git does now in one of these folders. Agents wait for it.
     pub(in crate::ui) fn git_work(&self, folders: &[PathBuf]) -> Option<&'static str> {
         let here = |root: &PathBuf| folders.iter().any(|f| trees::overlap(f, root));
-        if self.keeping.iter().any(here) {
+        if self.moving_in(folders) {
             return Some("move");
         }
         let mut commits = self.drafts.iter().filter(|(_, d)| d.running());
@@ -676,7 +676,7 @@ impl App {
         }
     }
     /// The same for a commit or a push, which also wait for files that are put back.
-    pub(super) fn held_up(&self, root: &PathBuf) -> Option<String> {
+    pub(in crate::ui) fn held_up(&self, root: &PathBuf) -> Option<String> {
         let roots = std::slice::from_ref(root);
         let undoing = "Off while files are put back in this folder.";
         let undoing = self.undoing(roots).then(|| undoing.into());

@@ -150,10 +150,7 @@ impl App {
         let doc = &mut ex.docs[i];
         let supported = crate::intelligence::supported(&doc.path);
         let saving = ex.saving.contains(&doc.path);
-        let moving = self
-            .keeping
-            .as_ref()
-            .is_some_and(|dir| doc.path.starts_with(dir));
+        let moving = self.keeping.as_ref().is_some_and(|m| m.affects(&doc.path));
         #[cfg(any(windows, target_os = "macos"))]
         if action == Some(tabs::Action::Preview) {
             if let Err(e) = self.dock.preview_html(doc.text()) {

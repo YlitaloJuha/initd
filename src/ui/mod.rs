@@ -421,8 +421,8 @@ pub struct App {
     /// What the sheet shows, unless it is a plugin.
     page: Option<settings::Page>,
     info: info::Info,
-    /// The temporary folder whose files are on their way out.
-    keeping: Option<PathBuf>,
+    /// Both folders stay busy until the move result reaches the UI.
+    keeping: Option<loose::Moving>,
     session_editor: session_labels::Editor,
     dialog: Dialog,
     documents: documents::Documents,
