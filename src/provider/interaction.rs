@@ -481,11 +481,23 @@ mod tests {
             "item/reasoning/summaryTextDelta",
             "item/reasoning/textDelta",
         ] {
+            // Age the previous timestamp without depending on clock resolution.
+            requests.since = Instant::now() - Duration::from_secs(1);
             let deadline = requests.since + Duration::from_secs(600);
-            std::thread::sleep(Duration::from_millis(1));
             let delta = json!({"itemId":"think","delta":"Comparing"});
             send(method, delta, &mut requests)?;
             requests.check_timeout(deadline).context(method)?;
+            // Turning off timeouts would also let us pass the old deadline.
+            let resumed = requests.since;
+            requests
+                .check_timeout(resumed + Duration::from_secs(599))
+                .context(method)?;
+            assert!(
+                requests
+                    .check_timeout(resumed + Duration::from_secs(600))
+                    .is_err(),
+                "{method} must leave a live deadline"
+            );
         }
         Ok(())
     }
