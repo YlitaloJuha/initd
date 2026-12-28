@@ -184,10 +184,24 @@ impl Stream {
         if let Some(why) = self.stopped.take() {
             events.emit(Signal::Notice(format!("Codex hook stopped the turn{why}")));
         }
-        let reported = list(&t["items"])
-            .filter_map(|item| item["id"].as_str())
-            .collect();
-        for item in list(&t["items"]) {
+        let mut reported = HashMap::new();
+        for (index, item) in list(&t["items"]).enumerate() {
+            if let Some(id) = item["id"].as_str() {
+                reported.insert(id, index);
+            }
+            // Some servers deliver items only when the turn ends.
+            if t["status"] == "completed"
+                && !item["id"]
+                    .as_str()
+                    .is_some_and(|id| self.done.contains(&(thread.to_owned(), id.to_owned())))
+            {
+                self.receive(
+                    "item/completed",
+                    &json!({"threadId":thread,"turnId":turn_id,"item":item}),
+                    events,
+                    queue,
+                )?;
+            }
             if item["type"] == "agentMessage"
                 && item["phase"] != "commentary"
                 && item["delivery"] != "async"
@@ -210,21 +224,6 @@ impl Stream {
                 .or(self.failure.as_deref())
                 .unwrap_or("Codex stopped before completing the turn")
         );
-        // Some servers only include the final message in turn.items.
-        for item in list(&t["items"]) {
-            if item["id"]
-                .as_str()
-                .is_some_and(|id| self.done.contains(&(thread.to_owned(), id.to_owned())))
-            {
-                continue;
-            }
-            self.receive(
-                "item/completed",
-                &json!({"threadId":thread,"turnId":turn_id,"item":item}),
-                events,
-                queue,
-            )?;
-        }
         self.terminals.settled(thread, turn_id);
         events.flush();
         Ok(())

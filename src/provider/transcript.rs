@@ -1,7 +1,7 @@
 //! A stream can restart midway through a message. Keep the final snapshot
 //! authoritative without resending the whole answer on each token.
 use super::{Events, Signal};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 struct Part {
@@ -136,7 +136,7 @@ impl<const SUMMARY: bool> Transcript<SUMMARY> {
     pub fn reconcile(
         &mut self,
         candidates: &HashSet<String>,
-        reported: &HashSet<&str>,
+        reported: &HashMap<&str, usize>,
         events: &Events,
     ) {
         // A later stream can have been abandoned. Keep its partial text
@@ -145,18 +145,33 @@ impl<const SUMMARY: bool> Transcript<SUMMARY> {
         let confirmed = self
             .parts
             .iter()
-            .any(|p| p.done && reported.contains(p.id.as_str()) && answer(p));
+            .any(|p| p.done && reported.contains_key(p.id.as_str()) && answer(p));
         let latest = self.parts.iter().rposition(answer).filter(|_| !confirmed);
         let mut changed = false;
         for (i, part) in self.parts.iter_mut().enumerate() {
             if candidates.contains(&part.id)
                 && !part.done
                 && Some(i) != latest
-                && !reported.contains(part.id.as_str())
+                && !reported.contains_key(part.id.as_str())
             {
                 changed |= !part.text.is_empty();
                 part.text.clear();
             }
+        }
+        // A streamed answer can arrive before earlier commentary which is
+        // present only in the snapshot. Keep unlisted messages in place.
+        let mut slots: Vec<_> = self
+            .parts
+            .iter_mut()
+            .filter(|p| reported.contains_key(p.id.as_str()))
+            .collect();
+        if !slots.iter().map(|p| reported[p.id.as_str()]).is_sorted() {
+            let mut ordered: Vec<_> = slots.iter_mut().map(|p| std::mem::take(*p)).collect();
+            ordered.sort_unstable_by_key(|p| reported[p.id.as_str()]);
+            for (slot, part) in slots.into_iter().zip(ordered) {
+                *slot = part;
+            }
+            changed = true;
         }
         if changed {
             self.publish(events);
