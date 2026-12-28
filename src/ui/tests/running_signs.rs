@@ -70,20 +70,29 @@ fn a_check_and_an_update_move_in_the_settings() -> Result<()> {
 #[ignore = "Count the frames that running signs ask for, in real time"]
 fn frames_a_second() -> Result<()> {
     let count = |app: &mut App, ctx: &Context, size| {
+        let warm = Duration::from_secs(1);
+        let sample = Duration::from_secs(5);
         let start = Instant::now();
         let mut frames = 0;
-        let warm = 1.;
         loop {
-            let now = start.elapsed().as_secs_f64();
-            if now > warm + 5. {
-                return f64::from(frames) / 5.;
+            let now = start.elapsed();
+            if now >= warm + sample {
+                assert!(frames > 0, "No frames during the sample at {size:?}");
+                return f64::from(frames) / sample.as_secs_f64();
             }
-            let out = render(app, ctx, size, now);
-            frames += i32::from(now > warm);
-            let wait = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
-            // A window draws at most 60 times a second.
-            let due = Duration::from_secs_f64(now + 1. / 60.);
-            thread::sleep(wait.max(due.saturating_sub(start.elapsed())));
+            let out = render(app, ctx, size, now.as_secs_f64());
+            if now >= warm {
+                if frames == 0 {
+                    assert!(!grids(&out).is_empty(), "No running sign at {size:?}");
+                }
+                frames += 1;
+            }
+            // Draw at most 60 times a second. A window with no scheduled
+            // repaint must still wake when the measurement ends.
+            let due = now + Duration::from_secs_f64(1. / 60.);
+            let elapsed = start.elapsed();
+            let wait = wake(&out).max(due.saturating_sub(elapsed));
+            thread::sleep(wait.min((warm + sample).saturating_sub(elapsed)));
         }
     };
     let (_dir, mut app, ctx) = at_work(true)?;
