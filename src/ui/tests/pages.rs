@@ -186,9 +186,11 @@ fn every_page_slides_in_and_back_out_and_then_rests() -> Result<()> {
         assert_eq!(rest.1, 255);
         assert!(way[0].1 == 0 && way[0].0 > rest.0 + 20., "{way:?}");
         // To the left and clearer in every frame, for at most 0.2 s.
-        let steps = way.array_windows::<2>();
-        let comes = |[a, b]: &[(f32, u8); 2]| a.0 >= b.0 && a.1 <= b.1;
-        assert!(steps.clone().all(comes) && (10..=20).contains(&way.len()));
+        assert!((10..=20).contains(&way.len()), "{way:?}");
+        assert!(
+            way.windows(2).all(|p| p[0].0 >= p[1].0 && p[0].1 <= p[1].1),
+            "{way:?}"
+        );
         assert!(way[5].0 > rest.0 && way[2].1 < 255, "{way:?}");
         assert!(film.node(CLOSE).is_some());
         film.next();
@@ -197,9 +199,17 @@ fn every_page_slides_in_and_back_out_and_then_rests() -> Result<()> {
         film.after(0.01, stroke(Key::Escape));
         assert!(!film.app.page_open() && film.app.dialog == page.home());
         let back = film.way();
-        assert!(!back.is_empty() && back.len() < way.len() - 4, "{back:?}");
-        let goes = |[a, b]: &[(f32, u8); 2]| a.0 <= b.0 && a.1 >= b.1;
-        assert!(back.array_windows::<2>().all(goes) && back[0].0 > rest.0);
+        assert!(back.len() >= 2 && back.len() < way.len() - 4, "{back:?}");
+        assert!(
+            back.windows(2)
+                .all(|p| p[0].0 <= p[1].0 && p[0].1 >= p[1].1),
+            "{back:?}"
+        );
+        let last = *back.last().unwrap();
+        assert!(
+            back[0].0 > rest.0 && last.0 > back[0].0 && last.1 < back[0].1,
+            "{back:?}"
+        );
         assert!(film.page().is_none(), "nothing is left of it");
         film.next();
         assert!(film.page().is_none() && !film.moves());
