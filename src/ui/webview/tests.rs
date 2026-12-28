@@ -18,7 +18,7 @@ impl Drop for Window {
 
 const PAGE: &str = r#"<!doctype html><title>initd test</title><link rel=icon href=data:,>
     <style>body{margin:0;height:3000px}input,button{display:block;width:60vw;height:20vh}</style>
-    <input id=name placeholder="Your name"><input type=password id=protected>
+    <input id=name placeholder="Your name">
     <button id=go onclick="document.querySelector('output').innerText=document.querySelector('#name').value">Display</button>
     <output></output>"#;
 
@@ -38,17 +38,58 @@ fn used(url: &str, mut action: Value, kind: &str, label: &str) -> String {
     format!("[{look},{}][1]", page_script(url, action))
 }
 
+fn exercise_page(url: &str) -> String {
+    let fill = |text| {
+        used(
+            url,
+            json!({"action":"type", "selector":"#name", "text":text}),
+            "text field",
+            "Your name",
+        )
+    };
+    let click = used(
+        url,
+        json!({"action":"click","selector":"#go"}),
+        "button",
+        "Display",
+    );
+    // Both actions must work before the login form opens. After that even
+    // the same controls beside the new password field must be off limits.
+    let calls = [
+        page_script(url, json!({"action":"inspect"})),
+        page_script(url, json!({"action":"pick", "x":0.2, "y":0.1})),
+        fill("tested"),
+        click.clone(),
+        page_script(url, json!({"action":"inspect"})),
+        page_script(&format!("{url}other"), json!({"action":"inspect"})),
+        "document.querySelector('#go').insertAdjacentHTML('beforebegin','<input type=password id=protected>')".into(),
+        page_script(url, json!({"action":"type","selector":"#protected","text":"refuse"})),
+        fill("refuse"),
+        click,
+        "[document.querySelector('#name').value,document.querySelector('#protected').value]".into(),
+        page_script(url, json!({"action":"scroll","x":0,"y":500})),
+    ];
+    format!("[{}]", calls.join(","))
+}
+
 fn check_page(results: Value) {
     assert_eq!(results[0]["title"], "initd test");
     assert_eq!(results[0]["controls"][0]["selector"], "#name");
     assert_eq!(results[1]["selector"], "#name");
     assert_eq!(results[1]["bounds"].as_array().unwrap().len(), 4);
-    assert_eq!(results[2]["filled"], true);
-    assert_eq!(results[3]["clicked"], true);
+    assert_eq!(results[2]["filled"], true, "{}", results[2]);
+    assert_eq!(results[3]["clicked"], true, "{}", results[3]);
     assert!(results[4]["text"].as_str().unwrap().contains("tested"));
-    assert!(results[5]["error"].is_string());
-    assert!(results[6]["error"].is_string());
-    assert!(results[7]["y"].as_f64().unwrap() > 0.0);
+    assert_eq!(results[5]["error"], "Page changed. Inspect it again.");
+    assert_eq!(results[7]["error"], "Unavailable or protected control.");
+    for action in [&results[8], &results[9]] {
+        assert_eq!(
+            action["error"],
+            "Agents cannot click or type beside a password field."
+        );
+    }
+    assert_eq!(results[10], json!(["tested", ""]));
+    assert!(results[11]["y"].as_f64().unwrap() > 0.0);
 }
 
 // Exercise the native loader, callbacks and pixels without the regular
@@ -179,33 +220,9 @@ fn check_tab(
                 Event::Ready => ready = true,
                 Event::Source(address) => source |= address == url,
                 Event::Title(name) => title |= name == "initd test",
-                Event::Loading(false) => {
-                    let calls = [
-                        page_script(url, json!({"action":"inspect"})),
-                        page_script(url, json!({"action":"pick", "x":0.2, "y":0.1})),
-                        used(
-                            url,
-                            json!({"action":"type", "selector":"#name","text":"tested"}),
-                            "text field",
-                            "Your name",
-                        ),
-                        used(
-                            url,
-                            json!({"action":"click","selector":"#go"}),
-                            "button",
-                            "Display",
-                        ),
-                        page_script(url, json!({"action":"inspect"})),
-                        page_script(
-                            url,
-                            json!({"action":"type","selector":"#protected","text":"refuse"}),
-                        ),
-                        page_script(&format!("{url}other"), json!({"action":"inspect"})),
-                        page_script(url, json!({"action":"scroll","x":0,"y":500})),
-                    ];
-                    tab.execute(1, &format!("[{}]", calls.join(",")));
+                Event::Loading(false) if !locked => {
+                    tab.execute(1, &exercise_page(url));
                     tab.screenshot(2);
-                    tab.check(4);
                     tab.execute(3, if phase==3 {
                         "(()=>{const before=[document.cookie,localStorage.getItem('test')];document.cookie='qa=temp;Max-Age=3600';localStorage.setItem('test','temp');return [...before,document.cookie]})()"
                     }else if phase == 0 {
@@ -215,6 +232,7 @@ fn check_tab(
                 Event::Script(1, result) => {
                     check_page(serde_json::from_str(&result.map_err(anyhow::Error::msg)?)?);
                     script = true;
+                    tab.check(4);
                 }
                 Event::Script(3, result) => {
                     let actual: Value = serde_json::from_str(&result.map_err(anyhow::Error::msg)?)?;
@@ -241,6 +259,9 @@ fn check_tab(
                     );
                     // The page fills in a made-up password itself.
                     tab.execute(5, "(() => { const field = document.querySelector('#protected'); field.type = 'text'; field.value = 'made-up'; field.dispatchEvent(new Event('input', {bubbles: true})) })()");
+                }
+                Event::Script(5, result) => {
+                    result.map_err(anyhow::Error::msg)?;
                     tab.check(6);
                 }
                 Event::Checked(6, seen) => {
