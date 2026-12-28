@@ -133,7 +133,8 @@ const RULES: &[Rule] = &[
             ("theme.rs", 2),
             ("transcript/chapters.rs", 1),
             // What is old or new in the transcript.
-            ("transcript.rs", 3),
+            ("transcript.rs", 2),
+            ("transcript/entries.rs", 1),
             ("transcript/markdown.rs", 1),
         ],
         left: &[],
