@@ -5,19 +5,27 @@ use std::sync::Weak;
 
 #[derive(Default)]
 pub(in crate::ui) struct Opens {
-    pub(in crate::ui) latest: u64,
-    cancelled_before: u64,
+    latest: u64,
+    pending: HashMap<u64, PathBuf>,
 }
 
 impl Opens {
-    pub(super) fn start(&mut self) -> u64 {
+    pub(super) fn start(&mut self) {
         self.latest += 1;
+    }
+
+    pub(in crate::ui) fn read(&mut self, path: &Path) -> u64 {
+        self.start();
+        // Do not install an earlier revision as an already-open tab when a
+        // second read of that same file is on the way.
+        self.pending.retain(|_, other| other != path);
+        self.pending.insert(self.latest, path.to_owned());
         self.latest
     }
 
     /// Older reads must not reopen a tab the user closed or detached.
     pub(in crate::ui) fn cancel(&mut self) {
-        self.cancelled_before = self.start();
+        self.pending.clear();
     }
 }
 
@@ -91,16 +99,17 @@ impl App {
         jump: Option<crate::locations::Location>,
     ) {
         let i = self.desk.active;
-        let request = self.explorer.entry(i).or_default().opens.start();
         let roots = self.desk.session().folders.clone();
         let path = match self.session_file(path) {
             Ok(path) => path,
             Err(error) => {
+                self.explorer.entry(i).or_default().opens.start();
                 self.notice = error.to_string();
                 return;
             }
         };
         if paint::is_image(&path) {
+            self.explorer.entry(i).or_default().opens.start();
             if let Ok(p) = model::normalise(&path)
                 && (p.starts_with(&self.store.media) || roots.iter().any(|r| p.starts_with(r)))
             {
@@ -110,6 +119,7 @@ impl App {
             }
             return;
         }
+        let request = self.explorer.entry(i).or_default().opens.read(&path);
         self.background(ctx, move || {
             let mut jump = jump;
             let doc = Document::open(path.clone(), &roots).map_err(|error| {
@@ -135,7 +145,7 @@ impl App {
         jump: Option<Location>,
     ) {
         let ex = self.explorer.entry(i).or_default();
-        if request < ex.opens.cancelled_before {
+        if ex.opens.pending.remove(&request).is_none() {
             return;
         }
         let latest = request == ex.opens.latest;
@@ -163,8 +173,9 @@ impl App {
                 ex.docs.push(doc);
                 ex.docs.len() - 1
             });
-        // Keep both requested tabs, but only the last click should take focus.
-        if !latest {
+        // The last click takes focus. Keep a usable first tab even if a
+        // subsequent open fails or is still pending.
+        if !latest && ex.active.is_some() {
             return;
         }
         ex.select_document(ctx, i, index, jump);
