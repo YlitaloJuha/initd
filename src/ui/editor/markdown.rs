@@ -887,7 +887,7 @@ mod tests {
         );
         let log = "é a log line\n".repeat(12_000);
         frame(&ctx, &mut app, vec![egui::Event::Paste(log.clone())]);
-        assert!(app.explorer[&0].pages[&path].edges.len() > 2);
+        assert!(app.explorer[&0].pages[&path].multiple());
         frame(&ctx, &mut app, vec![]);
         frame(&ctx, &mut app, vec![egui::Event::Text("Next: ".into())]);
         let text = app.explorer[&0].docs[0].text().replacen(&log, "<log>", 1);
