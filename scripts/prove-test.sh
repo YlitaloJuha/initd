@@ -46,14 +46,29 @@ unpack() {
     tar -xmf - -C "$copy"
 }
 
-# Prints how many tests passed and failed.
-run() {
-    (cd "$copy" && cargo test --locked --lib -- "$filter") >"$tmp/log" 2>&1 || true
-    sed -n 's/^test result: [A-Za-z]*\. \([0-9]*\) passed; \([0-9]*\) failed.*/\1 \2/p' "$tmp/log"
-}
-
 names() {
     sed -n "s/^test \(.*\) \.\.\. $1\$/  \1/p" "$tmp/log"
+}
+
+# A failed Cargo command only counts when libtest completed and reported failing tests.
+# Keep the full names as filters can match different tests in different revisions.
+run() {
+    status=0
+    (cd "$copy" && cargo test --locked --lib -- --format pretty --color never "$filter") >"$tmp/log" 2>&1 || status=$?
+    result="$(sed -n 's/^test result: [A-Za-z]*\. \([0-9]*\) passed; \([0-9]*\) failed.*/\1 \2/p' "$tmp/log")"
+    [ -n "$result" ] || could_not_run "$1"
+    passed=${result% *}
+    failed=${result#* }
+    if [ "$failed" -gt 0 ]; then
+        [ "$status" -eq 101 ] || could_not_run "$1"
+    else
+        [ "$status" -eq 0 ] || could_not_run "$1"
+    fi
+    names ok >"$tmp/passed"
+    names FAILED >"$tmp/failed"
+    [ "$(wc -l <"$tmp/passed")" -eq "$passed" ] &&
+        [ "$(wc -l <"$tmp/failed")" -eq "$failed" ] || could_not_run "$1"
+    LC_ALL=C sort "$tmp/passed" "$tmp/failed" >"$tmp/names"
 }
 
 # Prints the test-only items of a source file (want=1) or everything else (want=0), each with
@@ -79,16 +94,14 @@ sources() {
 
 echo 'Testing the current code…'
 sources | tar -cf - -T - | unpack
-result="$(run)"
-[ -n "$result" ] || could_not_run 'The current code does not compile or the run broke off.'
-passed=${result% *}
-failed=${result#* }
+run 'The current code does not compile or the run broke off.'
 if [ "$failed" -gt 0 ]; then
     echo 'Not proved · Fails with the change:'
     names FAILED
     exit 1
 fi
 [ "$passed" -gt 0 ] || could_not_run "No test ran for “${filter}”."
+mv "$tmp/names" "$tmp/current"
 
 short="$(git rev-parse --short "$base")"
 echo "Testing the code of $short with the current tests…"
@@ -109,18 +122,17 @@ sources src scripts/fixtures | while IFS= read -r file; do
         cp "$tmp/file" "$old"
     fi
 done
-result="$(run)"
-[ -n "$result" ] || could_not_run "The tests do not compile on $short or the run broke off."
-if [ "${result% *}" -gt 0 ]; then
+run "The tests do not compile on $short or the run broke off."
+cmp -s "$tmp/current" "$tmp/names" || could_not_run "The filter ran different tests on $short."
+if [ "$passed" -gt 0 ]; then
     echo "Not proved · Passes on $short too:"
     names ok
-    if [ "${result#* }" -gt 0 ]; then
+    if [ "$failed" -gt 0 ]; then
         echo 'Only these fail there:'
         names FAILED
     fi
     exit 1
 fi
-[ "${result#* }" -eq "$passed" ] || could_not_run "Not every test exists on $short."
 echo "Proved · Fails on $short and passes with the change:"
 names FAILED
 # The reason tells whether they fail over the change itself.

@@ -1,0 +1,84 @@
+"""Exercise prove-test.sh with real Cargo runs in a disposable Git repository."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+
+class Proof(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / "a checkout"
+        self.src = self.root / "src"
+        self.src.mkdir(parents=True)
+        scripts = self.root / "scripts"
+        scripts.mkdir()
+        shutil.copy(Path(__file__).with_name("prove-test.sh"), scripts)
+        self.env = {k: v for k, v in os.environ.items()
+                    if not k.startswith("GIT_") and k != "CARGO_TARGET_DIR"}
+        self.env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                        CARGO_NET_OFFLINE="true")
+        (self.root / "Cargo.toml").write_text(
+            '[package]\nname = "probe"\nversion = "1.0.0"\nedition = "2024"\n')
+        (self.src / "lib.rs").write_text("pub fn total() -> u32 { 4 }\n")
+        self.command("git", "init", "-q")
+        self.command("cargo", "generate-lockfile")
+
+    def command(self, *args, status=0):
+        run = subprocess.run(args, cwd=self.root, env=self.env, text=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(run.returncode, status, run.stdout)
+        return run.stdout
+
+    def commit(self):
+        self.command("git", "add", ".")
+        self.command("git", "-c", "user.name=Tester", "-c", "user.email=t@example.invalid",
+                     "commit", "-qm", "base")
+
+    def prove(self, name, status):
+        return self.command("sh", "scripts/prove-test.sh", name, status=status)
+
+    def test_only_a_failure_of_the_same_test_counts(self):
+        self.commit()
+        (self.src / "lib.rs").write_text("""
+pub fn total() -> u32 { 5 }
+#[cfg(test)]
+mod tests {
+    #[test] fn corrected() { assert_eq!(super::total(), 5); }
+    #[test] fn unchanged() { assert!(super::total() > 0); }
+    #[test] fn broken() { assert_eq!(super::total(), 0); }
+    #[test] #[ignore] fn skipped() {}
+}
+""")
+        self.assertIn("Proved", self.prove("corrected", 0))
+        self.assertIn("Passes on", self.prove("unchanged", 1))
+        self.assertIn("Fails with the change", self.prove("broken", 1))
+        for name in ("absent", "skipped"):
+            self.assertIn("No test ran", self.prove(name, 2))
+        self.assertIn("Not proved", self.prove("tests::", 1))
+
+    def test_unrelated_failure_with_the_same_count_is_inconclusive(self):
+        (self.src / "lib.rs").write_text("mod old;\n")
+        (self.src / "old.rs").write_text('#[test]\nfn example() { panic!("unrelated"); }\n')
+        self.commit()
+        (self.src / "lib.rs").write_text("mod new;\n")
+        (self.src / "new.rs").write_text("#[test]\nfn example() {}\n")
+        (self.src / "old.rs").unlink()
+        output = self.prove("example", 2)
+        self.assertIn("different tests", output)
+
+    def test_a_passing_summary_cannot_mask_an_aborted_command(self):
+        self.commit()
+        cargo = self.root / "cargo"
+        cargo.write_text("#!/bin/sh\necho 'test example ... ok'\n"
+                         "echo 'test result: ok. 1 passed; 0 failed; 0 ignored'\nexit 9\n")
+        cargo.chmod(0o755)
+        self.env["PATH"] = str(self.root) + os.pathsep + self.env["PATH"]
+        self.assertIn("run broke off", self.prove("example", 2))
+
+
+if __name__ == "__main__":
+    unittest.main()
