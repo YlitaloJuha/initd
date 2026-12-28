@@ -16,44 +16,8 @@ type Reply = SyncSender<Answer>;
 // The request, where to answer, and whether its call is still open.
 type Call = (Value, Reply, Weak<()>);
 
-pub fn invited(text: &str, primary: Provider) -> Option<Provider> {
-    let peer = other(primary);
-    // How many backticks opened the inline code and the block. A block can also
-    // start after "It fails:" and end right before the next request.
-    let (mut code, mut fence) = (0, 0);
-    for mut line in text.lines().map(str::trim) {
-        let rest = line.trim_start_matches('`');
-        let ticks = line.len() - rest.len();
-        if fence > 0 {
-            // A block can hold shorter fences, as in quoted Markdown.
-            if ticks < fence {
-                continue;
-            }
-            (fence, line) = (0, rest);
-        } else if ticks >= 3 && code < 3 && !rest.contains('`') {
-            (fence, code) = (ticks, 0);
-            continue;
-        }
-        for word in line.split_whitespace() {
-            let inside = code > 0;
-            let ticks = word.matches('`').count();
-            if ticks % 2 == 1 {
-                code = if inside { 0 } else { ticks };
-            }
-            if inside || code > 0 {
-                continue;
-            }
-            if word
-                .trim_end_matches([',', '.', ':', ';', '!', '?'])
-                .strip_prefix('@')
-                .is_some_and(|s| s.eq_ignore_ascii_case(peer.name()))
-            {
-                return Some(peer);
-            }
-        }
-    }
-    None
-}
+mod mentions;
+pub(crate) use mentions::invited;
 
 fn author(e: &Entry, free: bool) -> Option<&str> {
     if e.failed || e.freehand != free || e.body.trim().is_empty() {
@@ -324,31 +288,6 @@ impl Inbox {
 mod tests {
     use super::*;
     use crate::model::{Provider::*, Route};
-
-    #[test]
-    fn only_a_standalone_user_mention_invites_the_peer() {
-        for text in [
-            "Assess it, then @cOdEx, check it.",
-            "\x60\x60\x60\nlet x = '\x60';\n\x60\x60\x60\n@Codex check it.",
-            "It fails: \x60\x60\x60\nerror\n\x60\x60\x60\n@Codex check it.",
-            "\x60\x60\x60\nerror\n\x60\x60\x60 @Codex check it.",
-        ] {
-            assert_eq!(invited(text, Claude), Some(Codex), "{text}");
-        }
-        for text in [
-            "@Claude ask me",
-            "Review @Codex.md",
-            "x@Codex",
-            "@Codex/src",
-            "Use `@Codex` here",
-            "\x60\x60\x60\n@Codex foo\n\x60\x60\x60",
-            "Don\x60t do this\n\n\x60\x60\x60\n@Codex\n\x60\x60\x60",
-            "\x60\x60\x60\x60md\n\x60\x60\x60sh\n@Codex\n\x60\x60\x60\n@Codex\n\x60\x60\x60\x60",
-            "@\"Codex\"",
-        ] {
-            assert_eq!(invited(text, Claude), None, "{text}");
-        }
-    }
 
     #[test]
     fn excerpts_search_and_pages_respect_clear_and_modes() {
