@@ -1,4 +1,4 @@
-"""Exercise prove-test.sh with real Cargo runs in a disposable Git repository."""
+"""Exercise the test scripts with real Cargo runs in a disposable Git repository."""
 import os
 from pathlib import Path
 import shutil
@@ -17,6 +17,7 @@ class Proof(unittest.TestCase):
         scripts = self.root / "scripts"
         scripts.mkdir()
         shutil.copy(Path(__file__).with_name("prove-test.sh"), scripts)
+        shutil.copy(Path(__file__).with_name("run-ignored.sh"), scripts)
         self.env = {k: v for k, v in os.environ.items()
                     if not k.startswith("GIT_") and k != "CARGO_TARGET_DIR"}
         self.env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
@@ -40,6 +41,22 @@ class Proof(unittest.TestCase):
 
     def prove(self, name, status):
         return self.command("sh", "scripts/prove-test.sh", name, status=status)
+
+    def test_explicit_checks_need_every_requested_test(self):
+        (self.src / "lib.rs").write_text("""
+#[test] #[ignore] fn first() { println!("first ran"); }
+#[test] #[ignore] fn second() {}
+#[test] #[ignore] fn second_extra() { panic!("wrong test"); }
+#[test] fn regular() {}
+""")
+        run = ("sh", "scripts/run-ignored.sh")
+        self.assertIn("first ran", self.command(*run, "first", "second"))
+        self.assertIn("2 passed", self.command(*run, "--release", "first", "second"))
+        for missing in ("unknown", "sec", "regular"):
+            self.assertIn("Expected 1", self.command(*run, missing, status=1))
+            self.assertIn("Expected 2", self.command(*run, "first", missing, status=1))
+        self.assertIn("wrong test", self.command(*run, "second_extra", status=101))
+        self.command(*run, status=2)
 
     def test_only_a_failure_of_the_same_test_counts(self):
         self.commit()
