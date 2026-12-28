@@ -8,6 +8,7 @@ use egui::{
 use std::borrow::Cow;
 mod controls;
 mod find;
+mod gutter;
 mod highlight;
 pub(super) mod markdown;
 mod pages;
@@ -369,58 +370,20 @@ impl App {
             } else {
                 (None, false)
             };
-            if split {
-                let (_, header) = ui.allocate_space(vec2(ui.available_width(), 25.));
-                let font = FontId::new(12., bold());
-                ui.painter().text(
-                    header.left_center() + vec2(12., 0.),
-                    Align2::LEFT_CENTER,
-                    if write { "Write" } else { "Source" },
-                    font.clone(),
-                    colors().muted,
-                );
-                ui.painter().text(
-                    header.center() + vec2(14., 0.),
-                    Align2::LEFT_CENTER,
-                    "Live preview",
-                    font,
-                    colors().fg,
-                );
-                ui.painter().text(
-                    header.right_center() - vec2(10., 0.),
-                    Align2::RIGHT_CENTER,
-                    "Linked",
-                    FontId::proportional(12.),
-                    colors().accent,
-                );
-                ui.painter().hline(
-                    header.x_range(),
-                    header.bottom(),
-                    Stroke::new(1_f32, colors().edge),
-                );
-                ui.add_space(4.);
-            } else {
-                ui.add_space(12.);
-            }
             // Unfold the Markdown around a selection, or else around the match.
             let active = active.filter(|r| !r.is_empty()).or(found.current());
             let mut anchors = Vec::new();
-            let mut preview_ui = None;
             let mut left;
-            let ui = if split {
-                let (_, r) = ui.allocate_space(ui.available_size());
-                let x = r.center().x;
-                ui.painter()
-                    .vline(x, r.y_range(), Stroke::new(1_f32, colors().edge));
-                let a = r.with_max_x(x - 4.);
-                left = pane(ui, a);
-                preview_ui = Some(pane(ui, r.with_min_x(x + 4.)));
+            let (ui, preview_ui) = if split {
+                let (editor, preview) = markdown::split(ui, write);
+                left = editor;
                 if !write {
-                    wrap = ex.wrap.unwrap_or(a.width() < 440.);
+                    wrap = ex.wrap.unwrap_or(left.available_width() < 440.);
                 }
-                &mut left
+                (&mut left, Some(preview))
             } else {
-                &mut *ui
+                ui.add_space(12.);
+                (&mut *ui, None)
             };
             let gutter = if write {
                 markdown::margin(ui.available_width()) as f32
@@ -473,17 +436,7 @@ impl App {
                         });
                     let output = output.inner;
                     if split {
-                        let starts =
-                            std::iter::once(0).chain(body.match_indices('\n').map(|(i, _)| i + 1));
-                        let mut first = true;
-                        let ys = output.galley.rows.iter().filter_map(|row| {
-                            let line_start = first;
-                            first = row.ends_with_newline;
-                            line_start.then(|| {
-                                output.galley_pos.y + row.rect().top() - ui.max_rect().top()
-                            })
-                        });
-                        anchors.extend(starts.zip(ys));
+                        anchors = markdown::anchors(ui, &body, &output);
                     }
                     found.paint(ui, under, &output, reveal);
                     if free
@@ -543,75 +496,15 @@ impl App {
                     } else {
                         cursor
                     };
-                    let mut line = pages.line;
-                    let mut first = true;
-                    let mut offset = 0;
-                    let mut start = 0;
-                    let clip = ui.clip_rect();
-                    let mut shown = 0..0;
-                    for row in &output.galley.rows {
-                        let end = offset + row.glyphs.len();
-                        if (offset..=end).contains(&cursor) {
-                            let col = if line == pages.line { pages.column } else { 0 };
-                            ex.line = (line, cursor.saturating_sub(start) + 1 + col);
-                        }
-                        let y = output.galley_pos.y + row.rect().center().y;
-                        let visible = y >= clip.top() - 10. && y <= clip.bottom() + 10.;
-                        if visible {
-                            shown = if shown.is_empty() { line } else { shown.start }..line + 1;
-                        }
-                        if !write && first && visible {
-                            ui.painter().text(
-                                egui::pos2(edge + gutter - 24., y),
-                                Align2::RIGHT_CENTER,
-                                line.to_string(),
-                                FontId::monospace(11.5),
-                                colors().faint,
-                            );
-                        }
-                        if !write
-                            && visible
-                            && let Some(mark) = marks.and_then(|m| m.at(line))
-                        {
-                            let ink = match mark {
-                                workspace::Mark::Added => colors().good,
-                                workspace::Mark::Modified => colors().warn,
-                                workspace::Mark::Removed => colors().red,
-                            };
-                            let x = edge + gutter - 15.;
-                            if mark == workspace::Mark::Removed {
-                                if first {
-                                    ui.painter().hline(
-                                        x - 2.0..=x + 3.,
-                                        y - 8.,
-                                        Stroke::new(2_f32, ink),
-                                    );
-                                }
-                            } else {
-                                ui.painter().vline(
-                                    x,
-                                    y - 9.0..=y + 9.,
-                                    Stroke::new(3_f32, ink.gamma_multiply(0.65)),
-                                );
-                            }
-                        }
-                        first = row.ends_with_newline;
-                        offset = end + usize::from(first);
-                        if first {
-                            line += 1;
-                            start = offset;
-                        }
-                        if offset > cursor && y > clip.bottom() + 10. {
-                            break;
-                        }
-                    }
-                    // Nobody reads what goes by on the way to a new caret.
-                    let still = output.state.cursor.char_range().is_none()
-                        || shown.contains(&ex.line.0)
-                        || !pages.shown.is_empty();
-                    if jump.is_none() && still {
-                        pages.shown = shown;
-                    }
+                    ex.line = gutter::draw(
+                        ui,
+                        &output,
+                        pages,
+                        cursor,
+                        jump.is_some(),
+                        (!write).then_some(edge + gutter),
+                        marks,
+                    );
                 });
             if let Some(mut right) = preview_ui {
                 let preview =
@@ -625,26 +518,7 @@ impl App {
                     .update(ui.ctx(), markdown::Pane { scroll, anchors }, preview.pane);
             }
             if let Cow::Owned(text) = body {
-                let (revision, start) = (pages.revision, pages.range().start);
-                doc.edit(|s| pages.replace(s, &text));
-                if pages.revision != revision {
-                    // New page boundaries come with a new text field. Move the
-                    // caret there, or the next keystrokes go nowhere.
-                    let caret = TextEdit::load_state(ui.ctx(), edit_id)
-                        .and_then(|state| state.cursor.char_range())
-                        .map_or(0, |r| r.primary.index);
-                    let caret = pages.select_byte(doc.text(), start + byte(&text, caret));
-                    let mut state = egui::text_edit::TextEditState::default();
-                    state
-                        .cursor
-                        .set_char_range(Some(egui::text::CCursorRange::one(
-                            egui::text::CCursor::new(caret),
-                        )));
-                    let id = pages.edit_id(self.desk.active, &doc.path);
-                    state.store(ui.ctx(), id);
-                    ui.memory_mut(|m| m.request_focus(id));
-                    pages.return_to_text = true;
-                }
+                pages.edit(ui, self.desk.active, doc, &text);
             }
         }
         if let Some(result) = open_table {

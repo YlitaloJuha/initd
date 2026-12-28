@@ -17,7 +17,7 @@ pub(in crate::ui) struct Pages {
     pub(super) inline_caret: Option<std::ops::Range<usize>>,
     /// Lines in view.
     pub(super) shown: std::ops::Range<usize>,
-    pub(super) revision: uuid::Uuid,
+    revision: uuid::Uuid,
     edges: Vec<usize>,
     breaks: usize,
     pub(super) index: usize,
@@ -100,6 +100,30 @@ impl Pages {
             self.select_byte(text, start);
         }
     }
+    pub(super) fn edit(&mut self, ui: &Ui, session: usize, doc: &mut Document, text: &str) {
+        let edit_id = self.edit_id(session, &doc.path);
+        let (revision, start) = (self.revision, self.range().start);
+        doc.edit(|s| self.replace(s, text));
+        if self.revision != revision {
+            // New page boundaries come with a new text field. Move the
+            // caret there, or the next keystrokes go nowhere.
+            let caret = TextEdit::load_state(ui.ctx(), edit_id)
+                .and_then(|state| state.cursor.char_range())
+                .map_or(0, |r| r.primary.index);
+            let caret = self.select_byte(doc.text(), start + byte(text, caret));
+            let mut state = egui::text_edit::TextEditState::default();
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::one(
+                    egui::text::CCursor::new(caret),
+                )));
+            let id = self.edit_id(session, &doc.path);
+            state.store(ui.ctx(), id);
+            ui.memory_mut(|m| m.request_focus(id));
+            self.return_to_text = true;
+        }
+    }
+
     pub(super) fn multiple(&self) -> bool {
         self.edges.len() > 2
     }
