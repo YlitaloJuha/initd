@@ -6,6 +6,21 @@ fn reply(app: &App) -> Result<Message> {
     Ok(app.rx.recv_timeout(Duration::from_secs(10))?)
 }
 
+/// Intercept just this file read. The rest of the app can still be sending
+/// workspace scans and other background replies to its regular channel.
+pub(super) fn hold_open(
+    app: &mut App,
+    ctx: &Context,
+    path: PathBuf,
+    jump: Option<crate::locations::Location>,
+) -> Result<Message> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let original = std::mem::replace(&mut app.tx, tx);
+    app.open_at(ctx, path, jump);
+    app.tx = original;
+    Ok(rx.recv_timeout(Duration::from_secs(10))?)
+}
+
 #[test]
 fn a_slow_open_does_not_take_focus_back_from_the_last_link() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
@@ -108,8 +123,7 @@ fn a_late_open_cannot_reopen_a_closed_tab_or_redirect_another_tab() -> Result<()
         line: 2,
         column: 3,
     };
-    app.open_at(&ctx, path.clone(), Some(jump));
-    let slow = reply(&app)?;
+    let slow = hold_open(&mut app, &ctx, path.clone(), Some(jump))?;
     app.explorer.get_mut(&0).unwrap().select_tab(&ctx, 0, 1);
     app.tx.send(slow)?;
     app.messages(&ctx);
@@ -117,8 +131,7 @@ fn a_late_open_cannot_reopen_a_closed_tab_or_redirect_another_tab() -> Result<()
     assert!(app.explorer[&0].jump.is_none());
 
     app.explorer.get_mut(&0).unwrap().select_tab(&ctx, 0, 0);
-    app.open_file(&ctx, path.clone());
-    let slow = reply(&app)?;
+    let slow = hold_open(&mut app, &ctx, path.clone(), None)?;
     find::send(&mut app, &ctx, vec![key_with(Key::W, true, command())]);
     assert_eq!(app.explorer[&0].docs.len(), 1);
     app.tx.send(slow)?;

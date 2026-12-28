@@ -188,13 +188,12 @@ fn removing_a_folder_protects_edits_and_only_detaches_it_from_one_session() -> R
     let kept = ("beta/main.rs".to_owned(), keep.join("main.rs"));
     app.desk.session_mut().draft.references =
         vec![("alpha/main.rs".into(), file.clone()), kept.clone()];
-    let request = app.explorer.get_mut(&1).unwrap().opens.read(&file);
+    let late = file_io::hold_open(&mut app, &ctx, file.clone(), None)?;
     app.remove_folder(&ctx, &root);
     assert_eq!(app.desk.session().folders, std::slice::from_ref(&keep));
     assert_eq!(app.desk.session().draft.references, [kept]);
     // A file that was still opening stays closed.
-    let late = Document::open(file.clone(), std::slice::from_ref(&root))?;
-    app.tx.send(Message::Loaded(1, request, Ok(late), None))?;
+    app.tx.send(late)?;
     app.messages(&ctx);
     assert!(app.explorer[&1].docs.is_empty() && app.explorer[&1].active.is_none());
     app.remove_folder(&ctx, &keep);
