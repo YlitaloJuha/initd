@@ -112,7 +112,9 @@ impl Search<'_> {
                 let path: PathBuf = Path::new(&name).iter().collect();
                 #[cfg(target_os = "macos")]
                 let path = stored_name(dir, path);
-                search.add(dir.join(path), number, &text)
+                // Git reports other files in the same stream.
+                search.add(dir.join(path), number, &text);
+                !search.over()
             })?;
             if !matches!(code, None | Some(0 | 1)) {
                 return Ok(false);
@@ -137,7 +139,19 @@ impl Search<'_> {
             if !e.file_type().is_file() || !small(&e) {
                 continue;
             }
-            let bytes = fs::read(e.path()).unwrap_or_default();
+            // A file can grow between the directory scan and the read.
+            let Ok(file) = fs::File::open(e.path()) else {
+                continue;
+            };
+            let mut bytes = vec![];
+            if file
+                .take(DOCUMENT_LIMIT + 1)
+                .read_to_end(&mut bytes)
+                .is_err()
+                || bytes.len() as u64 > DOCUMENT_LIMIT
+            {
+                continue;
+            }
             // This is how Git recognises a binary file.
             if bytes.iter().take(8000).any(|b| *b == 0) {
                 continue;
@@ -147,14 +161,17 @@ impl Search<'_> {
                 continue;
             }
             for (n, line) in body.lines().enumerate() {
-                if text::contains(line, &lower) && !self.add(e.path().into(), n + 1, line) {
+                if n % 256 == 0 && self.over() {
                     return;
+                }
+                if text::contains(line, &lower) && !self.add(e.path().into(), n + 1, line) {
+                    break;
                 }
             }
         }
     }
 
-    /// Whether there is room for more.
+    /// Whether to keep looking in this file.
     fn add(&mut self, path: PathBuf, number: usize, text: &str) -> bool {
         let lines = self.found.files.get(&path);
         if lines.is_some_and(|lines| lines.contains_key(&number)) {
@@ -162,9 +179,14 @@ impl Search<'_> {
         }
         if self.lines == LINES || lines.is_some_and(|lines| lines.len() == LINES_IN_FILE) {
             self.found.more = true;
-            return self.lines < LINES;
+            return false;
         }
-        let text = text.trim_start_matches('\u{feff}');
+        // Document::open treats just the first mark of the file as metadata.
+        let text = if number == 1 {
+            text.strip_prefix('\u{feff}').unwrap_or(text)
+        } else {
+            text
+        };
         // Git may have matched beyond the part of a long line that we kept.
         // Keep reading later lines without making up a location for this one.
         let Some(hit) = text::first(text, self.query) else {
@@ -356,6 +378,24 @@ mod tests {
         );
         Ok(())
     }
+    #[test]
+    fn only_the_first_byte_order_mark_is_outside_the_editor_columns() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = normalise(dir.path())?;
+        let roots = std::slice::from_ref(&root);
+        write(
+            &root,
+            &[("a.txt", "\u{feff}\u{feff}hit\r\n\u{feff}ä hit\r\nhit")],
+        )?;
+        let doc = Document::open(root.join("a.txt"), roots)?;
+        assert_eq!(doc.text(), "\u{feff}hit\n\u{feff}ä hit\nhit");
+        let expected = ["a.txt:1:2 [hit]", "a.txt:2:4 ä [hit]", "a.txt:3:1 [hit]"];
+        assert_eq!(list(&root, roots, "hit"), expected);
+        run(&root, &["init", "-q"])?;
+        assert_eq!(list(&root, roots, "hit"), expected);
+        Ok(())
+    }
+
     #[test]
     fn a_truncated_git_line_never_invents_a_match_at_column_one() -> Result<()> {
         let dir = tempfile::tempdir()?;
