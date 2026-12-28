@@ -254,6 +254,91 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Set INITD_TEST_VOLUME to a writable directory on a second volume"]
+    fn keep_files_on_a_second_volume() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let dir = filled(home.path())?;
+        let volume = std::env::var_os("INITD_TEST_VOLUME").context("Missing INITD_TEST_VOLUME")?;
+        let dest = tempfile::tempdir_in(volume)?;
+        let to = normalise(dest.path())?;
+        let error = rename_new(&dir.join("notes.md"), &to.join("probe")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::CrossesDevices, "{error}");
+
+        fs::write(to.join("notes.md"), "Mine")?;
+        assert!(keep(&dir, &to).is_err());
+        assert_eq!(names(&to)?, ["notes.md"]);
+        assert_eq!(fs::read_to_string(to.join("notes.md"))?, "Mine");
+        assert_eq!(fs::read_to_string(dir.join("notes.md"))?, "Notes");
+        assert_eq!(fs::read_to_string(dir.join("src/app.py"))?, "print()");
+
+        fs::rename(to.join("notes.md"), to.join("own.md"))?;
+        fs::create_dir(dir.join(".empty"))?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("app.py", dir.join("src/link"))?;
+        keep(&dir, &to)?;
+        assert!(!dir.parent().unwrap().exists());
+        assert_eq!(names(&to)?.len(), 4);
+        assert!(to.join(".empty").is_dir());
+        assert_eq!(fs::read_to_string(to.join("own.md"))?, "Mine");
+        assert_eq!(fs::read_to_string(to.join("notes.md"))?, "Notes");
+        assert_eq!(fs::read_to_string(to.join("src/app.py"))?, "print()");
+        #[cfg(unix)]
+        assert_eq!(fs::read_link(to.join("src/link"))?, Path::new("app.py"));
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn a_cross_volume_move_keeps_attached_file_data() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let dir = filled(home.path())?;
+        let to = tempfile::tempdir()?;
+        #[cfg(target_os = "macos")]
+        let attr = |root: &Path, args: &[&str]| {
+            std::process::Command::new("/usr/bin/xattr")
+                .args(args)
+                .arg(root.join("notes.md"))
+                .output()
+        };
+        #[cfg(target_os = "macos")]
+        assert!(
+            attr(&dir, &["-w", "dev.initd.test", "extra"])?
+                .status
+                .success()
+        );
+        #[cfg(windows)]
+        fs::write(dir.join("notes.md:initd-test"), "extra")?;
+        across(&dir, to.path(), &names(&dir)?)?;
+        assert_eq!(fs::read_to_string(to.path().join("notes.md"))?, "Notes");
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            attr(to.path(), &["-p", "dev.initd.test"])?.stdout,
+            b"extra\n"
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            fs::read_to_string(to.path().join("notes.md:initd-test"))?,
+            "extra"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_cross_volume_move_does_not_break_hard_links() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let dir = filled(home.path())?;
+        let to = tempfile::tempdir()?;
+        let alias = home.path().join("copy");
+        fs::hard_link(dir.join("notes.md"), &alias)?;
+        assert!(across(&dir, to.path(), &names(&dir)?).is_err());
+        assert!(names(to.path())?.is_empty());
+        fs::write(&alias, "updated")?;
+        assert_eq!(fs::read_to_string(dir.join("notes.md"))?, "updated");
+        assert_eq!(fs::read_to_string(dir.join("src/app.py"))?, "print()");
+        Ok(())
+    }
+
+    #[test]
     fn a_name_that_is_taken_is_never_replaced() -> Result<()> {
         let home = tempfile::tempdir()?;
         let (a, b) = (home.path().join("a"), home.path().join("b"));

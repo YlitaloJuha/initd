@@ -75,12 +75,7 @@ impl Tree {
             fs::set_permissions(&target, source.permissions())?;
         } else {
             ensure!(source.is_file(), "{} is not a file", path.display());
-            // Two different spellings can name one file on the target disk.
-            let mut file = File::create_new(&target)?;
-            io::copy(&mut File::open(&path)?, &mut file)?;
-            file.set_modified(source.modified()?)?;
-            file.set_permissions(source.permissions())?;
-            file.sync_all()?;
+            copy_file(&path, &target, &source)?;
         }
         self.entries.push(Entry {
             relative: relative.into(),
@@ -96,6 +91,39 @@ impl Tree {
     }
 }
 
+// Two different spellings can name one file on the target disk. Require a
+// vacant name in staging too, and preserve data outside the main byte stream.
+#[cfg(not(windows))]
+fn copy_file(path: &Path, target: &Path, source: &Metadata) -> Result<()> {
+    let mut file = File::create_new(target)?;
+    io::copy(&mut File::open(path)?, &mut file)?;
+    file.set_modified(source.modified()?)?;
+    file.set_permissions(source.permissions())?;
+    // Checks hard links, copies macOS ACLs and extended attributes, then syncs.
+    replace::dress(&file, path)
+}
+
+#[cfg(windows)]
+fn copy_file(path: &Path, target: &Path, source: &Metadata) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::CopyFileW;
+    // A read-only original would fail deletion after publication.
+    ensure!(
+        !source.permissions().readonly(),
+        "{} is read-only",
+        path.display()
+    );
+    replace::require_single_link(&File::open(path)?)?;
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    // SAFETY: both UTF-16 paths live through the call. Copy alternate data
+    // streams as well, and fail if the destination already exists.
+    if unsafe { CopyFileW(wide(path).as_ptr(), wide(target).as_ptr(), 1) } == 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    File::options().write(true).open(target)?.sync_all()?;
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 enum Side {
     Originals,
@@ -108,8 +136,13 @@ fn clean(trees: &[Tree], from: &Path, to: &Path, side: Side) -> Result<()> {
         // Check the entire batch before removing the first file. Use only
         // recorded names, never a recursive deletion of a published folder.
         for entry in entries() {
-            unchanged(&from.join(&entry.relative), &entry.source, true)?;
-            unchanged(&to.join(&entry.relative), &entry.copy, true)?;
+            let original = from.join(&entry.relative);
+            let copy = to.join(&entry.relative);
+            unchanged(&original, &entry.source, true)?;
+            unchanged(&copy, &entry.copy, true)?;
+            if !entry.source.is_dir() {
+                same_contents(&original, &copy, &entry.source)?;
+            }
         }
         for entry in entries() {
             let (base, before, other, after) = match side {
@@ -126,13 +159,7 @@ fn clean(trees: &[Tree], from: &Path, to: &Path, side: Side) -> Result<()> {
             } else {
                 replace::remove(&path, |aside| {
                     unchanged(aside, before, false)?;
-                    let same = if before.is_symlink() {
-                        fs::read_link(aside)? == fs::read_link(&peer)?
-                    } else {
-                        same_bytes(aside, &peer)?
-                    };
-                    ensure!(same, "{} changed during the move", path.display());
-                    Ok(())
+                    same_contents(&peer, aside, before)
                 })?;
             }
         }
@@ -150,7 +177,9 @@ fn clean(trees: &[Tree], from: &Path, to: &Path, side: Side) -> Result<()> {
 fn unchanged(path: &Path, old: &Metadata, check_directory_time: bool) -> Result<()> {
     let now = path.symlink_metadata()?;
     let parent = path.parent().context("Missing parent")?;
-    let same = now.file_type() == old.file_type() && normalise(parent)? == parent;
+    let same = now.file_type() == old.file_type()
+        && now.permissions() == old.permissions()
+        && normalise(parent)? == parent;
     #[cfg(unix)]
     let same = {
         use std::os::unix::fs::MetadataExt;
@@ -168,6 +197,16 @@ fn unchanged(path: &Path, old: &Metadata, check_directory_time: bool) -> Result<
 
 // A timestamp can have coarse resolution. Check the actual bytes before
 // giving up either version, including during a rollback.
+fn same_contents(path: &Path, other: &Path, before: &Metadata) -> Result<()> {
+    let same = if before.is_symlink() {
+        fs::read_link(path)? == fs::read_link(other)?
+    } else {
+        same_bytes(path, other)?
+    };
+    ensure!(same, "{} changed during the move", path.display());
+    Ok(())
+}
+
 fn same_bytes(one: &Path, two: &Path) -> io::Result<bool> {
     let (mut one, mut two) = (File::open(one)?, File::open(two)?);
     let (mut a, mut b) = ([0; 32 * 1024], [0; 32 * 1024]);
@@ -222,6 +261,36 @@ mod tests {
                 assert!(from.join("src/app").is_file() || to.join("src/app").is_file());
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_change_in_the_last_entry_stops_cleanup_before_the_first_removal() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let dir = normalise(home.path())?;
+        let from = dir.join("chat");
+        let to = dir.join("project");
+        fs::create_dir(&from)?;
+        fs::create_dir(&to)?;
+        let stage = tempfile::tempdir_in(&to)?;
+        let mut trees = Vec::new();
+        for name in ["first", "last"] {
+            fs::write(from.join(name), "original")?;
+            let tree = Tree::stage(&from, stage.path(), OsStr::new(name))?;
+            tree.publish(stage.path(), &to)?;
+            trees.push(tree);
+        }
+        let last = from.join("last");
+        let when = fs::metadata(&last)?.modified()?;
+        fs::write(&last, "modified")?;
+        File::options()
+            .write(true)
+            .open(&last)?
+            .set_modified(when)?;
+        assert!(clean(&trees, &from, &to, Side::Originals).is_err());
+        assert_eq!(fs::read_to_string(&last)?, "modified");
+        assert_eq!(fs::read_to_string(from.join("first"))?, "original");
+        assert_eq!(fs::read_to_string(to.join("last"))?, "original");
         Ok(())
     }
 
