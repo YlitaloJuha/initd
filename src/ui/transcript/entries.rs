@@ -5,7 +5,7 @@ use super::*;
 pub(super) struct History<'a> {
     pub session: &'a Session,
     pub lost: [Option<usize>; 2],
-    pub dir: &'a Path,
+    pub store: &'a Store,
     pub images: &'a mut paint::Images,
     pub tx: &'a Sender<Message>,
     pub prefs: crate::store::Appearance,
@@ -116,7 +116,7 @@ impl History<'_> {
         background: &exchanges::Background,
     ) {
         let s = self.session;
-        let dir = self.dir;
+        let dir = &self.store.dir;
         let reduce_motion = self.prefs.reduce_motion;
         Frame::new()
             .inner_margin(egui::Margin::symmetric(6, 0))
@@ -154,7 +154,7 @@ impl History<'_> {
                 questions(ui, s, entry, action);
                 lookups(ui, entry);
                 references(ui, s, entry, linked.as_deref(), action);
-                files(ui, dir, entry, linked.as_deref(), action);
+                files(ui, self.store, entry, linked.as_deref(), action);
                 if !entry.body.is_empty() {
                     reply_actions(ui, s, entry, background.body(entry), action, reduce_motion);
                 }
@@ -397,7 +397,7 @@ fn references(
 
 fn files(
     ui: &mut Ui,
-    dir: &Path,
+    store: &Store,
     entry: &Entry,
     _linked: Option<&markdown::Reply>,
     action: &mut Option<Action>,
@@ -409,8 +409,9 @@ fn files(
         }
     }
     // The changes name every other file for as long as their copies are kept.
-    let kept =
-        |c: &&model::Changes| !entry.files.is_empty() && dir.join("changes").join(&c.id).exists();
+    let kept = |c: &&model::Changes| {
+        !entry.files.is_empty() && store.dir.join("changes").join(&c.id).exists()
+    };
     let changes = entry.changes.as_ref().filter(kept);
     let apart =
         |file: &&PathBuf| changes.is_none_or(|c| c.others.contains(file)) || paint::is_image(file);
@@ -422,10 +423,8 @@ fn files(
         let mut group = format!("Files and media   {}", files.len());
         let preview = files
             .iter()
-            .filter_map(|path| {
-                let name = file_name(path);
-                (!(name.len() == 68 && name.ends_with(".png"))).then_some(name)
-            })
+            .filter(|path| !path.starts_with(&store.media))
+            .map(|path| file_name(path))
             .take(2)
             .collect::<Vec<_>>()
             .join(", ");
@@ -445,7 +444,7 @@ fn files(
                     .show(ui, |ui| {
                         for path in files {
                             let name = file_name(path);
-                            let name = if name.len() == 68 && name.ends_with(".png") {
+                            let name = if path.starts_with(&store.media) {
                                 format!("Image · {}", name.chars().take(8).collect::<String>())
                             } else {
                                 name

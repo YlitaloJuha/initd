@@ -1,3 +1,4 @@
+use crate::workspace::replace;
 use anyhow::{Context, Result, bail, ensure};
 use image::{
     DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage, imageops::FilterType,
@@ -62,13 +63,7 @@ pub fn store(dir: &Path, mut img: RgbaImage) -> Result<PathBuf> {
         img.write_to(&mut bytes, ImageFormat::Png)?;
         let bytes = bytes.into_inner();
         if bytes.len() <= BYTES {
-            let path = dir.join(format!("{:x}.png", Sha256::digest(&bytes)));
-            if !path.exists() {
-                let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-                tmp.write_all(&bytes)?;
-                tmp.persist(&path)?;
-            }
-            return Ok(path);
+            return save_png(dir, &bytes);
         }
         let edge = img.width().max(img.height()) * 3 / 4;
         if edge < 256 {
@@ -78,6 +73,27 @@ pub fn store(dir: &Path, mut img: RgbaImage) -> Result<PathBuf> {
             .resize(edge, edge, FilterType::Triangle)
             .into_rgba8();
     }
+}
+
+fn save_png(dir: &Path, bytes: &[u8]) -> Result<PathBuf> {
+    let path = dir.join(format!("{:x}.png", Sha256::digest(bytes)));
+    if !path.try_exists()? {
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        tmp.write_all(bytes)?;
+        tmp.as_file().sync_all()?;
+        match replace::create(tmp.into_temp_path(), &path) {
+            Ok(()) => return Ok(path),
+            // Another import of the same image may have finished first.
+            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    ensure!(
+        replace::matches(&path, bytes)?,
+        "The saved image at {} has changed. Check it before attaching this image.",
+        path.display()
+    );
+    Ok(path)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,6 +165,60 @@ impl Annotation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simultaneous_imports_share_one_complete_attachment() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let image = RgbaImage::from_pixel(16, 8, image::Rgba([1, 2, 3, 255]));
+        let start = std::sync::Barrier::new(4);
+        let import = || {
+            start.wait();
+            store(dir.path(), image.clone())
+        };
+        let paths = std::thread::scope(|s| {
+            let tasks = [(); 4].map(|_| s.spawn(import));
+            tasks.map(|task| task.join().unwrap())
+        });
+        for path in paths {
+            assert_eq!(load(&path?)?, image);
+        }
+        assert_eq!(dir.path().read_dir()?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn an_existing_attachment_must_still_hold_the_same_image() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let image = RgbaImage::new(8, 8);
+        let path = store(dir.path(), image.clone())?;
+        assert_eq!(store(dir.path(), image.clone())?, path);
+
+        let mut damaged = std::fs::read(&path)?;
+        damaged[0] ^= 1;
+        std::fs::write(&path, &damaged)?;
+        assert!(store(dir.path(), image.clone()).is_err());
+        assert_eq!(std::fs::read(&path)?, damaged);
+        std::fs::remove_file(&path)?;
+        std::fs::create_dir(&path)?;
+        assert!(store(dir.path(), image).is_err());
+        assert!(path.is_dir());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_cannot_substitute_for_an_attachment() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let image = RgbaImage::new(8, 8);
+        let path = store(dir.path(), image.clone())?;
+        let target = dir.path().join("elsewhere.png");
+        std::fs::rename(&path, &target)?;
+        std::os::unix::fs::symlink(&target, &path)?;
+        assert!(store(dir.path(), image).is_err());
+        assert!(path.is_symlink() && target.is_file());
+        Ok(())
+    }
+
     #[test]
     fn undo_and_apply_never_modify_source() -> Result<()> {
         let dir = tempfile::tempdir()?;
