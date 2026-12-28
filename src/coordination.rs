@@ -92,7 +92,10 @@ pub fn excerpt(s: &Session, p: Provider, free: bool) -> String {
             break;
         }
         let Some(who) = author(e, free) else { continue };
-        if known && who == p.name() {
+        let own = who == p.name() || e.author == format!("You  ·  {}", p.name());
+        // Since a move it knows its own part, and that would push the old text out.
+        let since = thread.id.is_some() && !known && i >= thread.before;
+        if known && who == p.name() || since && own {
             continue;
         }
         if rows.len() < 4 && remaining > 0 {

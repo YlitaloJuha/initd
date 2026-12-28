@@ -119,7 +119,7 @@ fn across(from: &Path, to: &Path, names: &[OsString]) -> Result<()> {
             }
         }
         // A program that nobody knows of may have written there meanwhile.
-        if stamps(from)? != before {
+        if !stamps(from).is_ok_and(|now| now == before) {
             back(names, to, &copies)?;
             bail!("Something still writes in the temporary folder. Nothing was moved.");
         }
@@ -393,6 +393,47 @@ mod tests {
         across(&dir, &to, &names(&dir)?)?;
         // Waiting for the disk after every file took over ten times as long.
         assert!(t.elapsed().as_secs() < 8, "{:?}", t.elapsed());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_second_look_leaves_no_copies() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir()?;
+        let dir = filled(home.path())?;
+        fs::create_dir(dir.join("big"))?;
+        for n in 0..400 {
+            fs::write(dir.join(format!("big/{n}")), "x")?;
+        }
+        let to = home.path().join("disk");
+        fs::create_dir(&to)?;
+        let all = names(&dir)?;
+        let (from, target) = (dir.clone(), to.clone());
+        let writer = std::thread::spawn(move || {
+            let copied = || {
+                let mut inner = fs::read_dir(&target).into_iter().flatten().flatten();
+                inner.any(|e| {
+                    let p = e.path();
+                    p.join("notes.md").exists()
+                        && p.join("src/app.py").exists()
+                        && p.join("big/1").exists()
+                })
+            };
+            while !copied() {
+                std::hint::spin_loop();
+            }
+            fs::set_permissions(from.join("src"), fs::Permissions::from_mode(0o000)).unwrap();
+        });
+        let error = across(&dir, &to, &all).unwrap_err();
+        writer.join().unwrap();
+        fs::set_permissions(dir.join("src"), fs::Permissions::from_mode(0o755))?;
+        assert!(
+            names(&to)?.is_empty(),
+            "left behind: {:?} ({error:#})",
+            names(&to)?
+        );
+        assert!(dir.join("src/app.py").is_file() && dir.join("notes.md").is_file());
         Ok(())
     }
 }
