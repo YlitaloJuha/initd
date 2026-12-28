@@ -955,15 +955,33 @@ fn a_long_list_draws_only_a_part_until_more_is_asked_for() -> Result<()> {
     let out = press(&mut app, &ctx, "Browse");
     assert!(app.plugins.count(Provider::Codex) > 4000);
     let drawn = |out: &egui::FullOutput| texts(out).filter(|t| t.galley.text() == "More").count();
+    let listed = |out: &egui::FullOutput| {
+        let update = out.platform_output.accesskit_update.as_ref().unwrap();
+        update
+            .nodes
+            .iter()
+            .filter(|(_, node)| {
+                node.label()
+                    .is_some_and(|name| name.starts_with("filler-") && name.ends_with(" · Claude"))
+            })
+            .count()
+    };
     assert_eq!(drawn(&out), 2);
+    assert_eq!(listed(&out), 2);
     click(&mut app, &ctx, SIZE, label_pos(&out, "Show more"));
     let out = look(&mut app, &ctx);
     // Rows below the edge are there for the keyboard and cost no drawing.
+    assert_eq!(listed(&out), 42);
+    assert!(named(&out, "filler-41 · Claude"));
+    assert!(!named(&out, "filler-42 · Claude"));
     assert!((1..40).contains(&drawn(&out)), "{}", drawn(&out));
     app.plugins.search("filler-3999");
     let out = look(&mut app, &ctx);
     assert!(starts(&out, "filler-3999"));
     assert_eq!(drawn(&out), 1);
+    assert_eq!(listed(&out), 1);
+    app.plugins.search("");
+    assert_eq!(listed(&look(&mut app, &ctx)), 2);
     Ok(())
 }
 
