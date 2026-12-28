@@ -55,10 +55,14 @@ for feature in "$@"; do
             mkdir -p build
             home="$(mktemp -d "$PWD/build/cli-smoke-XXXXXX")"
             mkdir "$home/claude" "$home/codex"
-            CLAUDE_CONFIG_DIR="$home/claude" CODEX_HOME="$home/codex" \
-              CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
-              sh scripts/run-ignored.sh provider::tests::installed_catalogues \
-                plugins::tests::installed_clis_list_their_plugins
+            (
+                export CLAUDE_CONFIG_DIR="$home/claude" CODEX_HOME="$home/codex"
+                export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+                sh scripts/run-ignored.sh provider::tests::installed_catalogues
+                if rustc --print cfg | grep -qx unix; then
+                    sh scripts/run-ignored.sh plugins::tests::installed_clis_list_their_plugins
+                fi
+            )
             ;;
         --feeds)
             # Only the public release metadata, on request. No CLI update.

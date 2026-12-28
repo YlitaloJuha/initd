@@ -77,6 +77,12 @@ def comes_along(name):
 
 def claude_plugin(args):
     state = installed()
+    reply = HERE / "list-reply"
+    if reply.exists():
+        if args[:1] == ["list"]:
+            return print(reply.read_text())
+        if args == ["marketplace", "list", "--json"]:
+            return print("[]")
     if args[:1] == ["list"]:
         assert "--json" in args
         managed = (HERE / "managed").exists()
@@ -240,6 +246,8 @@ def codex_rows():
 def codex_answer(method, params):
     state = installed()
     if method in ("plugin/list", "plugin/installed"):
+        if (HERE / "list-reply").exists():
+            return json.loads((HERE / "list-reply").read_text())
         rows = [row for row in codex_rows() if method == "plugin/list" or row["installed"]]
         return dict(featuredPluginIds=[], marketplaces=[dict(name="curated", path=None, plugins=rows)])
     if method == "config/value/write":

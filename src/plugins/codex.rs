@@ -59,7 +59,9 @@ struct Frame {
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Listing {
-    marketplaces: Vec<Market>,
+    // The initialize reply does not have this field. A plugin reply must.
+    marketplaces: Option<Vec<Market>>,
+    marketplace_load_errors: Vec<serde::de::IgnoredAny>,
     featured_plugin_ids: Vec<String>,
 }
 #[derive(Deserialize)]
@@ -107,12 +109,15 @@ fn text(value: Option<Text>, max: usize) -> String {
     clean(&value.map(|text| text.0).unwrap_or_default(), max)
 }
 
-fn plugins(list: Listing) -> Vec<Plugin> {
+fn plugins(list: Listing) -> Result<Vec<Plugin>> {
+    let markets = list
+        .marketplaces
+        .context("Codex did not return its plugin marketplaces")?;
     let featured: HashMap<_, _> = list.featured_plugin_ids.iter().zip(0u32..).collect();
     let mut plugins = vec![];
     let mut place = featured.len() as u32;
     let mut known = std::collections::HashSet::new();
-    for market in list.marketplaces {
+    for market in markets {
         for row in market.plugins {
             // Codex lists a few of them twice.
             if !valid_id(&row.id) || !known.insert(row.id.clone()) {
@@ -127,7 +132,13 @@ fn plugins(list: Listing) -> Vec<Plugin> {
             });
         }
     }
-    plugins
+    // An empty list is normal with no marketplaces configured. A failed
+    // lookup must not publish that answer over the last saved catalogue.
+    ensure!(
+        !plugins.is_empty() || list.marketplace_load_errors.is_empty(),
+        "Codex could not load its plugin marketplaces"
+    );
+    Ok(plugins)
 }
 
 fn entry(row: Summary) -> Plugin {
@@ -196,7 +207,7 @@ fn refused(policy: Option<&str>, available: Option<&str>, reason: Option<&str>) 
 
 fn installed_of(list: Value) -> Result<Vec<Plugin>> {
     let list = serde_json::from_value(list).context("Codex sent a list that initd cannot read")?;
-    let mut plugins = plugins(list);
+    let mut plugins = plugins(list)?;
     plugins.retain(|plugin| plugin.state.is_some());
     Ok(plugins)
 }
@@ -229,7 +240,12 @@ pub(super) fn catalogue(info: &Installation) -> Result<Vec<Plugin>> {
                 false
             }
             Ok(frame) if frame.id == 2 => {
-                answer = Some(Ok(plugins(frame.result.unwrap_or_default())));
+                answer = Some(
+                    frame
+                        .result
+                        .context("Codex did not return its plugin catalogue")
+                        .and_then(plugins),
+                );
                 false
             }
             Ok(_) => true,
@@ -499,7 +515,7 @@ mod reading {
         assert!(frame(&mut out).unwrap().id.is_null());
         let answer = frame(&mut out).unwrap();
         assert_eq!(answer.id, 2);
-        let found = plugins(answer.result.unwrap());
+        let found = plugins(answer.result.unwrap()).unwrap();
         assert_eq!(found.len(), 2);
         assert_eq!((found[0].title(), found[0].place), ("a", 2));
         assert_eq!(found[0].remote.as_deref(), Some("plugins~Plugin_1"));

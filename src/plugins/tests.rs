@@ -94,6 +94,61 @@ fn a_list_is_read_saved_and_found_again() -> Result<()> {
 }
 
 #[test]
+fn an_unreadable_catalogue_leaves_the_last_good_copy_in_place() -> Result<()> {
+    for p in crate::model::BOTH {
+        let f = Fixture::new()?;
+        let good = f.catalogue(p)?;
+        assert!(!good.is_empty());
+        let reply = f.path().join("list-reply");
+        fs::write(&reply, r#"{"unexpected":[]}"#)?;
+        let result = f.catalogue(p);
+        assert_eq!(saved(f.path(), p).unwrap().plugins, good, "{p:?}");
+        assert!(result.is_err());
+        let empty = match p {
+            Provider::Claude => r#"{"available":[]}"#,
+            Provider::Codex => r#"{"marketplaces":[]}"#,
+        };
+        fs::write(reply, empty)?;
+        assert!(f.catalogue(p)?.is_empty());
+        assert!(saved(f.path(), p).unwrap().plugins.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn missing_plugin_state_is_not_a_successful_empty_installation() -> Result<()> {
+    for p in crate::model::BOTH {
+        let f = Fixture::new()?;
+        let reply = f.path().join("list-reply");
+        fs::write(&reply, r#"{"unexpected":[]}"#)?;
+        assert!(installed(p, f.info(p)).is_err(), "{p:?}");
+        let empty = match p {
+            Provider::Claude => "[]",
+            Provider::Codex => r#"{"marketplaces":[]}"#,
+        };
+        fs::write(reply, empty)?;
+        assert!(installed(p, f.info(p))?.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn unavailable_markets_do_not_clear_the_saved_codex_catalogue() -> Result<()> {
+    let f = Fixture::new()?;
+    let p = Provider::Codex;
+    let good = f.catalogue(p)?;
+    assert!(!good.is_empty());
+    fs::write(
+        f.path().join("list-reply"),
+        r#"{"marketplaces":[],"marketplaceLoadErrors":[{"message":"off line"}]}"#,
+    )?;
+    assert!(f.catalogue(p).is_err());
+    assert_eq!(saved(f.path(), p).unwrap().plugins, good);
+    assert!(installed(p, f.info(p)).is_err());
+    Ok(())
+}
+
+#[test]
 fn a_plugin_shows_what_it_adds_before_it_is_installed() -> Result<()> {
     let f = Fixture::new()?;
     let stop = AtomicBool::new(false);
@@ -998,7 +1053,7 @@ fn a_server_is_linked_to_its_plugin() -> Result<()> {
 
 /// Reads the real lists and changes nothing.
 #[test]
-#[ignore]
+#[ignore = "Reads plugin listings with the installed provider CLIs"]
 fn installed_clis_list_their_plugins() -> Result<()> {
     let dir = tempfile::tempdir()?;
     for p in crate::model::BOTH {
@@ -1012,6 +1067,16 @@ fn installed_clis_list_their_plugins() -> Result<()> {
         let here = installed(p, &info)?;
         let first = started.elapsed();
         let list = catalogue(p, &info, dir.path(), false)?;
+        let cached = saved(dir.path(), p).context("Cannot reopen the saved catalogue")?;
+        assert!(
+            cached.plugins == list.plugins,
+            "The saved {} list changed",
+            p.name()
+        );
+        assert_eq!((cached.saved, cached.checked), (list.saved, list.checked));
+        for plugin in &here {
+            assert!(valid_id(&plugin.id) && plugin.state.is_some());
+        }
         eprintln!(
             "{}: {} installed in {first:?}, {} offered in {:?}, {} bytes kept",
             p.name(),

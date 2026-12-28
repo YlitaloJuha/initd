@@ -39,7 +39,10 @@ fn read(bytes: &[u8]) -> serde_json::Result<Value> {
 pub(super) fn installed(info: &Installation, cancel: &AtomicBool) -> Result<Vec<Plugin>> {
     let cli = Cli::new(Provider::Claude, info)?;
     let found = list(&cli, &["plugin", "list", "--json"], 60, cancel)?;
-    Ok(rows(found.as_array().map_or(&[], Vec::as_slice)))
+    let installed = found
+        .as_array()
+        .context("Claude Code did not return the list of installed plugins")?;
+    Ok(rows(installed))
 }
 
 fn rows(found: &[Value]) -> Vec<Plugin> {
@@ -103,6 +106,9 @@ pub(super) fn refresh(info: &Installation) -> Result<()> {
 fn offered(cli: &Cli, cancel: &AtomicBool) -> Result<Vec<Plugin>> {
     let all = ["plugin", "list", "--json", "--available"];
     let found = list(cli, &all, 240, cancel)?;
+    let entries = found["available"]
+        .as_array()
+        .context("Claude Code did not return its plugin catalogue")?;
     // The marketplaces on this computer know more about their plugins than the list.
     let markets = list(
         cli,
@@ -113,7 +119,7 @@ fn offered(cli: &Cli, cancel: &AtomicBool) -> Result<Vec<Plugin>> {
     .ok()
     .map(|markets| manifests(&markets))
     .unwrap_or_default();
-    Ok(available(&found["available"], &markets))
+    Ok(available(entries, &markets))
 }
 
 #[derive(Default)]
@@ -141,7 +147,7 @@ fn manifests(markets: &Value) -> Vec<Market> {
     markets.filter_map(read).collect()
 }
 
-fn available(found: &Value, markets: &[Market]) -> Vec<Plugin> {
+fn available(found: &[Value], markets: &[Market]) -> Vec<Plugin> {
     let folder = |market: &str| {
         let market = markets.iter().find(|m| m.name == market)?;
         Some(market.folder.as_path())
@@ -149,7 +155,7 @@ fn available(found: &Value, markets: &[Market]) -> Vec<Plugin> {
     let mut plugins: Vec<Plugin> = vec![];
     let mut uses: Vec<u64> = vec![];
     let mut known: HashMap<String, usize> = HashMap::new();
-    for row in found.as_array().into_iter().flatten() {
+    for row in found {
         let id = text(row, "pluginId");
         if !valid_id(id) || known.contains_key(id) {
             continue;
