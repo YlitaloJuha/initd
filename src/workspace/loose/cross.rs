@@ -11,6 +11,8 @@ use std::{
 };
 
 mod staging;
+#[cfg(windows)]
+mod streams;
 use staging::Staging;
 
 struct Entry {
@@ -44,11 +46,11 @@ fn publish(from: &Path, to: &Path, mut staging: Staging, copies: Vec<Tree>) -> R
         "The temporary folder changed during the copy. Nothing was moved."
     );
     for entry in copies.iter().flat_map(|tree| &tree.entries) {
-        unchanged(&from.join(&entry.relative), &entry.source, true)?;
+        unchanged(&from.join(&entry.relative), &entry.source, Check::Batch)?;
     }
     let mut placed = Vec::new();
-    for tree in copies {
-        if let Err(error) = staging.publish(&tree.name, to) {
+    for mut tree in copies {
+        if let Err(error) = staging.publish(&mut tree, to) {
             // A rollback must not take a late edit or addition back into
             // staging with the disposable copies.
             clean(&placed, from, to, Side::Copies)?;
@@ -88,20 +90,30 @@ impl Tree {
             {
                 std::os::unix::fs::symlink(fs::read_link(&path)?, &target)?;
                 staging.created(&target, false);
+                #[cfg(target_os = "macos")]
+                staging::copy_attributes(&path, &target, &source)?;
             }
             #[cfg(not(unix))]
             anyhow::bail!("{} is a link to another place", path.display());
         } else if source.is_dir() {
+            #[cfg(windows)]
+            staging::create_directory(&path, &target)?;
+            #[cfg(not(windows))]
             fs::create_dir(&target)?;
             staging.created(&target, true);
             for name in names(&path)? {
                 self.copy(from, staging, &relative.join(name))?;
             }
+            #[cfg(target_os = "macos")]
+            staging::copy_attributes(&path, &target, &source)?;
+            #[cfg(not(target_os = "macos"))]
             fs::set_permissions(&target, source.permissions())?;
         } else {
             ensure!(source.is_file(), "{} is not a file", path.display());
             staging.copy_file(&path, &target, &source)?;
         }
+        #[cfg(windows)]
+        streams::check(&path, &target)?;
         self.entries.push(Entry {
             relative: relative.into(),
             source,
@@ -117,18 +129,26 @@ enum Side {
     Copies,
 }
 
+impl Entry {
+    /// The entry we intend to remove comes first, including during rollback.
+    fn paths(&self, from: &Path, to: &Path, side: Side) -> [(PathBuf, &Metadata); 2] {
+        let original = (from.join(&self.relative), &self.source);
+        let copy = (to.join(&self.relative), &self.copy);
+        match side {
+            Side::Originals => [original, copy],
+            Side::Copies => [copy, original],
+        }
+    }
+}
+
 /// Compare the whole batch before removing anything. Opening each pair can
 /// dominate a move on a busy disk. Only this read-only pass runs concurrently.
-fn verify(trees: &[Tree], from: &Path, to: &Path) -> Result<()> {
+fn verify(trees: &[Tree], from: &Path, to: &Path, side: Side) -> Result<()> {
     let check = |entry: &Entry| {
-        let original = from.join(&entry.relative);
-        let copy = to.join(&entry.relative);
-        unchanged(&original, &entry.source, true)?;
-        unchanged(&copy, &entry.copy, true)?;
-        if !entry.source.is_dir() {
-            same_contents(&original, &copy, &entry.source)?;
-        }
-        Ok(())
+        let [(path, before), (peer, after)] = entry.paths(from, to, side);
+        unchanged(&path, before, Check::Batch)?;
+        unchanged(&peer, after, Check::Batch)?;
+        same_contents(&path, &peer, before)
     };
     let entries: Vec<_> = trees.iter().flat_map(|tree| &tree.entries).collect();
     if entries.len() < 64 {
@@ -149,24 +169,20 @@ fn verify(trees: &[Tree], from: &Path, to: &Path) -> Result<()> {
 
 fn clean(trees: &[Tree], from: &Path, to: &Path, side: Side) -> Result<()> {
     let check = || -> Result<()> {
-        verify(trees, from, to)?;
+        verify(trees, from, to, side)?;
         // Recheck each recorded name in order. Never recursively delete a published folder.
         for entry in trees.iter().flat_map(|tree| &tree.entries) {
-            let (base, before, other, after) = match side {
-                Side::Originals => (from, &entry.source, to, &entry.copy),
-                Side::Copies => (to, &entry.copy, from, &entry.source),
-            };
-            let path = base.join(&entry.relative);
-            let peer = other.join(&entry.relative);
-            unchanged(&path, before, false)?;
-            unchanged(&peer, after, false)?;
+            let [(path, before), (peer, after)] = entry.paths(from, to, side);
+            unchanged(&path, before, Check::Cleanup)?;
+            unchanged(&peer, after, Check::Cleanup)?;
             if before.is_dir() {
+                same_contents(&path, &peer, before)?;
                 // Fails if another file arrived since we read the directory.
                 fs::remove_dir(&path)?;
             } else {
                 replace::remove(&path, |aside| {
-                    unchanged(aside, before, false)?;
-                    same_contents(&peer, aside, before)
+                    unchanged(aside, before, Check::Renamed)?;
+                    same_contents(aside, &peer, before)
                 })?;
             }
         }
@@ -181,7 +197,14 @@ fn clean(trees: &[Tree], from: &Path, to: &Path, side: Side) -> Result<()> {
     })
 }
 
-fn unchanged(path: &Path, old: &Metadata, check_directory_time: bool) -> Result<()> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Check {
+    Batch,
+    Cleanup,
+    Renamed,
+}
+
+fn unchanged(path: &Path, old: &Metadata, check: Check) -> Result<Metadata> {
     let now = path.symlink_metadata()?;
     let parent = path.parent().context("Missing parent")?;
     let same = now.file_type() == old.file_type()
@@ -193,18 +216,33 @@ fn unchanged(path: &Path, old: &Metadata, check_directory_time: bool) -> Result<
         same && (now.dev(), now.ino()) == (old.dev(), old.ino())
     };
     // Removing our own children changes the directory's timestamp.
-    let time = old.is_dir() && !check_directory_time || now.modified()? == old.modified()?;
+    let children_removed = old.is_dir() && check == Check::Cleanup;
+    let time = children_removed || now.modified()? == old.modified()?;
+    // Editing an extended attribute leaves mtime alone. Our own renames
+    // change ctime, so check it up to that point and refresh it afterwards.
+    #[cfg(target_os = "macos")]
+    let time = {
+        use std::os::unix::fs::MetadataExt;
+        time && (children_removed
+            || check == Check::Renamed
+            || (now.ctime(), now.ctime_nsec()) == (old.ctime(), old.ctime_nsec()))
+    };
     ensure!(
         same && time && (old.is_dir() || now.len() == old.len()),
         "{} changed during the move",
         path.display()
     );
-    Ok(())
+    Ok(now)
 }
 
 // A timestamp can have coarse resolution. Check the actual bytes before
 // giving up either version, including during a rollback.
 fn same_contents(path: &Path, other: &Path, before: &Metadata) -> Result<()> {
+    #[cfg(windows)]
+    streams::check(path, other)?;
+    if before.is_dir() {
+        return Ok(());
+    }
     let same = if before.is_symlink() {
         fs::read_link(path)? == fs::read_link(other)?
     } else {
@@ -285,17 +323,18 @@ mod tests {
     #[test]
     fn staging_removes_only_the_unpublished_copies() -> Result<()> {
         let home = tempfile::tempdir()?;
-        let from = home.path().join("chat");
-        let to = home.path().join("project");
+        let base = normalise(home.path())?;
+        let from = base.join("chat");
+        let to = base.join("project");
         fs::create_dir_all(from.join("src"))?;
         fs::create_dir(&to)?;
         fs::write(from.join("src/app"), "code")?;
         fs::write(from.join("notes"), "mine")?;
         let mut stage = Staging::new(&to)?;
         let root = stage.root.clone();
-        Tree::stage(&from, &mut stage, OsStr::new("notes"))?;
+        let mut notes = Tree::stage(&from, &mut stage, OsStr::new("notes"))?;
         Tree::stage(&from, &mut stage, OsStr::new("src"))?;
-        stage.publish(OsStr::new("notes"), &to)?;
+        stage.publish(&mut notes, &to)?;
         fs::write(root.join("notes"), "late")?;
         drop(stage);
         assert_eq!(names(&root)?, ["notes"]);
@@ -317,8 +356,8 @@ mod tests {
                 fs::create_dir(&to)?;
                 fs::write(from.join("src/app"), "first")?;
                 let mut stage = Staging::new(&to)?;
-                let tree = Tree::stage(&from, &mut stage, OsStr::new("src"))?;
-                stage.publish(&tree.name, &to)?;
+                let mut tree = Tree::stage(&from, &mut stage, OsStr::new("src"))?;
+                stage.publish(&mut tree, &to)?;
                 let changed = match side {
                     Side::Originals => &from,
                     Side::Copies => &to,
@@ -357,8 +396,8 @@ mod tests {
         for n in 0..100 {
             let name = format!("file-{n}");
             fs::write(from.join(&name), "original")?;
-            let tree = Tree::stage(&from, &mut stage, OsStr::new(&name))?;
-            stage.publish(&tree.name, &to)?;
+            let mut tree = Tree::stage(&from, &mut stage, OsStr::new(&name))?;
+            stage.publish(&mut tree, &to)?;
             trees.push(tree);
         }
         let last = from.join("file-99");
@@ -373,6 +412,91 @@ mod tests {
         assert_eq!(fs::read_to_string(&last)?, "modified");
         assert_eq!(fs::read_to_string(from.join("file-0"))?, "original");
         assert_eq!(fs::read_to_string(to.join("file-99"))?, "original");
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn a_late_metadata_edit_prevents_cleanup() -> Result<()> {
+        for side in [Side::Originals, Side::Copies] {
+            for item in ["src", "src/app"] {
+                let home = tempfile::tempdir()?;
+                let root = normalise(home.path())?;
+                let from = root.join("chat");
+                let to = root.join("project");
+                fs::create_dir_all(from.join("src"))?;
+                fs::create_dir(&to)?;
+                fs::write(from.join("src/app"), "data")?;
+                #[cfg(windows)]
+                fs::write(from.join(format!("{item}:extra")), "first")?;
+                let mut stage = Staging::new(&to)?;
+                let mut tree = Tree::stage(&from, &mut stage, OsStr::new("src"))?;
+                stage.publish(&mut tree, &to)?;
+                let changed = match side {
+                    Side::Originals => &from,
+                    Side::Copies => &to,
+                };
+                let path = changed.join(item);
+                let when = fs::metadata(&path)?.modified()?;
+                #[cfg(target_os = "macos")]
+                {
+                    assert!(
+                        std::process::Command::new("/usr/bin/xattr")
+                            .args(["-w", "dev.initd.test", "later"])
+                            .arg(&path)
+                            .status()?
+                            .success()
+                    );
+                }
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::OpenOptionsExt;
+                    use windows_sys::Win32::Storage::FileSystem::{
+                        FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
+                    };
+                    fs::write(changed.join(format!("{item}:extra")), "later")?;
+                    File::options()
+                        .access_mode(FILE_WRITE_ATTRIBUTES)
+                        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                        .open(&path)?
+                        .set_modified(when)?;
+                }
+                assert_eq!(fs::metadata(&path)?.modified()?, when);
+                assert!(clean(&[tree], &from, &to, side).is_err());
+                #[cfg(target_os = "macos")]
+                {
+                    let value = std::process::Command::new("/usr/bin/xattr")
+                        .args(["-p", "dev.initd.test"])
+                        .arg(path)
+                        .output()?;
+                    assert!(value.status.success());
+                    assert_eq!(value.stdout, b"later\n");
+                }
+                #[cfg(windows)]
+                assert_eq!(
+                    fs::read_to_string(changed.join(format!("{item}:extra")))?,
+                    "later"
+                );
+                assert_eq!(fs::read_to_string(changed.join("src/app"))?, "data");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn content_comparison_reaches_the_last_byte_past_a_buffer_boundary() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let a = home.path().join("a");
+        let b = home.path().join("b");
+        let mut bytes = vec![0; 32 * 1024 + 1];
+        fs::write(&a, &bytes)?;
+        fs::write(&b, &bytes)?;
+        assert!(same_bytes(&a, &b)?);
+        *bytes.last_mut().unwrap() = 1;
+        fs::write(&b, &bytes)?;
+        assert!(!same_bytes(&a, &b)?);
+        fs::write(&a, &bytes[..bytes.len() - 1])?;
+        assert!(!same_bytes(&a, &b)?);
         Ok(())
     }
 

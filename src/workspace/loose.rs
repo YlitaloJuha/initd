@@ -292,6 +292,30 @@ mod tests {
             }
             fs::remove_dir(to.join("src"))?;
             fs::remove_dir(to.join(".empty"))?;
+            // Some shares accept CopyFileW but silently drop named streams.
+            // Either keep the stream or report the problem before publication.
+            for name in ["notes.md:initd-test", "src:initd-test"] {
+                let dir = filled(home.path())?;
+                fs::write(dir.join(name), "extra")?;
+                match keep(&dir, &to) {
+                    Ok(()) => {
+                        assert_eq!(
+                            fs::read_to_string(to.join(name)).context("missing stream")?,
+                            "extra"
+                        );
+                        fs::remove_file(to.join("notes.md"))?;
+                        fs::remove_file(to.join("src/app.py"))?;
+                        fs::remove_dir(to.join("src"))?;
+                    }
+                    Err(error) => {
+                        assert!(format!("{error:#}").contains("stream"), "{error:#}");
+                        assert_eq!(fs::read_to_string(dir.join(name))?, "extra");
+                        assert_eq!(fs::read_to_string(dir.join("notes.md"))?, "Notes");
+                        assert_eq!(fs::read_to_string(dir.join("src/app.py"))?, "print()");
+                        assert!(names(&to)?.is_empty());
+                    }
+                }
+            }
             fs::remove_dir(dest.keep())?;
         }
         Ok(())
@@ -317,7 +341,10 @@ mod tests {
                 .success()
         );
         #[cfg(windows)]
-        fs::write(dir.join("notes.md:initd-test"), "extra")?;
+        {
+            fs::write(dir.join("notes.md:initd-test"), "extra")?;
+            fs::write(dir.join("src:initd-test"), "folder")?;
+        }
         across(&dir, to.path(), &names(&dir)?)?;
         assert_eq!(fs::read_to_string(to.path().join("notes.md"))?, "Notes");
         #[cfg(target_os = "macos")]
@@ -326,10 +353,17 @@ mod tests {
             b"extra\n"
         );
         #[cfg(windows)]
-        assert_eq!(
-            fs::read_to_string(to.path().join("notes.md:initd-test"))?,
-            "extra"
-        );
+        {
+            assert_eq!(
+                fs::read_to_string(to.path().join("notes.md:initd-test"))?,
+                "extra"
+            );
+            assert_eq!(
+                fs::read_to_string(to.path().join("src:initd-test"))
+                    .context("The folder lost its alternate data stream")?,
+                "folder"
+            );
+        }
         Ok(())
     }
 
@@ -345,6 +379,44 @@ mod tests {
         fs::write(&alias, "updated")?;
         assert_eq!(fs::read_to_string(dir.join("notes.md"))?, "updated");
         assert_eq!(fs::read_to_string(dir.join("src/app.py"))?, "print()");
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_move_keeps_attributes_on_folders_and_links_without_following_them() -> Result<()> {
+        use std::{os::unix::fs::symlink, process::Command, time::SystemTime};
+
+        let home = tempfile::tempdir()?;
+        let dir = filled(home.path())?;
+        let to = tempfile::tempdir()?;
+        symlink("missing", dir.join("src/link"))?;
+        let items = [("src", "folder"), ("src/link", "link")];
+        for (name, value) in items {
+            let result = Command::new("/usr/bin/xattr")
+                .args(["-sw", "dev.initd.test", value])
+                .arg(dir.join(name))
+                .output()?;
+            assert!(result.status.success(), "{result:?}");
+        }
+        fs::File::open(dir.join("src"))?.set_modified(SystemTime::UNIX_EPOCH)?;
+        across(&dir, to.path(), &names(&dir)?)?;
+        for (name, value) in items {
+            let result = Command::new("/usr/bin/xattr")
+                .args(["-sp", "dev.initd.test"])
+                .arg(to.path().join(name))
+                .output()?;
+            assert!(result.status.success(), "{name} {result:?}");
+            assert_eq!(result.stdout, format!("{value}\n").as_bytes());
+        }
+        assert_eq!(
+            fs::metadata(to.path().join("src"))?.modified()?,
+            SystemTime::UNIX_EPOCH
+        );
+        assert_eq!(
+            fs::read_link(to.path().join("src/link"))?,
+            Path::new("missing")
+        );
         Ok(())
     }
 

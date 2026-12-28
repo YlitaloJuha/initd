@@ -1,7 +1,55 @@
 //! Only remove entries created for this copy, in reverse order. Some Windows
 //! shares reject recursive deletion even for an empty temporary directory.
 use super::*;
+#[cfg(windows)]
+use crate::workspace::wide_path;
 use std::collections::VecDeque;
+
+#[cfg(windows)]
+pub(super) fn create_directory(path: &Path, target: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::CreateDirectoryExW;
+    // SAFETY: both UTF-16 paths live through the call. Use the original as
+    // a template to keep alternate data streams on the directory itself.
+    if unsafe {
+        CreateDirectoryExW(
+            wide_path(path).as_ptr(),
+            wide_path(target).as_ptr(),
+            std::ptr::null(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// A folder can have more than one link even when it has just one name.
+/// Copy its attributes after creating all children. For a symbolic link,
+/// work on the link itself, even if its target is absent.
+#[cfg(target_os = "macos")]
+pub(super) fn copy_attributes(path: &Path, target: &Path, source: &Metadata) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let flags = if source.is_symlink() {
+        libc::O_SYMLINK
+    } else {
+        libc::O_DIRECTORY | libc::O_NOFOLLOW
+    };
+    let open = |p: &Path| -> Result<File> {
+        let file = File::options().read(true).custom_flags(flags).open(p)?;
+        ensure!(
+            file.metadata()?.file_type() == source.file_type(),
+            "{} changed during the move",
+            p.display()
+        );
+        Ok(file)
+    };
+    let (original, copy) = (open(path)?, open(target)?);
+    if source.is_dir() {
+        copy.set_permissions(source.permissions())?;
+        copy.set_modified(source.modified()?)?;
+    }
+    replace::copy_attributes(&copy, &original)
+}
 
 pub(super) struct Staging {
     pub(super) root: PathBuf,
@@ -22,7 +70,8 @@ impl Staging {
 
     /// The trees are published in the same order as they were staged. A
     /// name that reappears after publication belongs to somebody else.
-    pub(super) fn publish(&mut self, name: &OsStr, to: &Path) -> Result<()> {
+    pub(super) fn publish(&mut self, tree: &mut Tree, to: &Path) -> Result<()> {
+        let name = &tree.name;
         let path = self.root.join(name);
         rename_new(&path, &to.join(name)).map_err(|e| refused(name, e))?;
         while self
@@ -31,6 +80,19 @@ impl Staging {
             .is_some_and(|(next, _)| next.starts_with(&path))
         {
             self.pending.pop_front();
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // Only the top-level name was renamed. Retain the identity,
+            // length and modification checks when refreshing its ctime.
+            let root = tree.entries.last_mut().expect("a staged tree has a root");
+            let placed = to.join(name);
+            root.copy = unchanged(&placed, &root.copy, Check::Renamed).with_context(|| {
+                format!(
+                    "Check the new copy at {}. The originals are still in place.",
+                    placed.display()
+                )
+            })?;
         }
         Ok(())
     }
@@ -75,7 +137,6 @@ impl Staging {
         target: &Path,
         source: &Metadata,
     ) -> Result<()> {
-        use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Storage::FileSystem::CopyFileW;
         // A read-only original would fail deletion after publication.
         ensure!(
@@ -84,10 +145,9 @@ impl Staging {
             path.display()
         );
         replace::require_single_link(&File::open(path)?)?;
-        let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
         // SAFETY: both UTF-16 paths live through the call. Copy alternate data
         // streams as well, and fail if the destination already exists.
-        if unsafe { CopyFileW(wide(path).as_ptr(), wide(target).as_ptr(), 1) } == 0 {
+        if unsafe { CopyFileW(wide_path(path).as_ptr(), wide_path(target).as_ptr(), 1) } == 0 {
             return Err(io::Error::last_os_error().into());
         }
         self.created(target, false);

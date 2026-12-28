@@ -33,6 +33,12 @@ use std::{
     thread,
 };
 
+#[cfg(windows)]
+fn wide_path(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    path.as_os_str().encode_wide().chain([0]).collect()
+}
+
 pub type Ahead = (Receiver<Workspace>, Sender<()>);
 #[derive(Default)]
 pub struct Workspace {

@@ -29,7 +29,11 @@ If more than one applies, the dot shows the most urgent and the tooltip lists th
 
 Choose **+** in the top bar or press **⌘N** on Mac or **Ctrl+N** on Windows. Select **+ Add folders**, **Clone from GitHub…**, [**Find Git projects…**](#find-git-projects), **Use current folders** or a saved template. The tab name and color are optional. **Start session** opens the tab. Leave the fields empty to start blank.
 
-**A chat needs no folder.** Ask right away, and it works in a temporary folder that initd keeps with its own data, so the files are there after a restart too. **Keep these files…** above the file list, or **Keep files…** above the message box, moves them into a new folder or one you have. Nothing there is replaced: if a name is taken, no file moves. Claude and Codex tie a conversation to its folder, so the next message starts a new one with the recent text of the chat. A slash command goes out as it is, without that text. Full access and similar modes go back to **Ask first**. The changes of earlier replies can still be shown and undone. Git worktrees can be made once the files have a folder of their own.
+**A chat needs no folder.** Ask right away, and it works in a temporary folder that initd keeps with its own data, so the files are there after a restart too. **Keep these files…** above the file list, or **Keep files…** above the message box, moves them into a new folder or one you have. Existing files are never replaced. If a name is taken, choose a different folder or rename the conflicting file.
+
+For moves between disks, initd checks the copies before removing the originals. If the other disk cannot keep a file’s extra data, try a destination on the original disk. If files change during a move, the warning may ask you to check both folders. Compare the copies before deleting either one.
+
+Claude and Codex tie a conversation to its folder, so the next message starts a new one with the recent text of the chat. A slash command goes out as it is, without that text. Full access and similar modes go back to **Ask first**. The changes of earlier replies can still be shown and undone. Git worktrees can be made once the files have a folder of their own.
 
 A warning names other sessions using the same files. Turn on **Use worktree** beside each Git root you want to isolate. Hover over **Git worktrees** or its info icon for an explanation. **Save template** remembers the source folders and isolation choices. Each start creates a fresh checkout for each selected repository.
 

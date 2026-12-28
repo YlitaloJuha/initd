@@ -45,20 +45,24 @@ pub(crate) fn dress(tmp: &File, path: &Path) -> Result<()> {
 pub(super) fn copy_metadata(_tmp: &File, source: &File) -> Result<()> {
     require_single_link(source)?;
     #[cfg(target_os = "macos")]
+    copy_attributes(_tmp, source)?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn copy_attributes(tmp: &File, source: &File) -> Result<()> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: both descriptors remain open and only metadata is copied.
+    if unsafe {
+        libc::fcopyfile(
+            source.as_raw_fd(),
+            tmp.as_raw_fd(),
+            std::ptr::null_mut(),
+            libc::COPYFILE_ACL | libc::COPYFILE_XATTR,
+        )
+    } != 0
     {
-        use std::os::fd::AsRawFd;
-        // SAFETY: both descriptors remain open and only metadata is copied.
-        if unsafe {
-            libc::fcopyfile(
-                source.as_raw_fd(),
-                _tmp.as_raw_fd(),
-                std::ptr::null_mut(),
-                libc::COPYFILE_ACL | libc::COPYFILE_XATTR,
-            )
-        } != 0
-        {
-            return Err(std::io::Error::last_os_error().into());
-        }
+        return Err(std::io::Error::last_os_error().into());
     }
     Ok(())
 }
@@ -66,15 +70,14 @@ pub(super) fn copy_metadata(_tmp: &File, source: &File) -> Result<()> {
 fn place(new: TempPath, path: &Path) -> Result<()> {
     #[cfg(windows)]
     {
-        use std::os::windows::ffi::OsStrExt;
+        use super::wide_path;
         use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
-        let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
         // SAFETY: both UTF-16 buffers live through the call. Require the system to
         // merge streams and access controls, treating merge errors as failures.
         if unsafe {
             ReplaceFileW(
-                wide(path).as_ptr(),
-                wide(&new).as_ptr(),
+                wide_path(path).as_ptr(),
+                wide_path(&new).as_ptr(),
                 std::ptr::null(),
                 0,
                 std::ptr::null(),

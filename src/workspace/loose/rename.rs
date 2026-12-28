@@ -33,12 +33,11 @@ pub(super) fn exclusive(from: &Path, to: &Path) -> io::Result<()> {
 
 #[cfg(windows)]
 pub(super) fn exclusive(from: &Path, to: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
+    use crate::workspace::wide_path;
     use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
-    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
     // SAFETY: both buffers live through the call. Zero flags forbid replacement
     // and leave cross-volume copies to our staging code.
-    if unsafe { MoveFileExW(wide(from).as_ptr(), wide(to).as_ptr(), 0) } == 0 {
+    if unsafe { MoveFileExW(wide_path(from).as_ptr(), wide_path(to).as_ptr(), 0) } == 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(())
