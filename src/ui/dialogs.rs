@@ -4,6 +4,7 @@ impl App {
     pub(super) fn dialogs(&mut self, ctx: &Context) {
         let dialog = self.dialog.clone();
         if dialog != Dialog::Setup {
+            self.setup.jump_to_updates = false;
             self.setup.confirm_update = None;
         }
         if dialog != Dialog::Palette {

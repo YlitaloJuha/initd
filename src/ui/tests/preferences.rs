@@ -428,6 +428,41 @@ fn search_links_to_updates_inside_providers() -> Result<()> {
 }
 
 #[test]
+fn an_interrupted_update_shortcut_does_not_change_the_next_providers_visit() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let size = [790, 570];
+    let select = |app: &mut App, time: f64, name: &str| {
+        app.open_palette();
+        settled(app, &ctx, size, time);
+        frame(app, &ctx, size, time + 0.2, typed(name));
+        let out = render(app, &ctx, size, time + 0.4);
+        let at = label_pos(&out, name);
+        tap(app, &ctx, size, at, egui::PointerButton::Primary);
+        assert!(app.dialog == Dialog::Setup);
+    };
+    running(&mut app, &ctx, Provider::Claude, working(), 3);
+    select(&mut app, 0., "Provider updates");
+    assert!(app.setup.jump_to_updates);
+    // The native close replaces Settings before it can show the release notes.
+    keys::close_with(&mut app, &ctx, vec![]);
+    assert!(app.dialog == Dialog::Closing);
+    settled(&mut app, &ctx, size, 1.);
+    frame(&mut app, &ctx, size, 1.3, vec![key(Key::Escape)]);
+    settled(&mut app, &ctx, size, 1.6);
+    assert!(app.dialog == Dialog::None);
+
+    select(&mut app, 2., "Providers");
+    settled(&mut app, &ctx, size, 3.);
+    let out = settled(&mut app, &ctx, size, 4.);
+    assert!(app.dialog == Dialog::Setup);
+    label_pos(
+        &out,
+        "Installed CLI versions are compared with the latest releases on npm.",
+    );
+    Ok(())
+}
+
+#[test]
 fn action_buttons_follow_the_current_scheme() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     for (time, scheme) in [(0., Scheme::Light), (0.25, Scheme::Dark)] {
