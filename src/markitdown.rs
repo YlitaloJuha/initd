@@ -1,7 +1,7 @@
 //! Optional local document conversion. Only an explicit composer action starts
 //! a reader. Send the bytes on stdin so a path can never be treated as a URL.
 use crate::{
-    model::{Draft, normalise},
+    model::{Draft, code_path, normalise},
     process,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -35,27 +35,15 @@ pub(crate) fn fence_length(text: &str) -> usize {
 impl Draft {
     pub fn documents(&self) -> Vec<PathBuf> {
         let mut paths = Vec::new();
-        for (reference, path) in &self.references {
+        for (reference, path) in self.active_references() {
             if extension(path).is_none()
                 || paths.contains(path)
-                || reference.ends_with("/\x60")
+                || reference.trim_end_matches(['`', ' ']).ends_with('/')
                 || reference == "\x60.\x60"
             {
                 continue;
             }
-            // Editing @report.pdf to @report.pdf.bak must detach the PDF.
-            if self.text.match_indices(reference).any(|(i, _)| {
-                if !reference.starts_with('@') {
-                    return true;
-                }
-                let before = self.text[..i].chars().next_back();
-                let after = self.text[i + reference.len()..]
-                    .trim_start_matches(['.', ',', ':', ';', '!', '?', ')', ']']);
-                before.is_none_or(char::is_whitespace)
-                    && after.chars().next().is_none_or(char::is_whitespace)
-            }) {
-                paths.push(path.clone());
-            }
+            paths.push(path.clone());
         }
         paths
     }
@@ -74,7 +62,7 @@ impl Draft {
         }
         // Only the explicit document picker can insert an external path. Show
         // the full reference in the editable draft, even with conversion off.
-        let reference = format!("\x60{}\x60", file.display());
+        let reference = code_path(&file.to_string_lossy());
         self.add_reference(reference, file);
         Ok(())
     }
@@ -301,6 +289,9 @@ mod tests {
         }
         item.draft.text.push_str(".tmp");
         assert_eq!(item.for_provider(Provider::Claude).text, "@report.XLSX.tmp");
+        assert!(item.draft.inputs().is_empty());
+        item.draft.text = "Review @report.XLSX, please.".into();
+        assert_eq!(item.draft.inputs(), [root.join("report.XLSX")]);
         Ok(())
     }
 

@@ -62,17 +62,22 @@ fn quote(
     let text = page[from..to].strip_suffix('\n').unwrap_or(&page[from..to]);
     let first = doc.text()[..start + from].matches('\n').count() + 1;
     let last = first + text.matches('\n').count();
-    let mut quote = format!("`{name}#L{first}");
+    let mut location = format!("{name}#L{first}");
     if last > first {
-        quote.push_str(&format!("-L{last}"));
+        location.push_str(&format!("-L{last}"));
     }
-    quote.push('`');
+    let mut quote = model::code_path(&location);
     if doc.dirty() {
         quote.push_str(" (unsaved edits, the saved file differs)");
     }
     if text.len() <= QUOTE_BYTES {
         let fence = "`".repeat(crate::markitdown::fence_length(text));
-        let lang = doc.path.extension().unwrap_or_default().to_string_lossy();
+        let lang = doc
+            .path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .filter(|ext| !ext.contains(['`', '\r', '\n']))
+            .unwrap_or_default();
         quote.push_str(&format!("\n{fence}{lang}\n{text}\n{fence}"));
     }
     quote.push('\n');

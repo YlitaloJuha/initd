@@ -2,6 +2,12 @@
 //! The composer, preview, queue and send paths all use this check.
 use crate::model::{Provider, addressed, other};
 
+pub(crate) fn mentions(word: &str, provider: Provider) -> bool {
+    word.trim_end_matches([',', '.', ':', ';', '!', '?'])
+        .strip_prefix('@')
+        .is_some_and(|s| s.eq_ignore_ascii_case(provider.name()))
+}
+
 pub(crate) fn invited(text: &str, primary: Provider) -> Option<Provider> {
     if !text.contains('@') {
         return None;
@@ -37,15 +43,24 @@ pub(crate) fn invited(text: &str, primary: Provider) -> Option<Provider> {
         if line.starts_with('>') {
             continue;
         }
+        // Autocomplete quotes paths with spaces as @"project notes.md".
+        // It never inserts quotes or newlines inside the path.
+        let mut path = false;
         for word in line.split_whitespace() {
+            if path {
+                path = !word.contains('"');
+                continue;
+            }
+            if inline == 0
+                && let Some(start) = word.strip_prefix("@\"")
+            {
+                path = !start.contains('"');
+                continue;
+            }
             if literal(word, &mut inline) {
                 continue;
             }
-            if word
-                .trim_end_matches([',', '.', ':', ';', '!', '?'])
-                .strip_prefix('@')
-                .is_some_and(|s| s.eq_ignore_ascii_case(peer.name()))
-            {
+            if mentions(word, peer) {
                 return Some(peer);
             }
         }

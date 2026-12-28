@@ -17,7 +17,7 @@ type Reply = SyncSender<Answer>;
 type Call = (Value, Reply, Weak<()>);
 
 mod mentions;
-pub(crate) use mentions::invited;
+pub(crate) use mentions::{invited, mentions};
 
 fn author(e: &Entry, free: bool) -> Option<&str> {
     if e.failed || e.freehand != free || e.body.trim().is_empty() {
