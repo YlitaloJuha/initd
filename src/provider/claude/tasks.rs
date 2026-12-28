@@ -74,10 +74,10 @@ impl Tasks {
 
     pub fn request_owner<'a>(&'a self, v: &'a Value) -> Option<Owner<'a>> {
         let req = &v["request"];
-        let id = req["agent_id"]
-            .as_str()
-            .or_else(|| req["task_id"].as_str())
-            .filter(|id| self.entries.contains_key(*id))
+        let id = ["agent_id", "task_id"]
+            .into_iter()
+            .filter_map(|field| req[field].as_str())
+            .find(|id| self.entries.contains_key(*id))
             .or_else(|| self.owner(req["parent_tool_use_id"].as_str()?))
             .or_else(|| self.owner(v["parent_tool_use_id"].as_str()?))?;
         let task = self.entries.get(id)?;
@@ -113,11 +113,20 @@ impl Tasks {
         let task = if let Some(id) = self.by_tool.get(parent) {
             self.entries.get_mut(id)?
         } else {
-            // A resumed agent still names the call that first launched it.
-            let name = frame["task_description"].as_str()?;
-            self.entries
+            // A resumed agent can still name the original launch call.
+            // Only use a description when it identifies a single live task.
+            let name = frame["task_description"]
+                .as_str()
+                .filter(|s| !s.is_empty())?;
+            let mut candidates = self
+                .entries
                 .values_mut()
-                .find(|t| t.background && !t.done && t.name == name)?
+                .filter(|t| t.background && !t.done && t.name == name);
+            let first = candidates.next()?;
+            if candidates.next().is_some() {
+                return None;
+            }
+            first
         };
         (task.detached && !task.notified).then_some(&mut task.report)
     }
@@ -337,6 +346,39 @@ impl Tasks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_resumed_result_needs_an_unambiguous_owner() {
+        let cancel = AtomicBool::new(false);
+        let events = Events::new(&|_| {}, &cancel);
+        let mut tasks = Tasks::default();
+        let mut runs = HashSet::new();
+        let resumed = json!({"parent_tool_use_id":"previous","task_description":"Review"});
+        for id in ["first", "second"] {
+            tasks.receive(
+                &json!({"subtype":"task_started","task_id":id,"tool_use_id":id,
+                    "description":"Review","is_backgrounded":true}),
+                &mut runs,
+                &events,
+            );
+            tasks.detach();
+            if id == "first" {
+                assert!(tasks.attachment(&resumed).is_some());
+            }
+        }
+        assert!(tasks.attachment(&resumed).is_none());
+        let direct = json!({"parent_tool_use_id":"second","task_description":"Review"});
+        tasks
+            .attachment(&direct)
+            .unwrap()
+            .files
+            .push("two.rs".into());
+        assert!(tasks.entries["first"].report.files.is_empty());
+        assert_eq!(
+            tasks.entries["second"].report.files,
+            [PathBuf::from("two.rs")]
+        );
+    }
 
     #[test]
     fn codex_shell_exit_and_returned_output_are_distinct() {
