@@ -72,6 +72,32 @@ impl Panel {
         self.frame();
         asked
     }
+
+    /// Simulate a user who agrees to this particular action on the first tab.
+    /// Windows requires this even in the two free modes. Refused actions never ask.
+    fn agreed(&mut self, p: Provider, action: Task) -> Asked {
+        let wording = match action {
+            Task::Click { .. } => "Click on ",
+            Task::Type { .. } => "Fill in a field on ",
+            Task::AnswerDialog { .. } => "Answer a dialog on ",
+            _ => return self.ask(p, action),
+        };
+        let control = !matches!(action, Task::AnswerDialog { .. });
+        let asked = self.ask(p, action);
+        if cfg!(windows) {
+            if control {
+                self.play(0, json!({"kind":"button", "label":"Save"}));
+            }
+            if let Some((which, question)) = self.questions.pop() {
+                assert!(asked.waiting() && self.questions.is_empty());
+                assert_eq!(which, p);
+                assert!(question.detail.starts_with(wording) && !question.session);
+                question.respond(interaction::Reply::Approve);
+                self.frame();
+            }
+        }
+        asked
+    }
     fn tab(&mut self, n: usize) -> &mut Browser {
         self.dock.panes[0].tabs[n].browser().unwrap()
     }
@@ -120,7 +146,7 @@ fn an_agent_opens_a_tab_of_its_own_and_the_user_sees_it() {
     // Its next actions go there, and those of the other agent do not.
     panel.dock.panes[0].active = 0;
     panel.frame();
-    let asked = panel.ask(Codex, click());
+    let asked = panel.agreed(Codex, click());
     assert!(asked.waiting());
     panel.play(0, json!({"clicked":true, "label":"Save · Save all"}));
     let hold = panel.tab(0).held_by();
@@ -230,7 +256,7 @@ fn staying_on_a_page_keeps_the_address_that_the_user_types() {
             accept: false,
             text: None,
         };
-        assert!(panel.ask(Claude, stay).answer().is_ok());
+        assert!(panel.agreed(Claude, stay).answer().is_ok());
         assert_eq!(panel.tab(0).in_address_field(), typed.unwrap_or(page));
     }
 }
@@ -494,7 +520,7 @@ fn an_agent_does_not_close_or_replace_what_the_user_is_typing_or_marking() {
         accept: false,
         text: None,
     };
-    assert!(panel.ask(Claude, stays).answer().is_ok());
+    assert!(panel.agreed(Claude, stays).answer().is_ok());
     let went = goes(&mut panel);
     assert!(went.is_ok(), "{went:?}");
     panel.ctx.memory_mut(|m| m.surrender_focus(edit_id(tab)));
@@ -576,7 +602,7 @@ fn the_list_says_nothing_of_pages_that_an_agent_may_not_read() {
 #[test]
 fn one_agent_holds_a_tab_while_the_other_may_still_read_it() {
     let mut panel = Panel::with(&["https://one-holds.test/"]);
-    let asked = panel.ask(Claude, click());
+    let asked = panel.agreed(Claude, click());
     // The other one waits for its turn, and then hears who is there.
     let second = panel.ask(Codex, click());
     assert!(asked.waiting() && second.waiting());
@@ -608,7 +634,7 @@ fn one_agent_holds_a_tab_while_the_other_may_still_read_it() {
         }
         panel.frame();
         assert_eq!(panel.tab(0).held_by(), None);
-        let asked = panel.ask(Codex, click());
+        let asked = panel.agreed(Codex, click());
         assert!(asked.waiting());
         panel.play(0, json!({"clicked":true}));
         panel.tab(0).let_go();
@@ -646,9 +672,9 @@ fn a_page_with_something_unsaved_is_shown_before_its_tab_closes() {
 #[test]
 fn a_hold_never_ends_under_an_action_that_still_runs() {
     let mut panel = Panel::with(&["https://holds-on.test/"]);
-    let _asked = panel.ask(Claude, click());
+    let _asked = panel.agreed(Claude, click());
     panel.play(0, json!({"clicked":true}));
-    let asked = panel.ask(Claude, click());
+    let asked = panel.agreed(Claude, click());
     panel.tab(0).hold.as_mut().unwrap().at -= Duration::from_secs(120);
     for busy in [true, false] {
         panel.busy[0] = busy;
@@ -769,7 +795,7 @@ fn an_agent_whose_tab_was_closed_may_answer_the_page_in_front_once_it_has_heard_
     assert!(error.contains("Your tab is closed"), "{error}");
     let look = panel.ask(Claude, Task::Inspect).answer().unwrap();
     assert!(look.contains("Go on?"));
-    let answered = panel.ask(Claude, answer()).answer();
+    let answered = panel.agreed(Claude, answer()).answer();
     assert!(answered.unwrap().contains("is answered"));
     // It has not seen the page behind the question.
     panel.tab(0).open_by_user(from);
@@ -905,7 +931,7 @@ fn the_user_takes_over_and_gives_back() {
     // A click of the user says nothing while no agent is there.
     panel.send(0, Event::Used);
     assert!(!panel.tab(0).paused);
-    let asked = panel.ask(Claude, click());
+    let asked = panel.agreed(Claude, click());
     panel.play(0, json!({"clicked":true}));
     assert!(asked.answer().is_ok());
 
@@ -932,7 +958,7 @@ fn the_user_takes_over_and_gives_back() {
         panel.frame();
         assert!(panel.tab(0).paused);
         panel.tab(0).paused = false;
-        assert!(panel.ask(Claude, click()).waiting());
+        assert!(panel.agreed(Claude, click()).waiting());
         panel.play(0, json!({"clicked":true}));
     }
     // The next turn starts anew.
@@ -1081,7 +1107,7 @@ fn an_agent_uses_only_a_page_that_it_has_looked_at_or_opened() {
                 "the other" => {
                     panel.tab(0).let_go();
                     let q = BOTH[1 - n];
-                    let click = panel.ask(q, click());
+                    let click = panel.agreed(q, click());
                     panel.play(0, json!({"clicked":true}));
                     assert!(click.answer().is_ok());
                 }
@@ -1139,7 +1165,7 @@ fn an_agent_uses_only_a_page_that_it_has_looked_at_or_opened() {
 fn a_page_of_the_other_agent_or_of_the_user_is_not_known() {
     let (page, next) = ("https://not-its-own.test/a", "https://not-its-own.test/b");
     let done = |panel: &mut Panel, p, action: Task| {
-        let asked = panel.ask(p, action);
+        let asked = panel.agreed(p, action);
         panel.play(0, json!({"text":"hello", "clicked":true}));
         panel.frame();
         asked.answer()
@@ -1182,7 +1208,7 @@ fn an_agent_looks_again_after_a_page_went_elsewhere_by_itself() {
         panel.send(0, Event::Loading(false));
     };
     let done = |panel: &mut Panel, p, action: Task| {
-        let asked = panel.ask(p, action);
+        let asked = panel.agreed(p, action);
         panel.play(0, json!({"text":"hello", "clicked":true, "x":0, "y":1}));
         panel.frame();
         asked.answer().map(|_| ())

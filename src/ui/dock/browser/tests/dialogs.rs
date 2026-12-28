@@ -123,7 +123,16 @@ fn an_agent_gets_the_dialog_in_place_of_the_page_and_answers_it() {
         let mut tab = Tab::mode(from, provider, mode);
         tab.send(shown(1, Ask::Confirm, "", from));
         let asked = tab.ask(answer(1, true, Some("text")));
-        assert!(asked.answer().is_err() || cfg!(windows));
+        if cfg!(windows) {
+            assert!(asked.waiting() && tab.questions.len() == 1);
+            tab.say(Said::Approve);
+        }
+        assert!(
+            asked
+                .answer()
+                .unwrap_err()
+                .contains("Only a prompt takes a text")
+        );
         assert!(tab.browser.said.is_empty());
     }
 }

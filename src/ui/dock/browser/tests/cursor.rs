@@ -36,10 +36,23 @@ impl Aiming {
         self.tab.script(json!({"label":"Save · Save all", "at":at}));
         assert_eq!(self.tab.step(), "glide");
     }
+    /// Windows asks about every control, even in the most permissive mode.
+    fn start(&mut self, action: Task) -> Asked {
+        let before = self.tab.browser.taken;
+        let asked = self.tab.ask(action);
+        if cfg!(windows) {
+            self.tab.look(json!({"kind":"button", "label":"Save"}));
+            assert!(asked.waiting() && self.tab.questions.len() == 1);
+            assert!(!self.tab.questions[0].session);
+            assert_eq!(self.tab.browser.taken, before);
+            self.tab.say(Said::Approve);
+        }
+        self.tab.check("0");
+        asked
+    }
     /// An action whose pointer is on its way.
     fn glides(&mut self, action: Task) -> Asked {
-        let asked = self.tab.ask(action);
-        self.tab.check("0");
+        let asked = self.start(action);
         self.aim([0.5, 0.5]);
         self.frame(0.05).expect("no pointer");
         asked
@@ -65,8 +78,7 @@ fn it_goes_to_the_control_and_everything_is_checked_again_there() {
         (Provider::Codex, "danger-full-access"),
     ] {
         let mut aiming = Aiming::on("https://cursor-way.test/", p, mode);
-        let asked = aiming.tab.ask(click());
-        aiming.tab.check("0");
+        let asked = aiming.start(click());
         assert!(aiming.tab.browser.pointed.is_none());
         aiming.aim([0.25, 0.75]);
         let mut before = 0.;
@@ -202,9 +214,16 @@ fn what_happens_on_the_way_stops_the_click() {
             }
             aiming.tab.modes[1] = "manual";
             aiming.frame(0.3);
-            aiming.tab.look(json!({"kind":"button", "label":"Save"}));
-            assert!(asked.waiting() && aiming.tab.questions.len() == 1);
-            assert_eq!(aiming.tab.browser.taken, 0);
+            if cfg!(windows) {
+                // This one action already has the required approval.
+                aiming.tab.check("0");
+                assert!(asked.waiting() && aiming.tab.questions.is_empty());
+                assert_eq!((aiming.tab.step(), aiming.tab.browser.taken), ("act", 1));
+            } else {
+                aiming.tab.look(json!({"kind":"button", "label":"Save"}));
+                assert!(asked.waiting() && aiming.tab.questions.len() == 1);
+                assert_eq!(aiming.tab.browser.taken, 0);
+            }
         }
     }
 }
