@@ -324,6 +324,67 @@ fn arrows_bring_back_earlier_prompts_until_one_is_edited() -> Result<()> {
 }
 
 #[test]
+fn recalling_a_shared_prompt_selects_its_first_provider_and_their_settings() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let prompt = "@Codex check this with @Claude";
+    let s = app.desk.session_mut();
+    s.order.route = Route::Single(Provider::Claude);
+    s.history.push(asked("You · Codex", prompt));
+    app.focus_prompt = true;
+    settled(&mut app, &ctx, SIZE, 0.);
+    let out = send(&mut app, &ctx, vec![key(Key::ArrowUp)]);
+    let s = app.desk.session();
+    assert_eq!(s.draft.text, prompt);
+    assert_eq!(s.order.primary(), Provider::Codex);
+    assert!(mentions(&out, "Codex + Claude"));
+    let order = app.desk.chat_order(s);
+    let pending = s.chat_draft(&order);
+    assert_eq!(order.primary(), Provider::Codex);
+    assert_eq!(pending.peer.map(|(p, _)| p), Some(Provider::Claude));
+    send(&mut app, &ctx, vec![key(Key::ArrowDown)]);
+    assert_eq!(draft(&app), "");
+    assert_eq!(app.desk.session().order.primary(), Provider::Claude);
+    Ok(())
+}
+
+#[test]
+fn stop_in_the_same_frame_as_queue_keeps_the_draft() -> Result<()> {
+    for stop_now in [false, true] {
+        let (dir, mut app, ctx) = app()?;
+        let info = &mut app.setup.info[Provider::Claude as usize];
+        info.exe = dir.path().join("unused");
+        info.signed_in = true;
+        let s = app.desk.session_mut();
+        s.folders = vec![dir.path().to_owned()];
+        s.draft.text = "Review this later".into();
+        s.order.route = Route::Single(Provider::Claude);
+        running(&mut app, &ctx, Provider::Claude, working(), 5);
+        ctx.enable_accesskit();
+        app.focus_prompt = true;
+        let out = settled(&mut app, &ctx, SIZE, 0.);
+        let stop = button_pos(&out, "Stop Claude and its agents in this session");
+        let mut events = vec![key_with(Key::Enter, true, egui::Modifiers::CTRL)];
+        if stop_now {
+            events.extend([
+                egui::Event::PointerMoved(stop),
+                primary(stop, true),
+                primary(stop, false),
+            ]);
+        }
+        send(&mut app, &ctx, events);
+        assert_eq!(app.jobs[&0].stopping(), stop_now);
+        if stop_now {
+            assert_eq!(draft(&app), "Review this later");
+            assert!(app.desk.session().queue.is_empty());
+        } else {
+            assert!(draft(&app).is_empty(), "{}", app.notice);
+            assert_eq!(app.desk.session().queue[0].draft.text, "Review this later");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn stepping_past_a_prompt_for_the_other_provider_keeps_this_one() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     app.desk.session_mut().history = ["@Codex check the tests", "Newest"]

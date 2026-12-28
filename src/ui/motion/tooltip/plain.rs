@@ -55,10 +55,11 @@ pub(in crate::ui::motion) const PLAIN: &[(&str, usize)] = &[
     ("trees.rs", 6),
     // A sentence or more about a setting, a number or what happens next.
     ("about.rs", 2),
-    ("chat.rs", 6),
+    ("chat.rs", 4),
     ("chat/chooser.rs", 3),
     ("chat/compact.rs", 1),
     ("chat/queue.rs", 2),
+    ("chat/recipients.rs", 2),
     ("chrome.rs", 3),
     ("code.rs", 1),
     ("code/activity.rs", 1),
