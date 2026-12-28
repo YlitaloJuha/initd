@@ -1,6 +1,7 @@
 mod activity;
 mod chooser;
 mod compact;
+mod controls;
 mod draft;
 mod queue;
 mod recipients;
@@ -9,8 +10,8 @@ use super::*;
 use crate::model::{format_token_limit, token_count};
 use activity::turn_status;
 pub(super) use activity::{activity_expanded, reset_activity, turn_line};
+use draft::{Intent, draft_field};
 pub(super) use draft::{caret, focus_at, focus_end};
-use draft::{draft_field, recall};
 use egui::{FontId, Response, vec2};
 pub(super) use queue::{editing_queue, queue_focused};
 
@@ -535,39 +536,7 @@ impl App {
         let session_id = egui::Id::new(("prompt", idx));
         let keys = !self.covered();
         let active_job = self.jobs.get(&idx).filter(|job| turn_line(job).is_some());
-        let editing = queue::edited(ctx, self.desk.session());
-        let mut steer = false;
-        if let Some((_, p, text)) = &self.desk.session().steering {
-            inset().inner_margin(7).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(
-                    label(format!("Waiting for {} to read correction…", p.name()))
-                        .color(colors().accent),
-                );
-                ui.add(egui::Label::new(text).truncate())
-                    .on_hover_text(text);
-            });
-        } else if keys
-            && !editing
-            && !self.documents.pending(self.desk.session())
-            && !self.paint.saving(idx)
-            && let Some(job) = active_job
-            && !self.desk.session().draft.text.trim().is_empty()
-        {
-            let provider = job.route.provider().name();
-            let target = job.steer_target(self.desk.session());
-            let reason = job.steer_input(self.desk.session(), None).err();
-            ui.push_id(("steer", idx, target), |ui| {
-                ui.horizontal(|ui| {
-                    steer = ui.add_enabled(target.is_some(), primary("Steer now"))
-                        .on_disabled_hover_text(reason.unwrap_or_default())
-                        .on_hover_text(format!("Send this text to the active {provider} turn with its current settings. No extra macro."))
-                        .clicked();
-                    let hint = reason.map_or_else(|| format!("Use the current {provider} turn’s settings"), String::from);
-                    ui.add(egui::Label::new(label(&hint)).truncate()).on_hover_text(hint);
-                });
-            });
-        }
+        let steer = self.steering_control(ui, active_job, keys);
         let dropping = self.takes_drop(ctx) && ctx.input(|i| !i.raw.hovered_files.is_empty());
         let mut compact = self.compact_first(ui);
         let route = self.desk.session().order.route;
@@ -592,116 +561,18 @@ impl App {
         changed |= queue.changed;
         let must_wait = self.prompt_must_wait() || queue.editing;
         let clear_held = self.can_clear_held_context() && !queue.editing;
-        let s = &mut self.desk.sessions[idx];
-        // While this chat's own turn runs, the send button is its Stop. Enter
-        // still opens local commands and Ctrl+Enter still queues the draft.
         let running = active_job.map(|j| (j.route.provider(), j.stopping()));
-        let mut stop = false;
+        let before = self.desk.session().order.clone();
+        let input = self.draft_keys(ui, ctx, session_id, keys, must_wait);
+        changed |= input.changed;
+        let mut action = input.action;
+        let mut attachment = input.paste.then_some(controls::Attachment::Paste);
         let mut edit_macro = None;
-        let before = s.order.clone();
-        let mut submit = false;
-        let mut enqueue = false;
         let mut preview = None;
-        let mut attach = false;
-        let mut paste = false;
         let mut explore = false;
-        let selected = ctx.memory(|m| m.has_focus(session_id));
-        if !self.desk.appearance.reply_suggestions
-            || must_wait
-            || s.paused
-            || s.staged
-            || s.order.freehand()
-            || !s.draft.text.is_empty()
-            || !s.draft.images.is_empty()
-            || s.suggestion
-                .as_ref()
-                .is_some_and(|(p, _)| *p != s.order.route.provider())
-        {
-            s.suggestion = None;
-        }
-        let ghost = s
-            .suggestion
-            .as_ref()
-            .and_then(|(_, slot)| slot.get())
-            .cloned();
-        // Escape can surrender focus before the composer is drawn.
-        if keys
-            && ghost.is_some()
-            && (selected || ctx.memory(|m| m.had_focus_last_frame(session_id)))
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
-        {
-            s.suggestion = None;
-            ctx.memory_mut(|m| m.request_focus(session_id));
-        }
-        // Editing a recalled prompt makes it an ordinary draft. One for the
-        // other provider switches the chat only while it is in the box.
-        let key = session_id.with("recalled");
-        let held = ctx
-            .data(|d| d.get_temp::<Option<(usize, Route)>>(key))
-            .flatten()
-            .filter(|&(n, _)| s.history.get(n).is_some_and(|e| e.body == s.draft.text));
-        let at = held.map(|(n, _)| n);
-        let route = held
-            .filter(|_| model::addressed(&s.draft.text).is_some())
-            .map_or(s.order.route, |(_, route)| route);
-        let recalled = if keys && selected {
-            recall(ctx, s, at)
-        } else {
-            at
-        };
-        if recalled != at {
-            s.draft.text = recalled.map_or_else(String::new, |n| s.history[n].body.clone());
-            s.order.route = route;
-            focus_end(ctx, idx);
-            changed = true;
-        }
-        ctx.data_mut(|d| d.insert_temp(key, recalled.map(|n| (n, route))));
-        let escaped = ctx.memory(|m| m.had_focus_last_frame(session_id))
-            && ctx.input(|i| i.key_pressed(Key::Escape));
-        if keys && (selected || escaped) {
-            if let Some(text) = &ghost
-                && s.suggestion.is_some()
-                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Tab))
-            {
-                s.draft.text.clone_from(text);
-                s.suggestion = None;
-                focus_end(ctx, idx);
-                changed = true;
-            }
-            // The arrows cannot serve the menu and earlier prompts at once.
-            if recalled.is_none() {
-                changed |= self.suggestions.complete(
-                    ui,
-                    session_id,
-                    s,
-                    &self.explorer[&idx],
-                    &self.setup.info,
-                );
-            }
-            // Shift+Enter stays with the text box, which adds a line.
-            enqueue = ctx.input_mut(|i| {
-                !i.modifiers.shift
-                    && (i.consume_key(egui::Modifiers::CTRL, Key::Enter)
-                        || i.consume_key(egui::Modifiers::COMMAND, Key::Enter))
-            });
-            submit = !enqueue
-                && ctx.input_mut(|i| {
-                    !i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, Key::Enter)
-                })
-                // Pressed for a request that had just gone.
-                && self.returned.is_none_or(|t| t.elapsed() > Duration::from_millis(700));
-            // egui-winit consumes the paste key press to read text. Its release
-            // still arrives for image-only clipboards on both desktop platforms.
-            if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)))) {
-                self.paint.text_paste = true;
-            }
-            if ctx.input(|i| i.key_released(Key::V)) {
-                paste = ctx.input(|i| i.modifiers.command) && !self.paint.text_paste;
-                self.paint.text_paste = false;
-            }
-        }
+        let s = &mut self.desk.sessions[idx];
         changed |= self.documents.poll(s);
-        let focus = ctx.animate_bool_responsive(session_id.with("focus"), selected);
+        let focus = ctx.animate_bool_responsive(session_id.with("focus"), input.selected);
         let outline = mix(colors().border, colors().accent, 0.30 * focus);
         let composer = Frame::new()
             // Keep both antialiased edges inside the controls' scroll clip.
@@ -749,10 +620,19 @@ impl App {
                         if freehand {
                             ui.label(label("FreeHand").color(colors().fg));
                         }
-                        let attached = |p: &PathBuf| paint::is_image(p) || crate::markitdown::extension(p).is_some();
-                        if recalled.is_some_and(|n| s.history[n].files.iter().any(attached)) {
+                        let attached = |p: &PathBuf| {
+                            paint::is_image(p) || crate::markitdown::extension(p).is_some()
+                        };
+                        if input
+                            .recalled
+                            .is_some_and(|n| s.history[n].files.iter().any(attached))
+                        {
+                            let hint = concat!(
+                                "Only the text of an earlier prompt comes back. ",
+                                "Attach its images and documents again."
+                            );
                             ui.label(label("Attachments not included").color(colors().warn))
-                                .on_hover_text("Only the text of an earlier prompt comes back. Attach its images and documents again.");
+                                .on_hover_text(hint);
                         }
                         changed |= self.documents.control(ui, s, &self.store.dir);
                     });
@@ -782,20 +662,8 @@ impl App {
                         changed = true;
                     }
                 }
-                let compact_hint = width < chat_size * 21.;
-                let follow_up = format!("Follow up · {} to queue", shortcut("Enter"));
-                let hint = match p {
-                    _ if must_wait && width < 375. => follow_up.as_str(),
-                    _ if compact_hint => "Ask anything…",
-                    Provider::Claude => "Ask anything. @ files, / skills and commands",
-                    Provider::Codex => "Ask anything. @ files, $ skills, / commands",
-                };
-                let suggestion_hint;
-                let hint = if let Some(text) = &ghost && s.suggestion.is_some() {
-                    suggestion_hint = format!("{text}   ⇥ Tab");
-                    suggestion_hint.as_str()
-                } else { hint };
-                let edit = draft_field(ui, &mut s.draft.text, session_id, chat_size, hint, 5);
+                let hint = input.hint(s, width, chat_size, must_wait);
+                let edit = draft_field(ui, &mut s.draft.text, session_id, chat_size, &hint, 5);
                 if edit.changed() {
                     s.suggestion = None;
                     recipients::sync(s);
@@ -816,73 +684,9 @@ impl App {
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         ui.spacing_mut().item_spacing.x = 5.;
-                        let paperclip = Icon::Paperclip.button(
-                            ui,
-                            30.,
-                            false,
-                            "Attach files and commands",
-                        );
-                        egui::Popup::menu(&paperclip).frame(chrome::menu_frame(ui.ctx())).show(|ui| {
-                            ui.set_width(215.);
-                            ui.spacing_mut().item_spacing.y = 0.;
-                            for folder in [false, true] {
-                                let (icon, caption) = if folder {
-                                    (Icon::Folder, "Reference folder…")
-                                } else {
-                                    (Icon::File, "Insert file path…")
-                                };
-                                if chrome::menu_row(ui, icon, caption, None, false).clicked()
-                                {
-                                    ui.close();
-                                    let picker = rfd::FileDialog::new()
-                                        .set_title("Choose inside a working folder");
-                                    if let Some(path) = if folder {
-                                        picker.pick_folder()
-                                    } else {
-                                        picker.pick_file()
-                                    } {
-                                        match s.draft.mention(&path, &s.folders) {
-                                            Ok(()) => {
-                                                changed = true;
-                                                focus_end(ctx, idx);
-                                            }
-                                            Err(e) => self.notice = e.to_string(),
-                                        }
-                                    }
-                                }
-                            }
-                            if chrome::menu_row(ui, Icon::FileText, "Attach documents…", None, false)
-                                .on_hover_text("Add visible file references. Use MarkItDown to include their contents.")
-                                .clicked()
-                            {
-                                ui.close();
-                                let picker = rfd::FileDialog::new()
-                                    .set_title("Attach documents")
-                                    .add_filter("Documents", crate::markitdown::EXTENSIONS);
-                                if let Some(paths) = picker.pick_files() {
-                                    for path in paths {
-                                        match s.draft.attach_document(&path, &s.folders) {
-                                            Ok(()) => changed = true,
-                                            Err(e) => self.notice = e.to_string(),
-                                        }
-                                    }
-                                    focus_end(ctx, idx);
-                                }
-                            }
-                            if chrome::menu_row(ui, Icon::Media, "Attach image…", None, false).clicked() {
-                                attach = true;
-                                ui.close();
-                            }
-                            if chrome::menu_row(ui, Icon::Copy, "Paste image", None, false).clicked() {
-                                paste = true;
-                                ui.close();
-                            }
-                            chrome::menu_separator(ui);
-                            if chrome::menu_row(ui, Icon::TextQuote, "Commands", None, false).clicked() {
-                                self.dialog = Dialog::Help;
-                                ui.close();
-                            }
-                        });
+                        if let Some(item) = controls::attachments(ui) {
+                            attachment = Some(item);
+                        }
                         let code = &self.explorer[&idx].code;
                         explore = Icon::CodeIndex
                             .button(ui, 30., code.service.is_some(), code.index_hint())
@@ -895,7 +699,12 @@ impl App {
                             ui.label(label(format!("{} to queue", shortcut("Enter"))));
                         }
                         if width >= 450.
-                            && context_button(ui, &s.thread(p, freehand).usage, self.expand_settings).clicked()
+                            && context_button(
+                                ui,
+                                &s.thread(p, freehand).usage,
+                                self.expand_settings,
+                            )
+                            .clicked()
                         {
                             self.expand_settings = !self.expand_settings;
                         }
@@ -910,111 +719,47 @@ impl App {
                             );
                             let mut picker = chooser::Picker {
                                 order: &mut s.order,
-                                folders: if self.desk.skills.enabled { &s.folders } else { &[] },
+                                folders: if self.desk.skills.enabled {
+                                    &s.folders
+                                } else {
+                                    &[]
+                                },
                                 info: &self.setup.info,
                                 stars: &mut self.desk.favorite_models,
                                 freehand_models: &mut self.desk.freehand_models,
                                 dialog: &mut self.dialog,
                                 edit_macro: &mut edit_macro,
                             };
-                            let prior=picker.order.route;
+                            let prior = picker.order.route;
                             changed |= picker.show(ui, ui.available_width());
-                            if prior!=s.order.route && model::addressed(&s.draft.text).is_some(){
-                                s.draft.address(s.order.primary(),None);
+                            if prior != s.order.route && model::addressed(&s.draft.text).is_some() {
+                                s.draft.address(s.order.primary(), None);
                             }
                         });
                     },
                 );
-                {
-                    let local = clear_now || !matches!(
-                        command,
-                        Command::Prompt | Command::Compact | Command::Clear
-                    );
-                    let wait = queue.editing || (must_wait && !local)
-                        || (command == Command::Clear && (s.paused || s.staged) && !clear_now);
-                    let enabled = (!s.folders.is_empty() || local)
-                        && !wait
-                        && !self.paint.saving(idx)
-                        && !self.documents.pending(s)
-                        && (!s.draft.text.trim().is_empty() || !s.draft.images.is_empty());
-                    let queue_hint;
-                    let hint: &str = if self.documents.pending(s) {
-                        "Wait for MarkItDown or turn it off"
-                    } else if self.paint.saving(idx) {
-                        "Waiting for images to finish saving"
-                    } else if queue.editing {
-                        "Finish editing the queued prompt first"
-                    } else if clear_now {
-                        "Clear context and keep the queue on hold"
-                    } else if local {
-                        "Open command"
-                    } else if wait {
-                        queue_hint = format!("Busy · {} to queue", shortcut("Enter"));
-                        queue_hint.as_str()
-                    } else {
-                        "Send"
-                    };
-                    let r = send;
-                    // A turn may finish between pointer-down and pointer-up.
-                    // A Stop click must never send the draft (or vice versa).
-                    let action = if running.is_some() { "stop" } else { "send" };
-                    let interactive = running.map_or(enabled, |(_, stopping)| !stopping);
-                    let sense = if interactive { egui::Sense::click() } else { egui::Sense::hover() };
-                    let resp = ui.interact(r, session_id.with(action), sense);
-                    let hot = interactive && (resp.hovered() || resp.has_focus());
-                    let fill = if interactive {
-                        let tint = ctx.animate_bool_responsive(resp.id.with("hover"), hot);
-                        mix(colors().accent, colors().on_accent, tint * 0.12)
-                    } else if colors().light {
-                        colors().bubble
-                    } else {
-                        colors().select
-                    };
-                    let ink = if interactive {
-                        colors().on_accent
-                    } else {
-                        colors().faint
-                    };
-                    ui.painter().rect_filled(r, 16., fill);
-                    if let Some((p, stopping)) = running {
-                        let square = egui::Rect::from_center_size(r.center(), vec2(10., 10.));
-                        ui.painter().rect_filled(square, 2., ink);
-                        let hint = if stopping {
-                            "Stopping…".to_owned()
-                        } else {
-                            format!("Stop {} and its agents in this session", p.name())
-                        };
-                        stop = art::named_action(resp, &hint, interactive).clicked() && !stopping;
-                    } else {
-                        Icon::Send.draw(ui.painter(), r.center(), 17., ink);
-                        if art::named_action(resp, hint, interactive).clicked() && enabled {
-                            submit = true;
-                        }
-                    }
+                let state = controls::SendState {
+                    clear_now,
+                    must_wait,
+                    editing: queue.editing,
+                    saving: self.paint.saving(idx),
+                    converting: self.documents.pending(s),
+                };
+                let (enabled, hint) = state.availability(s, command);
+                let clicked = controls::button(ui, send, session_id, running, enabled, &hint);
+                // Don't turn a queue shortcut into an immediate send.
+                if clicked == Some(Intent::Stop) || action.is_none() {
+                    action = clicked;
                 }
             });
         if dropping {
-            let area = composer.response.rect.shrink2(vec2(2., 0.));
-            let (c, p) = (colors(), ui.painter());
-            let edge = Stroke::new(1.5_f32, c.accent);
-            p.rect(
-                area,
-                12,
-                mix(c.bar, c.accent, 0.08),
-                edge,
-                egui::StrokeKind::Inside,
-            );
-            p.text(
-                area.center(),
-                egui::Align2::CENTER_CENTER,
-                "Drop to add to this message",
-                FontId::proportional(13.5),
-                c.fg,
-            );
+            controls::drop_target(ui, composer.response.rect);
         }
         changed |= self.documents.poll(s);
         changed |= s.order != before;
-        if stop && let Some(job) = self.jobs.get(&idx) {
+        if action == Some(Intent::Stop)
+            && let Some(job) = self.jobs.get(&idx)
+        {
             job.stop();
             if job.paired
                 && let Some(peer) = self
@@ -1033,15 +778,8 @@ impl App {
         if let Some((n, path)) = preview {
             self.preview(ctx, path, Some(n));
         }
-        if attach
-            && let Some(path) = rfd::FileDialog::new()
-                .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
-                .pick_file()
-        {
-            self.attach(ctx, Some(path));
-        }
-        if paste {
-            self.attach(ctx, None);
+        if let Some(item) = attachment {
+            self.attachment(ctx, item);
         }
         if explore {
             self.explore_code(Default::default(), String::new());
@@ -1050,7 +788,7 @@ impl App {
             self.notice = e.to_string();
         }
         // Stop wins even if a queue shortcut arrived in the same frame.
-        if stop {
+        if action == Some(Intent::Stop) {
             return;
         }
         if keys && let Some(n) = queue.steer {
@@ -1061,12 +799,12 @@ impl App {
             if let Err(e) = self.steer_now() {
                 self.notice = e.to_string();
             }
-        } else if submit && queue.editing {
+        } else if action == Some(Intent::Send) && queue.editing {
             self.notice = "Finish editing the queued prompt first.".into();
-        } else if submit || enqueue {
+        } else if let Some(intent) = action {
             if self.paint.saving(idx) {
                 self.notice = "Images are still saving. Try again when they finish.".into();
-            } else if let Err(e) = self.submit(ctx, enqueue) {
+            } else if let Err(e) = self.submit(ctx, intent == Intent::Queue) {
                 self.notice = e.to_string();
             }
         }

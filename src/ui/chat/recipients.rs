@@ -41,12 +41,29 @@ pub(super) fn show(
         ui.spacing_mut().item_spacing.x = 6.;
         for who in BOTH {
             let name = format!("@{}", who.name());
-            let ink = if peer.is_some() || target == Some(who) { colors().fg } else { colors().muted };
+            let ink = if peer.is_some() || target == Some(who) {
+                colors().fg
+            } else {
+                colors().muted
+            };
             let icon = Icon::route(Route::Single(who));
-            let button = chrome::tinted(ui, Some(icon), &name, ink, false, FontId::proportional(12.5));
-            let hint = format!("Ask {} directly. Mention the other in your question to invite both. Preview before sending.", who.name());
+            let button = chrome::tinted(
+                ui,
+                Some(icon),
+                &name,
+                ink,
+                false,
+                FontId::proportional(12.5),
+            );
+            let hint = format!(
+                "Ask {} directly. Mention the other in your question to invite both. \
+                 Preview before sending.",
+                who.name(),
+            );
             if button.on_hover_text(hint).clicked() {
-                if let Some((p, question)) = model::addressed(&s.draft.text) && p == who {
+                if let Some((p, question)) = model::addressed(&s.draft.text)
+                    && p == who
+                {
                     s.draft.text = question.to_owned();
                     s.draft.group = None;
                 } else {
@@ -61,14 +78,25 @@ pub(super) fn show(
         }
         if let Some(p) = peer {
             let caption = if width > 410. {
-                format!("{} + {} · Shares chat text", model::other(p).name(), p.name())
+                format!(
+                    "{} + {} · Shares chat text",
+                    model::other(p).name(),
+                    p.name()
+                )
             } else {
                 "Both · Shares chat".into()
             };
-            ui.label(label(&caption)).on_hover_text("Both accounts receive this question and can retrieve earlier chat text. Attachments go to the first provider only.");
+            ui.label(label(&caption)).on_hover_text(concat!(
+                "Both accounts receive this question and can retrieve earlier chat text. ",
+                "Attachments go to the first provider only."
+            ));
         } else if target.is_some() {
             if width > 410. {
-                ui.label(label(if s.draft.group.is_some() { "Includes chat text" } else { "Recent chat text" }));
+                ui.label(label(if s.draft.group.is_some() {
+                    "Includes chat text"
+                } else {
+                    "Recent chat text"
+                }));
             }
         } else if width > 490. {
             ui.label(label("Mention one or both"));
