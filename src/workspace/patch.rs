@@ -670,7 +670,10 @@ mod tests {
         assert_eq!(rows[rows.len() - 4..], last);
         fs::write(root.join("empty"), "")?;
         let rows = working(root, "empty")?;
-        assert!(rows.iter().all(|r| r.old.or(r.new).is_none()));
+        assert_eq!(
+            numbered(&rows),
+            ["· · diff --git a/empty b/empty", "· · new file"]
+        );
 
         // A note above the diff has no number and moves none.
         fs::write(root.join("dos"), "a\nb\n")?;

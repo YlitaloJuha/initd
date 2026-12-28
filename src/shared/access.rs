@@ -486,7 +486,9 @@ mod tests {
         assert_eq!(left().count(), 4);
         assert!(!left().any(|p| p.in_site(&site("https://ends-here.test/"))));
         end_site(&site("http://127.0.0.1/"));
+        assert_eq!(left().count(), BOTH.len());
         assert!(left().all(|p| p == place("https://other-site.test/")));
+        end_session("password");
     }
 
     #[test]

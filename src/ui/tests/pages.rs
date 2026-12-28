@@ -243,6 +243,8 @@ fn the_page_of_a_plugin_takes_the_same_way_and_stays_until_it_is_gone() -> Resul
     let on_page = |text: &&str| shown.iter().any(|old| old == text);
     assert!(left.len() > 10 && left.iter().all(on_page), "{left:?}");
     film.way();
+    assert!(film.page().is_none());
+    label_pos(&film.out, "Browse");
     assert!(texts(&film.out).all(|t| t.opacity_factor == 1.));
     Ok(())
 }
