@@ -95,6 +95,31 @@ sources() {
     done
 }
 
+# A top-level #[cfg(test)] mod name; makes the whole file test code, including
+# helpers with no attributes of their own. Follow Rust's two module layouts.
+test_module() (
+    case "$1" in
+        */mod.rs) module=${1%/mod.rs} ;;
+        *.rs) module=${1%.rs} ;;
+        *) exit 1 ;;
+    esac
+    folder=${module%/*}
+    name=${module##*/}
+    case "$name" in *[!A-Za-z0-9_]*) exit 1 ;; esac
+    if [ "$folder" = src ]; then
+        set -- src/lib.rs
+    else
+        set -- "$folder.rs" "$folder/mod.rs"
+    fi
+    for parent do
+        if [ -f "$parent" ] && items 1 "$parent" |
+            grep -Eq "^(#\[[^]]+\][[:space:]]*)*(pub(\([^)]+\))?[[:space:]]+)?mod[[:space:]]+$name;"; then
+            exit 0
+        fi
+    done
+    exit 1
+)
+
 echo 'Testing the current code…'
 sources | tar -cf - -T - | unpack
 run 'The current code does not compile or the run broke off.'
@@ -113,8 +138,8 @@ sources src scripts/fixtures | while IFS= read -r file; do
     old="$copy/$file"
     if cmp -s "$file" "$old"; then continue; fi
     case "$file" in
-        scripts/*|*/tests.rs|*/tests/*|*/recordings.rs) new=1 ;;
-        *) if [ -f "$old" ]; then new=; else new=1; fi ;;
+        scripts/*|*/tests.rs|*/tests/*) new=1 ;;
+        *) if [ ! -f "$old" ] || test_module "$file"; then new=1; else new=; fi ;;
     esac
     if [ "$new" ]; then
         mkdir -p "$(dirname "$old")"
