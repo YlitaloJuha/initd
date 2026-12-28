@@ -1,4 +1,6 @@
 //! Saved, local daily counts. No prompt or symbol text is read by this report.
+use super::breakdown::{figures_at, proportion, table_head, table_row};
+use super::overview::metric_grid;
 use super::*;
 use crate::intelligence::lifetime::{Counts, History, MODES, SOURCES};
 

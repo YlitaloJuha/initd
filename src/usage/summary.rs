@@ -76,10 +76,17 @@ impl Sum {
     pub fn unpriced(&self) -> bool {
         self.cost.priced == 0 && self.cost.missing > 0
     }
-    /// This sum's part of `whole`, between 0 and 1. A cost share is unknown
-    /// when none of this sum has a price.
+    /// There were records, but none supplied a value for this metric.
+    /// Empty intervals and measured zeroes still belong at zero.
+    pub fn unknown(&self, metric: Metric) -> bool {
+        match metric {
+            Metric::Cost => self.unpriced(),
+            Metric::Tokens => self.measured == 0 && self.missing > 0,
+        }
+    }
+    /// This sum's part of `whole`, between 0 and 1, when reported.
     pub fn share(&self, whole: &Self, metric: Metric) -> Option<f64> {
-        if metric == Metric::Cost && self.unpriced() {
+        if self.unknown(metric) {
             return None;
         }
         let all = whole.amount(metric);
@@ -616,6 +623,31 @@ mod tests {
         assert_eq!(r.sessions_for(Provider::Codex), 1);
         assert_eq!(r.sessions.len(), 2);
     }
+    #[test]
+    fn a_reported_price_does_not_make_an_unknown_token_share_zero() {
+        let mut missing = Sum::default();
+        missing.add(
+            None,
+            Cost {
+                reported: 1.,
+                priced: 1,
+                ..Default::default()
+            },
+        );
+        let mut whole = missing;
+        whole.add(
+            Some(Tokens {
+                input: 5,
+                ..Default::default()
+            }),
+            Cost::default(),
+        );
+        assert_eq!(missing.share(&whole, Metric::Cost), Some(1.));
+        assert_eq!(missing.share(&whole, Metric::Tokens), None);
+        missing.add(Some(Tokens::default()), Cost::default());
+        assert_eq!(missing.share(&whole, Metric::Tokens), Some(0.));
+    }
+
     #[test]
     fn shares_divide_by_the_whole_and_unpriced_cost_has_no_share() {
         let r = week();

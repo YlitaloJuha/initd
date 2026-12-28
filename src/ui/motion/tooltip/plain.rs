@@ -78,8 +78,8 @@ pub(in crate::ui::motion) const PLAIN: &[(&str, usize)] = &[
     ("session_labels.rs", 1),
     ("skillopt.rs", 3),
     ("skillopt/review.rs", 1),
-    ("stats.rs", 2),
     ("stats/code.rs", 2),
+    ("stats/overview.rs", 2),
     ("transcript.rs", 2),
     ("transcript/entries.rs", 1),
     ("transcript/exchanges.rs", 1),
@@ -102,8 +102,8 @@ pub(in crate::ui::motion) const PLAIN: &[(&str, usize)] = &[
     // More than one line of one kind: a session, a tab and a point of a chart.
     ("panels.rs", 1),
     ("session_tabs.rs", 1),
-    ("stats.rs", 1),
     ("stats/code.rs", 1),
+    ("stats/trend.rs", 1),
     // A link in the terminal. It follows the pointer.
     ("terminal.rs", 1),
 ];
