@@ -193,7 +193,12 @@ fn removing_a_folder_protects_edits_and_only_detaches_it_from_one_session() -> R
     assert_eq!(app.desk.session().draft.references, [kept]);
     // A file that was still opening stays closed.
     let late = Document::open(file.clone(), std::slice::from_ref(&root))?;
-    app.tx.send(Message::Loaded(1, Ok(late), None))?;
+    app.tx.send(Message::Loaded(
+        1,
+        app.explorer[&1].opens.latest,
+        Ok(late),
+        None,
+    ))?;
     app.messages(&ctx);
     assert!(app.explorer[&1].docs.is_empty() && app.explorer[&1].active.is_none());
     app.remove_folder(&ctx, &keep);

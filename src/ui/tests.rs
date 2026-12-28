@@ -20,6 +20,7 @@ mod context;
 mod dialogs;
 mod diff_comments;
 mod emoji;
+mod file_io;
 mod find;
 mod find_text;
 #[cfg(unix)]

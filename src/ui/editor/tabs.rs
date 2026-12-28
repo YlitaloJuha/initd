@@ -172,10 +172,7 @@ pub(super) fn show(ui: &mut Ui, ex: &mut Explorer, session: usize, side: bool) -
                 });
         }
         if let Some(n) = select {
-            ex.leave(ui.ctx(), session, n, None);
-            ex.active = Some(n);
-            remember_file(&mut ex.recent_files, &ex.docs[n].path);
-            ex.close_dirty = None;
+            ex.select_tab(ui.ctx(), session, n);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(6.);

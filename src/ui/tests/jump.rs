@@ -580,7 +580,12 @@ mod trail {
                 line,
                 column: 1,
             };
-            app.tx.send(Message::Loaded(0, Ok(doc), Some(loc)))?;
+            app.tx.send(Message::Loaded(
+                0,
+                app.explorer[&0].opens.latest,
+                Ok(doc),
+                Some(loc),
+            ))?;
         }
         quick(&mut app, &ctx, vec![egui::Event::PointerGone; 2]);
         assert_eq!(place(&app), at("a.rs", 200));
