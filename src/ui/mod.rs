@@ -4,6 +4,7 @@ mod alerts;
 mod art;
 mod chat;
 mod chrome;
+mod closing;
 mod code;
 mod palette;
 mod trees;
@@ -1865,16 +1866,7 @@ impl App {
         self.alert(ctx, &before);
         self.poll_sleep(ctx);
         let closing = ctx.input(|i| i.viewport().close_requested());
-        if closing && self.session_editor.finding_busy() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.dialog = Dialog::SessionTemplates;
-            return;
-        }
-        if closing && self.trees.busy {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            if self.dialog != Dialog::Schedule {
-                self.dialog = Dialog::Worktrees;
-            }
+        if closing && self.keep_busy_dialog_open(ctx) {
             return;
         }
         #[cfg(any(windows, target_os = "macos"))]
@@ -1884,27 +1876,25 @@ impl App {
             }
             ctx.request_repaint_after(crate::shared::RETRY);
         }
-        // A close must wait for durable publication. One save covers a due
-        // one too, as a second would rotate away its backup.
-        if !closing {
-            self.save_due(ctx);
-        } else if !self.ready_to_exit()
-            || self.dirty()
-            || self.paint.editor.is_some()
-            || !self.save_to_close()
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.dialog = Dialog::Closing;
+        // The last edit and a native close can arrive in one batch. Let the
+        // focused editor apply it before checking dirty files and saving the
+        // draft. The input hook keeps actions such as Send out of this pass.
+        let last_edit = closing && self.free(ctx) && ctx.input(|i| !i.events.is_empty());
+        if last_edit {
+            self.frame(ctx);
+        }
+        if closing {
+            if self.request_close(ctx) {
+                return;
+            }
         } else {
-            // The final snapshot is durable. Freeze edits through Drop so
-            // another save cannot rotate the recovery copy away.
-            self.ready_to_close = true;
-            self.notices.quit();
-            return;
+            self.save_due(ctx);
         }
         let behind_dialog = (free || !self.covered()).then_some(focus);
-        self.take_drop(ctx);
-        self.frame(ctx);
+        if !last_edit {
+            self.take_drop(ctx);
+            self.frame(ctx);
+        }
         if let Some(focus) = behind_dialog {
             if self.covered() {
                 self.dialog_return_focus = focus;
@@ -1943,29 +1933,6 @@ impl App {
         }
         !self.covered() && !egui::Popup::is_any_open(ctx)
     }
-    fn ready_to_exit(&self) -> bool {
-        !self.learning.running()
-            && self.jobs.is_empty()
-            && self.background_jobs.is_empty()
-            && self.explorer.values().all(|ex| ex.saving.is_empty())
-            && !self.paint.busy()
-            && !self.setup.updating.contains(&true)
-            && !self.plugins.changing()
-            && !self
-                .setup
-                .connections
-                .iter()
-                .any(onboarding::Connection::running)
-            && !self.github.busy
-            && !self.drafts.values().any(history::Draft::running)
-            && !self.pushes.values().any(history::Push::running)
-            && !self.pushes.values().any(history::Push::asking_host)
-            && self.keeping.is_none()
-            && self.undoing.is_none()
-    }
-    fn dirty(&self) -> bool {
-        self.explorer.values().any(Explorer::has_unsaved)
-    }
 }
 
 /// The slowest and fastest scroll speeds offered, in percent.
@@ -1997,6 +1964,10 @@ impl eframe::App for App {
         #[cfg(any(not(target_os = "macos"), test))]
         motion::reorder::watch(ctx, raw_input, || true);
         motion::dialog::watch(ctx, raw_input);
+        if raw_input.viewport().close_requested() {
+            closing::keep_edits(raw_input);
+            return;
+        }
         scroll_speed(raw_input, self.desk.appearance.scroll);
         // Taken out here, or a press would move the caret of the text below it.
         use egui::PointerButton::{Extra1, Extra2};

@@ -174,7 +174,9 @@ impl Dock {
         self.open = true;
         self.pending = Some((Launch::Browser, address));
     }
-    pub(super) fn shortcuts(&mut self, ctx: &Context, dialog: &mut Dialog) {
+    /// A note may have its first edit in the same frame as the shortcut.
+    /// Return its ID so the close is handled after its editor has run.
+    pub(super) fn shortcuts(&mut self, ctx: &Context, dialog: &mut Dialog) -> Option<u64> {
         use egui::Modifiers as M;
         if ctx.input_mut(|i| i.consume_key(M::COMMAND | M::SHIFT, Key::B)) {
             self.toggle();
@@ -188,6 +190,14 @@ impl Dock {
         } else if self.open && (cfg!(target_os = "macos") || !terminal::focused(ctx)) {
             if ctx.input_mut(|i| i.consume_key(M::COMMAND, Key::W)) {
                 let active = self.panes.get(self.selected).map_or(0, |p| p.active);
+                if let Some(tool) = self
+                    .panes
+                    .get(self.selected)
+                    .and_then(|p| p.tabs.get(active))
+                    && matches!(tool.kind, Kind::Notes(_))
+                {
+                    return Some(tool.id);
+                }
                 self.request_close(self.selected, active, dialog);
             } else if let Some(b) = self
                 .panes
@@ -199,6 +209,7 @@ impl Dock {
                 b.focus_address();
             }
         }
+        None
     }
     fn active_kind(&self) -> Option<&Kind> {
         let p = self.panes.get(self.selected)?;
@@ -268,24 +279,48 @@ impl Dock {
         self.close(pane, tab);
     }
 
-    pub(super) fn note(&self, id: u64) -> Option<&str> {
+    pub(super) fn notes(&self) -> impl Iterator<Item = (u64, &str)> {
         self.panes
             .iter()
             .flat_map(|pane| &pane.tabs)
-            .find_map(|tool| match &tool.kind {
-                Kind::Notes(text) if tool.id == id => Some(text.as_str()),
+            .filter_map(|tool| match &tool.kind {
+                Kind::Notes(text) => Some((tool.id, text.as_str())),
                 _ => None,
             })
     }
 
+    pub(super) fn note(&self, id: u64) -> Option<&str> {
+        self.notes()
+            .find_map(|(tab, text)| (tab == id).then_some(text))
+    }
+
+    /// Return the field to focus after the dialog has left the screen.
+    pub(super) fn show_note(&mut self, id: u64) -> Option<egui::Id> {
+        let (pane, tab) = self.note_tab(id)?;
+        self.open = true;
+        self.selected = pane;
+        self.panes[pane].active = tab;
+        Some(edit_id(id))
+    }
+
     // A close mark can target an inactive tab in either pane.
-    pub(super) fn discard_note(&mut self, id: u64) {
-        if let Some((pane, tab)) = self.panes.iter().enumerate().find_map(|(pane, p)| {
+    fn note_tab(&self, id: u64) -> Option<(usize, usize)> {
+        self.panes.iter().enumerate().find_map(|(pane, p)| {
             p.tabs
                 .iter()
                 .position(|t| t.id == id && matches!(t.kind, Kind::Notes(_)))
                 .map(|tab| (pane, tab))
-        }) {
+        })
+    }
+
+    pub(super) fn close_note(&mut self, id: u64, dialog: &mut Dialog) {
+        if let Some((pane, tab)) = self.note_tab(id) {
+            self.request_close(pane, tab, dialog);
+        }
+    }
+
+    pub(super) fn discard_note(&mut self, id: u64) {
+        if let Some((pane, tab)) = self.note_tab(id) {
             self.close(pane, tab);
         }
     }
