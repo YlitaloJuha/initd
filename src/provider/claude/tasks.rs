@@ -329,12 +329,12 @@ impl Tasks {
                 task.report.step = Some(Box::new(StepUpdate {
                     id: id.into(),
                     doing: "Running Codex CLI".into(),
-                    done: "Codex CLI output".into(),
+                    done: consultation::CODEX_OUTPUT.into(),
                     detail: command.clone(),
                     result: Some((task.report.failed, output.into())),
                 }));
                 if output.is_empty() && matches!(status, "completed" | "finished") {
-                    task.report.text.push_str("\n\nClaude reported the command status only. No Codex transcript was returned to initd.");
+                    task.report.text.push_str(consultation::STATUS_ONLY);
                 }
             }
             task.flush(events);
@@ -410,6 +410,7 @@ mod tests {
             tasks.receive(&json!({"subtype":"task_notification","task_id":"a","status":"completed","summary":summary, "output":output}),&mut runs,&events);
             let report = result.take().unwrap();
             assert_eq!(report.name, "Codex CLI · Review");
+            assert_eq!(report.step.as_ref().unwrap().id, "a");
             assert_eq!(
                 report.step.as_ref().unwrap().detail,
                 command["command"].as_str().unwrap()
