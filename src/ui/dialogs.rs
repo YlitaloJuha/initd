@@ -224,7 +224,7 @@ impl App {
             ctx.request_repaint();
         } else if self.dialog == Dialog::None {
             #[cfg(any(windows, target_os = "macos"))]
-            if matches!(dialog, Dialog::DiscardNote(_)) {
+            if matches!(dialog, Dialog::DiscardNote(_) | Dialog::Closing) {
                 ctx.request_repaint();
                 return;
             }

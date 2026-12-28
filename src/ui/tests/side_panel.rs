@@ -137,6 +137,79 @@ fn launcher_opens_the_keyboard_selection_instead_of_the_first_match() -> Result<
 }
 
 #[test]
+fn closing_a_note_keeps_the_first_edit_from_the_same_frame() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let size = [990, 650];
+    app.dock.launch(dock::Launch::Notes);
+    let out = settled(&mut app, &ctx, size, 0.);
+    click(&mut app, &ctx, size, label_pos(&out, "Write a note…"));
+    let mut events = typed("first words");
+    events.push(key_with(Key::W, true, command()));
+    frame_at_scale(&mut app, &ctx, size, 0.6, events, 1., command());
+    let out = settled(&mut app, &ctx, size, 1.);
+    let Dialog::DiscardNote(id) = app.dialog else {
+        panic!("The new note must wait for an explicit discard");
+    };
+    assert_eq!(app.dock.note(id), Some("first words"));
+    click(&mut app, &ctx, size, label_pos(&out, "Keep editing"));
+    assert_eq!(app.dock.note(id), Some("first words"));
+    Ok(())
+}
+
+#[test]
+fn quitting_checks_temporary_notes_even_in_another_session() -> Result<()> {
+    for parked in [false, true] {
+        let (_dir, mut app, ctx) = app()?;
+        let size = [990, 650];
+        app.dock.launch(dock::Launch::Notes);
+        let out = settled(&mut app, &ctx, size, 0.);
+        click(&mut app, &ctx, size, label_pos(&out, "Write a note…"));
+        let text = "A thought to review";
+        frame(&mut app, &ctx, size, 0.6, typed(text));
+        if parked {
+            app.dock.launch(dock::Launch::New);
+            settled(&mut app, &ctx, size, 1.);
+            app.new_chat(&ctx, false);
+            app.close_tab(&ctx, 0);
+            settled(&mut app, &ctx, size, 1.5);
+            assert_eq!(app.desk.active, 1);
+        }
+        let out = keys::close_with(&mut app, &ctx, vec![]);
+        assert!(
+            out.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .contains(&egui::ViewportCommand::CancelClose)
+        );
+        assert!(!app.ready_to_close && app.dialog == Dialog::Closing);
+        let out = settled(&mut app, &ctx, size, 2.);
+        label_pos(&out, "Discard unsaved edits and close");
+        click(&mut app, &ctx, size, label_pos(&out, "Review note"));
+        let out = settled(&mut app, &ctx, size, 3.);
+        assert!(app.dialog == Dialog::None && app.desk.active == 0);
+        label_pos(&out, text);
+        frame(&mut app, &ctx, size, 3.6, typed("!"));
+        assert!(app.dock.notes().any(|(_, words)| words.contains('!')));
+        assert!(app.desk.session().draft.text.is_empty());
+        keys::close_with(&mut app, &ctx, vec![]);
+        let out = settled(&mut app, &ctx, size, 4.);
+        click(
+            &mut app,
+            &ctx,
+            size,
+            label_pos(&out, "Discard unsaved edits and close"),
+        );
+        assert!(app.ready_to_close);
+        assert!(!std::fs::read_to_string(app.store.dir.join("sessions.json"))?.contains(text));
+    }
+    let (_dir, mut app, ctx) = app()?;
+    app.dock.launch(dock::Launch::Notes);
+    settled(&mut app, &ctx, [990, 650], 0.);
+    keys::close_with(&mut app, &ctx, vec![]);
+    assert!(app.ready_to_close, "An empty note needs no confirmation");
+    Ok(())
+}
+
+#[test]
 fn closing_notes_requires_explicit_discard_only_for_nonempty_tabs() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     ctx.enable_accesskit();

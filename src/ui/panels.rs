@@ -5,9 +5,11 @@ impl App {
         self.tab_keys(ctx);
         let keys = !self.covered();
         #[cfg(any(windows, target_os = "macos"))]
-        if keys {
-            self.dock.shortcuts(ctx, &mut self.dialog);
-        }
+        let close_note = if keys {
+            self.dock.shortcuts(ctx, &mut self.dialog)
+        } else {
+            None
+        };
         #[cfg(any(windows, target_os = "macos"))]
         let keys = keys && !terminal::focused(ctx) && !self.dock.writing(ctx);
         if keys && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::U)) {
@@ -106,6 +108,11 @@ impl App {
             let (visible, _) = self.dock.layout(sidebar, editor, self.hide_chat);
             self.tools(ctx, visible, editor);
             self.side_panel(ctx);
+            if let Some(id) = close_note
+                && self.dialog == Dialog::None
+            {
+                self.dock.close_note(id, &mut self.dialog);
+            }
             if self.desk.active != idx {
                 ctx.request_discard("Switched session");
                 return;

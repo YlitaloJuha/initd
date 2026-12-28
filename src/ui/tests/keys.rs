@@ -101,7 +101,11 @@ fn control_tab_goes_round_the_sessions_and_leaves_focus_alone() -> Result<()> {
     Ok(())
 }
 
-fn close_with(app: &mut App, ctx: &Context, events: Vec<egui::Event>) -> egui::FullOutput {
+pub(super) fn close_with(
+    app: &mut App,
+    ctx: &Context,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
     let mut input = egui::RawInput {
         time: Some(ctx.input(|i| i.time) + 0.1),
         events,

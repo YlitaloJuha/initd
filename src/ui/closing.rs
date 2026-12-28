@@ -58,6 +58,10 @@ impl App {
     }
 
     fn unsaved_edits(&self) -> bool {
+        #[cfg(any(windows, target_os = "macos"))]
+        if self.unsaved_notes().next().is_some() {
+            return true;
+        }
         self.dirty() || self.paint.editor.is_some()
     }
 
@@ -85,6 +89,10 @@ impl App {
     pub(super) fn closing_dialog(&mut self, ui: &mut Ui, ctx: &Context) {
         self.show_running_sessions(ui, ctx);
         if self.review_unsaved(ui, ctx) {
+            return;
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        if self.review_notes(ui, ctx) {
             return;
         }
         self.show_blocking_work(ui);
@@ -181,6 +189,7 @@ impl App {
             }
             if let Some((i, n)) = review {
                 self.dialog = Dialog::None;
+                self.dialog_return_focus = None;
                 if self.desk.active != i {
                     self.activate(ctx, i);
                 }
@@ -195,6 +204,51 @@ impl App {
         }
 
         false
+    }
+
+    /// Notes are temporary, including the ones in hidden sessions. Keep
+    /// their text in the dock and give the user a way back to each one.
+    #[cfg(any(windows, target_os = "macos"))]
+    fn unsaved_notes(&self) -> impl Iterator<Item = (usize, u64, &str)> {
+        (0..self.desk.sessions.len())
+            .filter_map(|i| {
+                let panel = if i == self.desk.active {
+                    &self.dock
+                } else {
+                    self.explorer.get(&i)?.parked.as_ref()?
+                };
+                Some((i, panel))
+            })
+            .flat_map(|(i, panel)| panel.notes().map(move |(id, text)| (i, id, text)))
+            .filter(|(_, _, text)| !text.is_empty())
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    fn review_notes(&mut self, ui: &mut Ui, ctx: &Context) -> bool {
+        let mut review = None;
+        for (n, (session, id, text)) in self.unsaved_notes().enumerate() {
+            if n == 0 {
+                section(ui, "Closing initd will discard these temporary notes");
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Review note").clicked() {
+                    review = Some((session, id));
+                }
+                let title = text.lines().next().unwrap_or_default();
+                let name = self.desk.sessions[session].name();
+                let caption = format!("{name} · {}", model::short(title, 60));
+                ui.add(egui::Label::new(caption).truncate());
+            });
+        }
+        let Some((i, id)) = review else { return false };
+        self.dialog = Dialog::None;
+        if self.desk.active != i {
+            self.activate(ctx, i);
+        }
+        self.focus_prompt = false;
+        self.dialog_return_focus = self.dock.show_note(id);
+        ctx.request_repaint();
+        true
     }
 
     fn show_blocking_work(&mut self, ui: &mut Ui) {
