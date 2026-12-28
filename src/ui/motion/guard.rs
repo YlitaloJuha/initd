@@ -86,7 +86,7 @@ const RULES: &[Rule] = &[
             ("settings.rs", 1),
             ("terminal/find.rs", 1),
             // How long a request has been in front.
-            ("chat.rs", 1),
+            ("chat/requests.rs", 1),
             // How long a button has been in the place of another.
             ("theme.rs", 1),
             // "Copied" for a moment.
