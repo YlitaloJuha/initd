@@ -117,21 +117,41 @@ enum Side {
     Copies,
 }
 
-fn clean(trees: &[Tree], from: &Path, to: &Path, side: Side) -> Result<()> {
-    let entries = || trees.iter().flat_map(|tree| &tree.entries);
-    let check = || -> Result<()> {
-        // Check the entire batch before removing the first file. Use only
-        // recorded names, never a recursive deletion of a published folder.
-        for entry in entries() {
-            let original = from.join(&entry.relative);
-            let copy = to.join(&entry.relative);
-            unchanged(&original, &entry.source, true)?;
-            unchanged(&copy, &entry.copy, true)?;
-            if !entry.source.is_dir() {
-                same_contents(&original, &copy, &entry.source)?;
-            }
+/// Compare the whole batch before removing anything. Opening each pair can
+/// dominate a move on a busy disk. Only this read-only pass runs concurrently.
+fn verify(trees: &[Tree], from: &Path, to: &Path) -> Result<()> {
+    let check = |entry: &Entry| {
+        let original = from.join(&entry.relative);
+        let copy = to.join(&entry.relative);
+        unchanged(&original, &entry.source, true)?;
+        unchanged(&copy, &entry.copy, true)?;
+        if !entry.source.is_dir() {
+            same_contents(&original, &copy, &entry.source)?;
         }
-        for entry in entries() {
+        Ok(())
+    };
+    let entries: Vec<_> = trees.iter().flat_map(|tree| &tree.entries).collect();
+    if entries.len() < 64 {
+        return entries.into_iter().try_for_each(check);
+    }
+    std::thread::scope(|scope| {
+        let mut readers = vec![];
+        for part in entries.chunks(entries.len().div_ceil(4)) {
+            let compare = move || part.iter().copied().try_for_each(check);
+            readers.push(std::thread::Builder::new().spawn_scoped(scope, compare)?);
+        }
+        for reader in readers {
+            reader.join().ok().context("File comparison stopped")??;
+        }
+        Ok(())
+    })
+}
+
+fn clean(trees: &[Tree], from: &Path, to: &Path, side: Side) -> Result<()> {
+    let check = || -> Result<()> {
+        verify(trees, from, to)?;
+        // Recheck each recorded name in order. Never recursively delete a published folder.
+        for entry in trees.iter().flat_map(|tree| &tree.entries) {
             let (base, before, other, after) = match side {
                 Side::Originals => (from, &entry.source, to, &entry.copy),
                 Side::Copies => (to, &entry.copy, from, &entry.source),
@@ -333,13 +353,15 @@ mod tests {
         fs::create_dir(&to)?;
         let mut stage = Staging::new(&to)?;
         let mut trees = Vec::new();
-        for name in ["first", "last"] {
-            fs::write(from.join(name), "original")?;
-            let tree = Tree::stage(&from, &mut stage, OsStr::new(name))?;
+        // The last file belongs to a different reader than the first.
+        for n in 0..100 {
+            let name = format!("file-{n}");
+            fs::write(from.join(&name), "original")?;
+            let tree = Tree::stage(&from, &mut stage, OsStr::new(&name))?;
             stage.publish(&tree.name, &to)?;
             trees.push(tree);
         }
-        let last = from.join("last");
+        let last = from.join("file-99");
         let when = fs::metadata(&last)?.modified()?;
         fs::write(&last, "modified")?;
         File::options()
@@ -347,9 +369,10 @@ mod tests {
             .open(&last)?
             .set_modified(when)?;
         assert!(clean(&trees, &from, &to, Side::Originals).is_err());
+        assert_eq!(names(&from)?.len(), trees.len());
         assert_eq!(fs::read_to_string(&last)?, "modified");
-        assert_eq!(fs::read_to_string(from.join("first"))?, "original");
-        assert_eq!(fs::read_to_string(to.join("last"))?, "original");
+        assert_eq!(fs::read_to_string(from.join("file-0"))?, "original");
+        assert_eq!(fs::read_to_string(to.join("file-99"))?, "original");
         Ok(())
     }
 

@@ -37,14 +37,13 @@ pub(crate) fn matches(path: &Path, expected: &[u8]) -> Result<bool> {
 
 /// Gives a new file what else belongs to the one that it will replace.
 pub(crate) fn dress(tmp: &File, path: &Path) -> Result<()> {
-    copy_metadata(tmp, path)?;
+    copy_metadata(tmp, &File::open(path)?)?;
     tmp.sync_all()?;
     Ok(())
 }
 
-pub(super) fn copy_metadata(_tmp: &File, path: &Path) -> Result<()> {
-    let source = File::open(path)?;
-    require_single_link(&source)?;
+pub(super) fn copy_metadata(_tmp: &File, source: &File) -> Result<()> {
+    require_single_link(source)?;
     #[cfg(target_os = "macos")]
     {
         use std::os::fd::AsRawFd;

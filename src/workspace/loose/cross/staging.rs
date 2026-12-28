@@ -44,12 +44,15 @@ impl Staging {
         target: &Path,
         source: &Metadata,
     ) -> Result<()> {
+        // Read bytes and metadata through the same handle. A rename must not
+        // mix one file's contents with another file's access controls.
+        let mut input = File::open(path)?;
         let mut file = File::create_new(target)?;
         self.created(target, false);
-        io::copy(&mut File::open(path)?, &mut file)?;
+        io::copy(&mut input, &mut file)?;
         file.set_modified(source.modified()?)?;
         file.set_permissions(source.permissions())?;
-        replace::copy_metadata(&file, path)?;
+        replace::copy_metadata(&file, &input)?;
         // On a Mac, flush the file here and wait for the physical device once
         // for the whole batch, after every name is in its final location.
         #[cfg(target_os = "macos")]
