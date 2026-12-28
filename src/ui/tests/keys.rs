@@ -102,6 +102,26 @@ fn control_tab_goes_round_the_sessions_and_leaves_focus_alone() -> Result<()> {
 }
 
 #[test]
+fn closing_in_the_same_frame_as_the_first_edit_keeps_that_edit() -> Result<()> {
+    let (dir, mut app, ctx) = super::find::opened(&[("a.txt", "old")])?;
+    // Closing Find puts the caret at the start of the document.
+    press(&mut app, &ctx, Key::F, command());
+    press(&mut app, &ctx, Key::Escape, Modifiers::NONE);
+    let t = ctx.input(|i| i.time);
+    let mut events = typed("new ");
+    events.push(key_with(Key::W, true, command()));
+    frame_at_scale(&mut app, &ctx, SIZE, t + 0.1, events, 1., command());
+    let out = render(&mut app, &ctx, SIZE, t + 0.2);
+    assert_eq!(names(&app), ["a.txt"]);
+    assert_eq!(app.explorer[&0].docs[0].text(), "new old");
+    assert_eq!(std::fs::read_to_string(dir.path().join("a.txt"))?, "old");
+    click(&mut app, &ctx, SIZE, label_pos(&out, "Keep editing"));
+    assert!(app.explorer[&0].docs[0].dirty());
+    assert_eq!(app.explorer[&0].close_dirty, None);
+    Ok(())
+}
+
+#[test]
 fn closed_files_and_tabs_come_back_and_unsaved_edits_are_asked_about() -> Result<()> {
     let (dir, mut app, ctx) = window()?;
     let reopen = command() | Modifiers::SHIFT;

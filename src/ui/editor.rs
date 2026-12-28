@@ -870,17 +870,15 @@ impl App {
         if saving || save {
             ex.close_dirty = None;
             close = false;
-        }
-        if close && doc.dirty() {
+        } else if close && doc.dirty() {
             ex.close_dirty = Some(i);
-            close = false;
         }
+        let mut discard = false;
         if ex.close_dirty == Some(i) {
+            close = false;
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(colors().warn, "Unsaved changes");
-                if ui.add(danger("Discard")).clicked() {
-                    close = true;
-                }
+                discard = ui.add(danger("Discard")).clicked();
                 if ui.button("Keep editing").clicked() {
                     ex.close_dirty = None;
                 }
@@ -1338,7 +1336,12 @@ impl App {
         } else {
             None
         };
-        if close {
+        // Text input and the close shortcut can arrive in the same frame.
+        // Decide only after the editor has applied all of this frame's edits.
+        if close && doc.dirty() {
+            ex.close_dirty = Some(i);
+            ui.ctx().request_repaint();
+        } else if close || discard {
             ex.pages.remove(&doc.path);
             ex.git_lines.remove(&doc.path);
             let path = ex.docs.remove(i).path;
