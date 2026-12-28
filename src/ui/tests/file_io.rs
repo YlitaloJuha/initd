@@ -40,6 +40,66 @@ fn a_slow_open_does_not_take_focus_back_from_the_last_link() -> Result<()> {
 }
 
 #[test]
+fn asking_for_the_same_file_twice_opens_the_latest_read_in_either_order() -> Result<()> {
+    for late in [false, true] {
+        let (dir, mut app, ctx) = app()?;
+        let root = model::normalise(dir.path())?;
+        app.desk.session_mut().folders = vec![root.clone()];
+        let file = root.join("file.rs");
+        fs::write(&file, "old")?;
+        app.open_file(&ctx, file.clone());
+        let first = reply(&app)?;
+        fs::write(&file, "new")?;
+        app.open_file(&ctx, file.clone());
+        let last = reply(&app)?;
+        let mut reads = [first, last];
+        if late {
+            reads.reverse();
+        }
+        for read in reads {
+            app.tx.send(read)?;
+        }
+        app.messages(&ctx);
+        let ex = &app.explorer[&0];
+        assert_eq!(ex.docs.len(), 1);
+        assert_eq!(ex.docs[ex.active.unwrap()].text(), "new");
+        assert_eq!(ex.recent_files, [file]);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_missing_second_file_does_not_leave_the_first_tab_inaccessible() -> Result<()> {
+    for late in [false, true] {
+        let (dir, mut app, ctx) = app()?;
+        let root = model::normalise(dir.path())?;
+        app.desk.session_mut().folders = vec![root.clone()];
+        let file = root.join("file.rs");
+        fs::write(&file, "valid")?;
+        app.hide_editor = true;
+        app.open_file(&ctx, file.clone());
+        let first = reply(&app)?;
+        app.open_file(&ctx, root.join("missing.rs"));
+        let last = reply(&app)?;
+        let mut reads = [first, last];
+        if late {
+            reads.reverse();
+        }
+        for read in reads {
+            app.tx.send(read)?;
+        }
+        app.messages(&ctx);
+        let ex = &app.explorer[&0];
+        assert_eq!(ex.docs.len(), 1);
+        assert_eq!(ex.active, Some(0));
+        assert_eq!(ex.docs[0].path, file);
+        assert!(!app.hide_editor);
+        assert!(app.notice.contains("missing.rs"), "{}", app.notice);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_late_open_cannot_reopen_a_closed_tab_or_redirect_another_tab() -> Result<()> {
     let (_dir, mut app, ctx) = find::opened(&[("a.rs", "one\ntwo"), ("b.rs", "alpha\nbeta")])?;
     let path = app.explorer[&0].docs[0].path.clone();

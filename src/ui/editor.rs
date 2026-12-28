@@ -211,7 +211,7 @@ impl App {
         if saving || save {
             ex.close_dirty = None;
             close = false;
-        } else if close && doc.dirty() {
+        } else if close && (doc.dirty() || pages.paste.is_some()) {
             ex.close_dirty = Some(i);
         }
         let mut discard = false;
@@ -555,7 +555,7 @@ impl App {
         };
         // Text input and the close shortcut can arrive in the same frame.
         // Decide only after the editor has applied all of this frame's edits.
-        if close && doc.dirty() {
+        if close && (doc.dirty() || pages.paste.is_some()) {
             ex.close_dirty = Some(i);
             ui.ctx().request_repaint();
         } else if close || discard {

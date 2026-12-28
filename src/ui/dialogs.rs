@@ -693,7 +693,7 @@ impl App {
                         let Some(ex) = self.explorer.get(&i) else {
                             continue;
                         };
-                        for (n, doc) in ex.docs.iter().enumerate().filter(|(_, d)| d.dirty()) {
+                        for (n, doc) in ex.docs.iter().enumerate().filter(|(_, d)| ex.unsaved(d)) {
                             ui.horizontal(|ui| {
                                 let name = format!("{} · {}", file_name(&doc.path), session.name());
                                 ui.allocate_ui(

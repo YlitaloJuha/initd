@@ -990,6 +990,41 @@ mod tests {
     }
 
     #[test]
+    fn a_paste_in_progress_belongs_to_the_open_file_even_before_its_text_changes() -> Result<()> {
+        let (_dir, path, mut app, ctx) = setup("Picture")?;
+        frame(&ctx, &mut app, vec![]);
+        app.can_switch_checkout()?;
+        let (send, wait) = mpsc::channel();
+        let ex = app.explorer.get_mut(&0).unwrap();
+        let pages = ex.pages.get_mut(&path).unwrap();
+        pages.paste = Some(Paste::start(
+            &ctx,
+            pages.edit_id(0, &path),
+            ex.docs[0].text(),
+            &path,
+            &app.desk.session().folders,
+            move || Ok(wait.recv()?),
+        ));
+        assert!(!ex.docs[0].dirty());
+        let root = path.parent().unwrap();
+        app.remove_folder(&ctx, root);
+        assert_eq!(app.desk.session().folders, [root]);
+        assert!(app.dirty());
+        assert!(app.can_switch_checkout().is_err());
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.editor(ui, true, true));
+        });
+        assert_eq!(app.explorer[&0].close_dirty, Some(0));
+        send.send(image::RgbaImage::new(2, 2))?;
+        wait_while(&ctx, &mut app, |app| {
+            app.explorer[&0].pages[&path].paste.is_some()
+        });
+        assert!(app.explorer[&0].docs[0].text().contains("![Image](image-"));
+        assert_eq!(std::fs::read_to_string(path)?, "Picture");
+        Ok(())
+    }
+
+    #[test]
     fn saving_waits_for_a_pasted_image_and_typing_wins_over_it() -> Result<()> {
         let (_dir, path, mut app, ctx) = setup("")?;
         frame(&ctx, &mut app, vec![]);

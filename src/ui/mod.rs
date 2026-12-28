@@ -1964,9 +1964,7 @@ impl App {
             && self.undoing.is_none()
     }
     fn dirty(&self) -> bool {
-        self.explorer
-            .values()
-            .any(|e| e.docs.iter().any(Document::dirty))
+        self.explorer.values().any(Explorer::has_unsaved)
     }
 }
 

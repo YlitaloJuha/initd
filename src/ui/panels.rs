@@ -266,7 +266,7 @@ impl App {
             || ex
                 .docs
                 .iter()
-                .any(|doc| doc.path.starts_with(root) && doc.dirty())
+                .any(|doc| doc.path.starts_with(root) && ex.unsaved(doc))
         {
             self.notice = "Save or close unsaved files before removing a folder.".into();
             return;

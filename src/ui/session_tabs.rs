@@ -154,8 +154,7 @@ impl App {
         if s.background.contains(&true) {
             states.push(("Background work", colors().good));
         }
-        let docs = self.explorer.get(&i).map_or(&[][..], |e| &e.docs);
-        if docs.iter().any(Document::dirty) {
+        if self.explorer.get(&i).is_some_and(Explorer::has_unsaved) {
             states.push((UNSAVED, colors().warn));
         }
         states
