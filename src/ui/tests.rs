@@ -972,18 +972,11 @@ fn a_local_scan_skips_conversations_that_a_session_has_since_cleared() -> Result
             });
             std::fs::write(chats.join(format!("{id}.jsonl")), row.to_string())?;
         }
-        let child = std::process::Command::new(std::env::current_exe()?)
-            .args([
-                "--exact",
-                "ui::tests::a_local_scan_skips_conversations_that_a_session_has_since_cleared",
-            ])
-            .env(CHILD, "1")
-            .env("CLAUDE_CONFIG_DIR", claude.path())
-            .output()?;
-        // A run that finds no test of this name also succeeds.
-        let said = String::from_utf8_lossy(&child.stdout);
-        assert!(said.contains("1 passed"), "{said}");
-        return Ok(());
+        return crate::test_support::check(
+            crate::test_support::this_test()?
+                .env(CHILD, "1")
+                .env("CLAUDE_CONFIG_DIR", claude.path()),
+        );
     }
     let (dir, mut app, ctx) = app()?;
     let (p, size) = (Provider::Claude, [1230, 690]);

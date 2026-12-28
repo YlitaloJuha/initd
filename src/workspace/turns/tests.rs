@@ -212,12 +212,17 @@ fn an_undo_that_is_cut_short_can_be_taken_back_and_repeated() -> Result<()> {
         "for n in $(seq 60); do echo Agent > $n; done; rm -r 0 y z; mkdir z; echo 2 | tee y z/two",
     )?;
     let after = p.files();
-    let mut again = Command::new(std::env::current_exe()?);
-    again.args([thread::current().name().unwrap(), "--exact"]);
+    let mut again = crate::test_support::this_test()?;
     again.env(JOB, format!("{id} {}", p.store.display()));
     let mut again = again.stdout(std::process::Stdio::null()).spawn()?;
+    let start = std::time::Instant::now();
     while !p.root.join("0/one").exists() {
         ensure!(again.try_wait()?.is_none(), "It ended by itself");
+        if start.elapsed() > Duration::from_secs(30) {
+            again.kill()?;
+            again.wait()?;
+            anyhow::bail!("Timed out waiting for the first file to be restored");
+        }
         thread::sleep(Duration::from_millis(1));
     }
     again.kill()?;

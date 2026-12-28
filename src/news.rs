@@ -492,17 +492,11 @@ mod tests {
                 "#!/bin/sh\ncase \"$*\" in *--etag-compare*) ;; *) echo '{\"latest\":\"2.0.0\"}' ;; esac\n",
             )?;
             std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755))?;
-            let run = std::process::Command::new(std::env::current_exe()?)
-                .args([
-                    "--exact",
-                    "news::tests::a_tag_kept_from_an_earlier_run_does_not_hide_the_versions",
-                ])
-                .env(CHILD, "1")
-                .env("PATH", bin.path())
-                .output()?;
-            let report = String::from_utf8_lossy(&run.stdout);
-            assert!(report.contains(" 1 passed;"), "{report}");
-            return Ok(());
+            return crate::test_support::check(
+                crate::test_support::this_test()?
+                    .env(CHILD, "1")
+                    .env("PATH", bin.path()),
+            );
         }
         let cache = tempfile::tempdir()?;
         for held in [false, false, true] {

@@ -545,12 +545,7 @@ pub(crate) mod tests {
             std::process::exit(73);
         }
         let (temp, profile, source) = fixture()?;
-        let test = concat!(
-            module_path!(),
-            "::crash_after_git_add_before_session_save_recovers_checkout"
-        );
-        let status = std::process::Command::new(std::env::current_exe()?)
-            .args(["--exact", test.strip_prefix("initd::").unwrap_or(test)])
+        let status = crate::test_support::this_test()?
             .env(CHILD, normalise(temp.path())?)
             .status()?;
         assert_eq!(status.code(), Some(73));

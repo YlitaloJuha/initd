@@ -12,6 +12,8 @@ mod process;
 mod provider;
 pub mod sleep;
 mod store;
+#[cfg(test)]
+mod test_support;
 mod text;
 mod ui;
 mod usage;
