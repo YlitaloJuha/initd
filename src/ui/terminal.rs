@@ -223,6 +223,15 @@ fn run(
         _hooks = failure::configure(&mut command, &tag);
     }
     command.cwd(cwd);
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+        // A GUI launch can still inherit "ignore Ctrl+C" from a process
+        // group. Restore normal delivery before PowerShell inherits it too.
+        // SAFETY: a null handler changes only the process flag. No function
+        // pointer is registered or removed.
+        unsafe { SetConsoleCtrlHandler(None, 0) };
+    }
     let mut child = pair.slave.spawn_command(command)?;
     drop(pair.slave);
     #[cfg(windows)]
@@ -1416,6 +1425,21 @@ mod tests {
     #[cfg(windows)]
     #[ignore = "Starts Windows PowerShell under ConPTY without loading any profile"]
     fn powershell_round_trip() {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP;
+
+        // A launcher such as Git Bash can pass down an ignored Ctrl+C. Start
+        // a separate group so this case is also exercised from PowerShell.
+        const CHILD: &str = "INITD_TERMINAL_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let mut command = crate::test_support::this_test().unwrap();
+            command
+                .arg("--ignored")
+                .env(CHILD, "1")
+                .creation_flags(CREATE_NEW_PROCESS_GROUP);
+            crate::test_support::check(&mut command).unwrap();
+            return;
+        }
         let mut size = PtySize::default();
         let mut shell = Shell::start(&Context::default(), std::env::temp_dir(), size, None);
         let slow_start = crate::process::hosted_windows_arm64();
@@ -1428,6 +1452,7 @@ mod tests {
             };
         let mut sent = false;
         let mut interrupted = false;
+        let mut checking = false;
         while Instant::now() < until {
             shell.exit = shell.finished.try_recv().ok();
             let text = shell.screen.lock().unwrap().screen().contents();
@@ -1443,12 +1468,22 @@ mod tests {
                     .unwrap();
                 sent = true;
             }
-            if !interrupted && text.contains("6297") {
+            if !interrupted && text.lines().any(|line| line.trim() == "6297") {
                 assert!(sent);
                 shell.input.try_send(vec![3]).unwrap();
                 interrupted = true;
             }
-            if interrupted && text.matches("PS ").count() >= 2 {
+            if interrupted
+                && !checking
+                && text.lines().filter(|l| l.starts_with("PS ")).count() >= 2
+            {
+                shell
+                    .input
+                    .try_send(b"Write-Output (173 * 31)\r".to_vec())
+                    .unwrap();
+                checking = true;
+            }
+            if checking && text.lines().any(|line| line.trim() == "5363") {
                 drop(shell.resize);
                 assert_eq!(
                     shell.finished.recv_timeout(Duration::from_secs(3)).unwrap(),
