@@ -3,6 +3,7 @@ mod chooser;
 mod compact;
 mod draft;
 mod queue;
+mod recipients;
 mod requests;
 use super::*;
 use crate::model::{format_token_limit, token_count};
@@ -713,36 +714,8 @@ impl App {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing = egui::vec2(2., 3.);
                 let width = ui.available_width();
-                let target=model::addressed(&s.draft.text).map(|(p,_)|p);
-                if s.draft.group.as_ref().is_some_and(|(p,_)|Some(*p)!=target){s.draft.group=None;}
-                let peer=crate::coordination::invited(&s.draft.text,target.unwrap_or(s.order.primary()));
-                if target.is_some() || peer.is_some() || self.setup.info.iter().all(|info|info.signed_in) {
-                    ui.horizontal_wrapped(|ui|{
-                        ui.spacing_mut().item_spacing.x=6.;
-
-                        for who in BOTH {
-                            let name=format!("@{}",who.name());
-                            let ink=if peer.is_some() || target==Some(who){colors().fg}else{colors().muted};
-                            if chrome::tinted(ui,Some(Icon::route(Route::Single(who))),&name,ink,false,FontId::proportional(12.5))
-                                .on_hover_text(format!("Ask {} directly. Mention the other in your question to invite both. Preview before sending.",who.name())).clicked(){
-                                if target==Some(who){
-                                    s.draft.text=model::addressed(&s.draft.text).unwrap().1.to_owned();
-                                    s.draft.group=None;
-                                }else{s.draft.address(who,None);}
-                                s.suggestion=None;
-                                focus_end(ctx,idx);
-                                changed=true;
-                            }
-                        }
-                        if let Some(q)=peer{
-                            let caption=if width>410. { format!("{} + {} · Shares chat text",model::other(q).name(),q.name()) }else{"Both · Shares chat".into()};
-                            ui.label(label(&caption)).on_hover_text("Both accounts receive this question and can retrieve earlier chat text. Attachments go to the first provider only.");
-                        }else if let Some(to)=model::addressed(&s.draft.text).map(|(p,_)|p){
-                            if s.draft.text.trim_start().len()>to.name().len()+1 {s.order.route=Route::Single(to);}
-                            if width>410. {ui.label(label(if s.draft.group.is_some(){"Includes chat text"}else{"Recent chat text"}));}
-                        }else if width>490. {ui.label(label("Mention one or both"));}
-                    });
-                }
+                let both_signed_in = self.setup.info.iter().all(|info| info.signed_in);
+                changed |= recipients::show(ui, s, idx, width, both_signed_in);
                 let p = s.order.route.provider();
                 let i = p as usize;
                 let freehand = self.desk.freehand_models[i].contains(&s.order.profiles[i].model);
@@ -825,7 +798,7 @@ impl App {
                 let edit = draft_field(ui, &mut s.draft.text, session_id, chat_size, hint, 5);
                 if edit.changed() {
                     s.suggestion = None;
-                    if let Some((to,_))=model::addressed(&s.draft.text) && s.draft.text.trim_start().len()>to.name().len()+1 {s.order.route=Route::Single(to);}
+                    recipients::sync(s);
                 }
                 let command = model::command(&s.draft.text, s.order.route);
                 let clear_now = clear_held && command == Command::Clear;
@@ -1076,14 +1049,15 @@ impl App {
         if compact && let Err(e) = self.compact(ctx) {
             self.notice = e.to_string();
         }
-        if !stop
-            && keys
-            && let Some(n) = queue.steer
-        {
+        // Stop wins even if a queue shortcut arrived in the same frame.
+        if stop {
+            return;
+        }
+        if keys && let Some(n) = queue.steer {
             if let Err(e) = self.steer_input(Some(n)) {
                 self.notice = e.to_string();
             }
-        } else if steer && !stop {
+        } else if steer {
             if let Err(e) = self.steer_now() {
                 self.notice = e.to_string();
             }
