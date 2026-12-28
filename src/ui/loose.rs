@@ -49,7 +49,7 @@ impl App {
         let folders = &self.desk.session().folders;
         if let Some(dir) = folders.iter().find(|dir| loose::is(dir)) {
             // Someone may have tidied up behind the back of initd.
-            std::fs::create_dir_all(dir)?;
+            loose::prepare(&self.store.dir, dir)?;
         }
         if !folders.is_empty() {
             return Ok(false);
@@ -180,6 +180,7 @@ impl App {
         let s = self.desk.session();
         let from = s.folders.iter().find(|dir| loose::is(dir));
         let from = from.context("This chat has a folder already.")?.clone();
+        loose::check_profile(&self.store.dir, &from)?;
         ensure!(
             !self.undoing(&s.folders),
             "Wait until the changes are undone."
