@@ -101,6 +101,8 @@ sh scripts/prove-test.sh a_bare_at_sign HEAD~1
 
 The first argument selects tests by name. The second is the commit to compare with, or the last commit if you leave it out. The script runs the current tests on the current code and on the code of that commit. **Proved** means that the same set of tests passed now and all failed before. Check the failure reason it prints, because a test can also fail over something else. A filter that runs different tests in the two revisions, an interrupted run or a build failure gives no proof. The script works in a temporary copy and leaves your files and Git alone.
 
+Keep regression tests in a test file, a top-level `#[cfg(test)]` module or a top-level `#[test]` function. The script stops when it finds a test it cannot separate from changed production code.
+
 With a local T3 Code checkout, run `INITD_T3_SOURCE=/path/to/t3code sh scripts/check-rust.sh --t3` to replay the [selected public recordings](../provider-compatibility.md#replay-the-recordings). This test reads JSON and runs the Rust adapters offline.
 
 ### Signed-in chat tests
