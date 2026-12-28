@@ -549,6 +549,35 @@ mod harness_probe {
     }
 
     #[test]
+    fn snapshot_only_messages_follow_turn_order() -> Result<()> {
+        let progress =
+            json!({"id":"c","type":"agentMessage","phase":"commentary","text":"Checking"});
+        let plan = json!({"id":"p","type":"plan","text":"Run the tests"});
+        let items = json!([progress, plan, answer("f", "All passed")]);
+        let expected = "Checking\n\nRun the tests\n\nAll passed";
+        assert_eq!(
+            codex_frames(&[], "completed", items.clone())?.body,
+            expected
+        );
+
+        // The snapshot includes messages already delivered individually.
+        let first = [("item/completed", json!({"item":progress}))];
+        assert_eq!(
+            codex_frames(&first, "completed", items.clone())?.body,
+            expected
+        );
+        let last = [
+            ("item/started", json!({"item":answer("f", "")})),
+            (
+                "item/agentMessage/delta",
+                json!({"itemId":"f","delta":"All"}),
+            ),
+        ];
+        assert_eq!(codex_frames(&last, "completed", items)?.body, expected);
+        Ok(())
+    }
+
+    #[test]
     fn a_late_abandoned_draft_cannot_follow_a_confirmed_answer() -> Result<()> {
         let progress =
             json!({"type":"agentMessage","id":"c","phase":"commentary","text":"Checking"});
