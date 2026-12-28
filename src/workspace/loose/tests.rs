@@ -94,6 +94,9 @@ fn to_another_disk_the_copy_is_complete_before_the_original_goes() -> Result<()>
 fn keep_files_on_a_second_volume() -> Result<()> {
     let home = tempfile::tempdir()?;
     let dir = filled(home.path())?;
+    #[cfg(target_os = "macos")]
+    let (volume, _lock) = crate::test_support::lock_test_volume()?;
+    #[cfg(not(target_os = "macos"))]
     let volume = std::env::var_os("INITD_TEST_VOLUME").context("Missing INITD_TEST_VOLUME")?;
     let dest = tempfile::tempdir_in(volume)?;
     let to = normalise(dest.path())?;

@@ -291,17 +291,17 @@ fn autosave_exit_before_publication_preserves_last_durable_draft() -> Result<()>
 }
 
 #[cfg(target_os = "macos")]
-fn disposable_volume() -> Result<PathBuf> {
+fn disposable_volume() -> Result<(PathBuf, File)> {
     use std::os::unix::fs::MetadataExt;
     const MIB: u64 = 1 << 20;
-    let volume = PathBuf::from(std::env::var("INITD_TEST_VOLUME")?).canonicalize()?;
+    let (volume, lock) = crate::test_support::lock_test_volume()?;
     assert_ne!(
         volume.metadata()?.dev(),
         volume.parent().unwrap().metadata()?.dev()
     );
     assert!(fs2::total_space(&volume)? <= 128 * MIB);
     assert!(fs2::available_space(&volume)? >= 80 * MIB);
-    Ok(volume)
+    Ok((volume, lock))
 }
 
 #[cfg(target_os = "macos")]
@@ -309,7 +309,7 @@ fn disposable_volume() -> Result<PathBuf> {
 #[ignore = "requires INITD_TEST_VOLUME pointing to an empty disposable 96 MiB disk image"]
 fn autosave_disk_full_preserves_both_indexes_and_retries() -> Result<()> {
     const MIB: u64 = 1 << 20;
-    let volume = disposable_volume()?;
+    let (volume, _lock) = disposable_volume()?;
     let base = tempfile::tempdir_in(&volume)?;
     let profile = base.path().join("profile");
     fs::create_dir(&profile)?;
@@ -326,9 +326,9 @@ fn autosave_disk_full_preserves_both_indexes_and_retries() -> Result<()> {
         ))
     };
     let before = indexes()?;
-    let filler = base.path().join("fill");
+    let mut filler = File::create_new(base.path().join("fill"))?;
     let size = fs2::available_space(&volume)? - 2 * MIB;
-    fs::write(&filler, vec![1; size as usize])?;
+    std::io::copy(&mut std::io::repeat(1).take(size), &mut filler)?;
     // Fail first while writing the new index, then copying the old one.
     for draft in ["b".repeat(5 * MIB as usize), "retry".into()] {
         desk.session_mut().draft.text = draft;
@@ -341,7 +341,8 @@ fn autosave_disk_full_preserves_both_indexes_and_retries() -> Result<()> {
         );
         assert!(indexes()? == before);
     }
-    fs::remove_file(filler)?;
+    // Unlinking alone leaves the blocks allocated if another reader has the file open.
+    filler.set_len(0)?;
     assert!(fs2::available_space(&volume)? > 8 * MIB);
     store.start(&mut desk, || {})?;
     store.finish(&mut desk)?;
@@ -356,7 +357,7 @@ fn autosave_disk_full_preserves_both_indexes_and_retries() -> Result<()> {
 #[test]
 #[ignore = "requires INITD_TEST_VOLUME pointing to an empty disposable 96 MiB disk image"]
 fn disk_full_at_index_replacement_recovers_a_complete_snapshot() -> Result<()> {
-    let volume = disposable_volume()?;
+    let (volume, _lock) = disposable_volume()?;
     let base = tempfile::tempdir_in(&volume)?;
     let profile = base.path().join("profile");
     let (mut store, mut desk) = Store::open(profile.clone())?;
@@ -369,17 +370,15 @@ fn disk_full_at_index_replacement_recovers_a_complete_snapshot() -> Result<()> {
     desk.session_mut().draft.text = "after".into();
     store.start(&mut desk, || {})?;
     entered.recv_timeout(std::time::Duration::from_secs(120))?;
-    let filler = base.path().join("fill");
-    let mut file = File::create(&filler)?;
-    let error = std::io::copy(&mut std::io::repeat(0x55).take(129 << 20), &mut file).unwrap_err();
+    let mut filler = File::create_new(base.path().join("fill"))?;
+    let error = std::io::copy(&mut std::io::repeat(0x55).take(129 << 20), &mut filler).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
-    drop(file);
     // One block can be left, which no file gets.
     assert!(fs2::available_space(&volume)? <= 4096);
     resume.send(())?;
     // A metadata-only rename may still succeed on a full filesystem.
     let result = store.finish(&mut desk);
-    fs::remove_file(filler)?;
+    filler.set_len(0)?;
     eprintln!("Replacement on full volume: {result:?}");
     assert_eq!(fs::read(profile.join("sessions.previous.json"))?, before);
     let expected = match result {
