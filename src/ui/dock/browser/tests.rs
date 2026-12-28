@@ -213,15 +213,21 @@ fn an_agent_cannot_open_a_closed_site_from_another_one() {
 #[test]
 fn what_was_read_is_checked_again_before_it_is_handed_over() {
     let mut tab = Tab::on("https://check-again.test/");
-    let page = || Event::Script(2, Ok(json!({"text":"hello"}).to_string()));
     let asked = tab.allow(Task::Inspect);
     tab.check("2");
-    // The Windows rule closes a page with an empty field at once.
-    if cfg!(windows) {
-        assert!(asked.answer().is_err());
-        return;
-    }
-    tab.send(page());
+    // On Windows even an empty password field stops this request. Retry on
+    // a clean page to exercise delivery and the second check there too.
+    let asked = if cfg!(windows) {
+        assert!(asked.answer().unwrap_err().contains("password field"));
+        let next = tab.allow(Task::Inspect);
+        tab.check("0");
+        next
+    } else {
+        asked
+    };
+    assert_eq!(tab.step(), "act");
+    tab.script(json!({"text":"hello"}));
+    assert_eq!(tab.step(), "check again");
     assert!(asked.waiting());
     tab.check("0");
     assert!(asked.answer().unwrap().contains("hello"));
@@ -1020,12 +1026,7 @@ fn a_page_cannot_add_anything_to_what_an_agent_reads() {
 
 #[test]
 fn a_picture_shows_no_frame_of_a_site_that_the_agent_may_not_read() {
-    // The Windows rule already refuses a picture with any frame of another site.
-    if cfg!(windows) {
-        return;
-    }
     let closed = "https://frame-closed.test";
-    let other = "https://frame-other.test:8443";
     let frame = |at: &str| Event::Framed(format!("{at}/page?x"));
     shared::lock(site(closed), false);
     for mode in ["manual", "bypassPermissions"] {
@@ -1051,12 +1052,49 @@ fn a_picture_shows_no_frame_of_a_site_that_the_agent_may_not_read() {
             tab.browser.cancel();
             tab.open("https://frame-around.test/next");
             tab.send(CLEAN);
-            let _asked = tab.allow(Task::Screenshot);
+            let asked = tab.allow(Task::Screenshot);
             tab.check("0");
             assert_eq!(tab.step(), "act");
+            tab.send(Event::Screenshot(tab.browser.serial, Ok(vec![1])));
+            tab.check("0");
+            assert_eq!(asked.answer().unwrap(), "AQ==");
         }
     }
+    shared::let_in_again(&site(closed), true);
+}
 
+#[cfg(windows)]
+#[test]
+fn a_visible_foreign_frame_stops_a_windows_picture_even_after_capture() {
+    // The page can report another frame before its address is known.
+    for mode in ["manual", "bypassPermissions"] {
+        for late in [false, true] {
+            let mut tab = Tab::mode("https://frame-strict.test/", Provider::Claude, mode);
+            let asked = tab.allow(Task::Screenshot);
+            if late {
+                tab.check("0");
+                assert_eq!(tab.step(), "act");
+                tab.send(Event::Screenshot(tab.browser.serial, Ok(vec![1])));
+                assert_eq!(tab.step(), "check again");
+                assert!(asked.waiting());
+            }
+            tab.check("4");
+            let error = asked.answer().unwrap_err();
+            assert!(
+                error.contains("frame of another site"),
+                "{mode} {late}: {error}"
+            );
+            assert_eq!(tab.step(), "none");
+            assert!(tab.questions.is_empty());
+        }
+    }
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_picture_needs_approval_for_the_other_sites_it_actually_shows() {
+    let other = "https://frame-other.test:8443";
+    let frame = |at: &str| Event::Framed(format!("{at}/page?x"));
     let address = "https://frame-asks.test/";
     let mut tab = Tab::on(address);
     access::allow(&tab.session, tab.provider, Place::of(address).unwrap());
@@ -1109,7 +1147,6 @@ fn a_picture_shows_no_frame_of_a_site_that_the_agent_may_not_read() {
     shot(&mut tab);
     tab.check("4");
     assert!(asked.answer().is_ok());
-    shared::let_in_again(&site(closed), true);
 }
 
 #[test]
