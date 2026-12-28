@@ -359,7 +359,6 @@ fn tap(
     frame(app, ctx, size, t + 0.14, release)
 }
 /// Does this while no result of background work is taken in, however slow the machine is.
-#[cfg(unix)]
 fn before_news<T>(app: &mut App, work: impl FnOnce(&mut App) -> T) -> T {
     let (_, nothing) = std::sync::mpsc::channel();
     let news = std::mem::replace(&mut app.rx, nothing);

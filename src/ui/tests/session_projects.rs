@@ -1185,18 +1185,17 @@ fn a_refresh_keeps_open_folders_and_lights_up_what_is_new() -> Result<()> {
     click(&mut app, &ctx, SIZE, label_pos(&out, "src"));
     ready(&mut app);
     let out = settled(&mut app, &ctx, SIZE, 1.);
-    label_pos(&out, "cart.rs");
+    let rows = |out: &egui::FullOutput| ["src", "cart.rs"].map(|name| label_pos(out, name));
+    let before = rows(&out);
     assert!(lit(&out).is_empty());
 
     fs::write(src.join("total.rs"), "total")?;
-    let out = click(
-        &mut app,
-        &ctx,
-        SIZE,
-        button_pos(&out, "Refresh folders and changes"),
-    );
-    // Neither the list nor the lines below the button move while it reads.
-    assert!(shows(&out, "cart.rs") && !shows(&out, "Reading folders…"));
+    let refresh = button_pos(&out, "Refresh folders and changes");
+    let out = before_news(&mut app, |app| click(app, &ctx, SIZE, refresh));
+    // The chat can show "Reading folders…" at the same time. Check the
+    // positions of the folder and its visible file in the sidebar itself.
+    assert!(app.explorer[&0].loading);
+    assert_eq!(rows(&out), before);
     ready(&mut app);
     let now = ctx.input(|i| i.time);
     let out = render(&mut app, &ctx, SIZE, now + 0.01);
