@@ -164,11 +164,19 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
 
 /// The code of a file without comments and without the tests at its end.
 fn code(text: &str) -> String {
+    let text = text.replace("\r\n", "\n");
     let text = text.split("\n#[cfg(test)]\nmod tests {").next().unwrap();
     text.lines()
         .filter(|line| !line.trim_start().starts_with("//"))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[test]
+fn tests_and_comments_are_excluded_with_either_line_ending() {
+    let source = "// Spinner\nshow()\n#[cfg(test)]\nmod tests {\nSpinner\n}";
+    assert_eq!(code(source), "show()");
+    assert_eq!(code(&source.replace('\n', "\r\n")), "show()");
 }
 
 #[test]
