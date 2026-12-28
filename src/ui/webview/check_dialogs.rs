@@ -67,6 +67,7 @@ impl Lab {
 pub(super) fn run(lab: &mut Lab, dir: &Path, ctx: &eframe::egui::Context) -> Result<()> {
     messages(lab).context("messages")?;
     ways_out(lab, dir, ctx).context("ways_out")?;
+    changed_destination(lab).context("navigation after a close request")?;
     leaving(lab).context("leaving")?;
     files(lab, dir).context("files")?;
     sign_in(lab).context("sign_in")?;
@@ -308,6 +309,57 @@ fn ways_out(lab: &mut Lab, dir: &Path, ctx: &eframe::egui::Context) -> Result<()
     lab.asked("a tab that closes")?;
     lab.view = kept;
     lab.rest(Duration::from_millis(300));
+    Ok(())
+}
+
+/// An earlier close must not be delivered to a new navigation. Exercise both
+/// a pending reply from WebKit and an answer waiting for the UI to poll it.
+fn changed_destination(lab: &mut Lab) -> Result<()> {
+    for (filled, queued) in [(false, false), (true, false), (false, true)] {
+        lab.open("ask/text")?;
+        if filled {
+            lab.type_name()?;
+        } else {
+            lab.view.used();
+        }
+        ensure!(!lab.view.may_close(), "expected an asynchronous close");
+        if queued {
+            let end = Instant::now() + LONG;
+            let events = &lab.view.delegate.ivars().events;
+            while !events.borrow().iter().any(|e| matches!(e, Event::Close)) {
+                ensure!(Instant::now() < end, "no close to supersede");
+                turn();
+            }
+        }
+        let next = format!("http://127.0.0.1:{}/second", lab.port);
+        lab.view.navigate(&next);
+        let dialog = lab.wait("the latest navigation", LONG, |event| match event {
+            Event::Dialog(d) => Some(Ok(Some(d.clone()))),
+            Event::Opened(address) if address == &next => Some(Ok(None)),
+            Event::Close => Some(Err(anyhow::anyhow!(
+                "a superseded close reached the new navigation (queued: {queued})"
+            ))),
+            _ => None,
+        })??;
+        if filled {
+            let dialog = dialog.context("left without asking about the edit")?;
+            ensure!(
+                dialog.ask == Ask::Leave { closes: false },
+                "stale close dialog: {dialog:?}"
+            );
+            lab.view.answer(dialog.id, Said::No);
+            ensure!(
+                lab.page("return document.getElementById('name').value")? == "\"hello\"",
+                "the edit was lost"
+            );
+            lab.page("document.getElementById('name').value = ''")?;
+        } else {
+            ensure!(dialog.is_none(), "unexpected question");
+            lab.wait("the end of the new navigation", LONG, |event| {
+                matches!(event, Event::Loading(false)).then_some(())
+            })?;
+        }
+    }
     Ok(())
 }
 

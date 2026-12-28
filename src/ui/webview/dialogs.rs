@@ -106,6 +106,8 @@ fn pointer<T>(value: Option<&T>) -> *mut T {
 #[derive(Default)]
 pub(super) struct Dialogs {
     open: RefCell<VecDeque<Open>>,
+    /// Which beforeunload replies still belong to this page and action.
+    revision: Cell<u64>,
     /// Messages since the page opened, and whether the user wants no more.
     count: Cell<usize>,
     quiet: Cell<bool>,
@@ -164,6 +166,13 @@ impl State {
 
     /// Says no to everything that is open. Without an answer the page stays.
     pub(super) fn settle(&self) {
+        // A close can still be waiting for JavaScript, or the UI may not
+        // have received its answer yet. A new action supersedes both.
+        let revision = &self.dialogs.revision;
+        revision.set(revision.get().wrapping_add(1));
+        self.events
+            .borrow_mut()
+            .retain(|e| !matches!(e, Event::Close));
         loop {
             let id = self.dialogs.open.borrow().front().map(|open| open.id);
             let Some(id) = id else { return };
@@ -222,14 +231,23 @@ fn leaves(page: &str, to: &str) -> bool {
 
 /// Asks the page whether it has something unsaved, in the way that browsers do.
 /// A page that does not answer in time has nothing to say.
-fn objects(view: &WKWebView, world: &WKContentWorld, then: impl FnOnce(bool) + 'static) {
+fn objects(view: &WKWebView, state: &Rc<State>, then: impl FnOnce(&Rc<State>, bool) + 'static) {
     const PATIENCE: f64 = 1.;
     let script = ns_string!(
         "(() => { const e = document.createEvent('BeforeUnloadEvent'); \
          e.initEvent('beforeunload', false, true); window.dispatchEvent(e); \
          return e.defaultPrevented || !!e.returnValue ? 'stay' : 'go' })()"
     );
-    let then = Rc::new(RefCell::new(Some(then)));
+    let revision = state.dialogs.revision.get();
+    let weak = Rc::downgrade(state);
+    let current = move |stay| {
+        if let Some(state) = weak.upgrade()
+            && state.dialogs.revision.get() == revision
+        {
+            then(&state, stay);
+        }
+    };
+    let then = Rc::new(RefCell::new(Some(current)));
     let once = then.clone();
     let answered = RcBlock::new(move |value: *mut AnyObject, _: *mut NSError| {
         // SAFETY: WebKit passes a live object or nothing.
@@ -250,7 +268,7 @@ fn objects(view: &WKWebView, world: &WKContentWorld, then: impl FnOnce(bool) + '
         view.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
             script,
             None,
-            world,
+            &state.world,
             Some(&answered),
         );
         NSTimer::scheduledTimerWithTimeInterval_repeats_block(PATIENCE, false, &late);
@@ -315,9 +333,7 @@ impl Delegate {
             state.dialogs.leaving.set(asked);
             return;
         }
-        let weak = Rc::downgrade(state);
-        objects(&view, &self.ivars().world, move |stay| {
-            let Some(state) = weak.upgrade() else { return };
+        objects(&view, state, move |state, stay| {
             if stay {
                 state.ask(
                     Ask::Leave { closes: false },
@@ -492,11 +508,9 @@ impl WebView {
         if !state.used.get() {
             return true;
         }
-        let weak = Rc::downgrade(state);
-        objects(&self.view, &self.world, move |stay| {
-            let Some(state) = weak.upgrade() else { return };
+        objects(&self.view, state, move |state, stay| {
             let page = state.page.borrow().clone();
-            let weak = weak.clone();
+            let weak = Rc::downgrade(state);
             let close = move |yes: bool| {
                 if yes && let Some(state) = weak.upgrade() {
                     state.send(Event::Close);
