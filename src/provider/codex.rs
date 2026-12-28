@@ -95,10 +95,7 @@ fn query(exe: &Path, seconds: u64, method: &str, params: Value) -> Result<Value>
 }
 
 pub fn skills(info: &Installation, root: &Path) -> Result<Vec<String>> {
-    ensure!(
-        info.fingerprint.is_some() && info.fingerprint == process::fingerprint(&info.exe),
-        "Check Codex again in Providers"
-    );
+    ensure!(info.unchanged(), "Check Codex again in Providers");
     let result = query(&info.exe, 12, "skills/list", json!({"cwds":[root]}))?;
     Ok(skill_names(&result))
 }

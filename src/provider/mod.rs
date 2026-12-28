@@ -42,6 +42,10 @@ pub struct Installation {
     pub notice: String,
 }
 impl Installation {
+    pub(crate) fn unchanged(&self) -> bool {
+        self.fingerprint.is_some() && self.fingerprint == process::fingerprint(&self.exe)
+    }
+
     pub fn bundled(&self) -> bool {
         self.exe.to_string_lossy().contains(".app/Contents/")
             || self
@@ -54,21 +58,28 @@ pub fn inspect(p: Provider, exe: PathBuf) -> Result<Installation> {
     let dir = tempfile::tempdir()?;
     let cancel = AtomicBool::new(false);
     let mut info = setup::probe(p, exe, dir.path(), &cancel)?;
+    let check = |info: &Installation| -> Result<()> {
+        ensure!(
+            info.unchanged(),
+            "{} CLI changed during the check. Check again in Providers.",
+            p.name()
+        );
+        Ok(())
+    };
+    // Each command may trigger a self-update. Stop before invoking its successor.
+    check(&info)?;
     info.signed_in = setup::signed_in(p, &info.exe, dir.path(), &cancel).unwrap_or_else(|e| {
         info.notice = e.to_string();
         false
     });
+    check(&info)?;
     if info.signed_in {
         info.models = discover(p, &info.exe, &mut info.commands, || false).unwrap_or_else(|e| {
             info.notice = format!("Model list unavailable · {e}");
             vec![]
         });
+        check(&info)?;
     }
-    ensure!(
-        info.fingerprint == process::fingerprint(&info.exe),
-        "{} CLI changed during the check. Check again in Providers.",
-        p.name()
-    );
     Ok(info)
 }
 
@@ -171,9 +182,7 @@ pub fn update(p: Provider, installation: &Installation) -> Result<String> {
 fn run_update(installation: &Installation, located: Option<&Path>) -> Result<String> {
     let exe = &installation.exe;
     ensure!(
-        located == Some(exe.as_path())
-            && installation.fingerprint.is_some()
-            && installation.fingerprint == process::fingerprint(exe),
+        located == Some(exe.as_path()) && installation.unchanged(),
         "CLI has changed. Check again."
     );
     ensure!(

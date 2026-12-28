@@ -125,6 +125,7 @@ fn retries_resume_at_the_installed_cli_and_never_treat_an_error_as_sign_out() ->
 fn a_cli_replaced_during_setup_is_not_used_until_checked_again() -> Result<()> {
     let p = Provider::Codex;
     for (signed_in, action, expected) in [
+        (false, "version", "version"),
         (false, "status", "version status"),
         (false, "login", "version status login"),
         (true, "status", "version status"),
@@ -132,7 +133,7 @@ fn a_cli_replaced_during_setup_is_not_used_until_checked_again() -> Result<()> {
     ] {
         let dir = fixture()?;
         let root = dir.path();
-        let exe = installed(root, p)?;
+        installed(root, p)?;
         fs::write(root.join("approve"), "")?;
         if signed_in {
             fs::write(root.join("signed-in"), "")?;
@@ -143,10 +144,33 @@ fn a_cli_replaced_during_setup_is_not_used_until_checked_again() -> Result<()> {
             .expect("replaced CLI");
         assert!(error.to_string().contains("changed during setup"));
         assert_eq!(calls(root, p)?, expected);
-        if action == "models" {
-            let error = super::super::inspect(p, exe).err().expect("replaced CLI");
-            assert!(error.to_string().contains("changed during the check"));
-        }
+    }
+    Ok(())
+}
+
+#[test]
+fn inspection_stops_at_the_command_that_replaces_the_cli() -> Result<()> {
+    let p = Provider::Codex;
+    for (action, expected) in [
+        ("status", "version status"),
+        ("version", "version"),
+        ("models", "version status models"),
+    ] {
+        // A fresh installation for each check. In particular, never rename
+        // over another copy of a recently running Windows executable.
+        let dir = fixture()?;
+        let root = dir.path();
+        let exe = installed(root, p)?;
+        fs::write(root.join("signed-in"), "")?;
+        fs::write(root.join(format!("update-{action}")), "")?;
+        let result = super::super::inspect(p, exe.clone());
+        assert_eq!(calls(root, p)?, expected, "updated during {action}");
+        assert_eq!(
+            exe.metadata()?.len(),
+            root.join("previous").metadata()?.len() + 1
+        );
+        let error = result.err().expect("replaced CLI");
+        assert!(error.to_string().contains("changed during the check"));
     }
     Ok(())
 }
