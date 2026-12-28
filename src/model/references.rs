@@ -1,5 +1,6 @@
 //! Editable file references shared by the composer, history and document conversion.
 use super::*;
+use std::{borrow::Cow, ops::Range};
 
 /// What a prompt calls a file or folder in the working folders.
 pub fn name_in(path: &Path, roots: &[PathBuf]) -> Result<String> {
@@ -34,19 +35,63 @@ pub(crate) fn code_path(name: &str) -> String {
     }
 }
 
+/// A path as people see and type it, with the same separator on every system.
+pub(crate) fn display_path(path: &Path) -> Cow<'_, str> {
+    let text = path.to_string_lossy();
+    if cfg!(windows) {
+        text.replace('\\', "/").into()
+    } else {
+        text
+    }
+}
+
+pub(crate) fn at_name<'a>(path: &'a Path, roots: &[PathBuf]) -> Option<Cow<'a, str>> {
+    let (n, relative) = roots
+        .iter()
+        .enumerate()
+        .find_map(|(i, r)| path.strip_prefix(r).ok().map(|p| (i, p)))?;
+    let display = display_path(if n == 0 { relative } else { path });
+    (!display.contains(['\n', '\r', '"'])).then_some(display)
+}
+
+pub(crate) fn at_reference(path: &Path, roots: &[PathBuf]) -> Option<String> {
+    let display = at_name(path, roots)?;
+    let word = format!("@{display}");
+    Some(
+        if display.contains(char::is_whitespace)
+            || display.contains('`')
+            || addressed(&word).is_some()
+            || BOTH
+                .into_iter()
+                .any(|p| crate::coordination::mentions(&word, p))
+        {
+            format!("@\"{display}\"")
+        } else {
+            word
+        },
+    )
+}
+
 // An edited @report.pdf.bak no longer names @report.pdf. Backtick paths
 // have their own end delimiter and can be followed by other text.
-fn included(text: &str, reference: &str) -> bool {
-    if !reference.starts_with('@') {
-        return text.contains(reference);
-    }
-    text.match_indices(reference).any(|(i, _)| {
-        let before = text[..i].chars().next_back();
-        let after = text[i + reference.len()..]
-            .trim_start_matches(['.', ',', ':', ';', '!', '?', ')', ']']);
-        before.is_none_or(char::is_whitespace)
-            && after.chars().next().is_none_or(char::is_whitespace)
+fn occurrences<'a>(text: &'a str, reference: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
+    text.match_indices(reference).filter_map(move |(start, _)| {
+        let end = start + reference.len();
+        if reference.starts_with('@') {
+            let before = text[..start].chars().next_back();
+            let after = text[end..].trim_start_matches(['.', ',', ':', ';', '!', '?', ')', ']']);
+            if !before.is_none_or(char::is_whitespace)
+                || !after.chars().next().is_none_or(char::is_whitespace)
+            {
+                return None;
+            }
+        }
+        (end > start).then_some(start..end)
     })
+}
+
+fn included(text: &str, reference: &str) -> bool {
+    occurrences(text, reference).next().is_some()
 }
 
 // A restored prompt can contain relative or absolute references. Check the
@@ -61,11 +106,7 @@ pub(super) fn named(text: &str, file: &Path) -> Option<String> {
         .filter_map(|dir| file.strip_prefix(dir).ok());
     std::iter::once(file).chain(relatives).find_map(|path| {
         let name = path.to_str()?;
-        let visible = if cfg!(windows) {
-            name.replace('\\', "/")
-        } else {
-            name.to_owned()
-        };
+        let visible = display_path(path);
         [
             code_path(name),
             format!("@{visible}"),
@@ -83,6 +124,54 @@ impl Draft {
             .filter(|(reference, _)| included(&self.text, reference))
     }
 
+    // A worktree can have a different parent and a different name. Render
+    // the whole reference using the same rules as the original picker.
+    pub(crate) fn remap_references(
+        &mut self,
+        roots: &[PathBuf],
+        moved: impl Fn(&Path) -> Option<PathBuf>,
+    ) {
+        let mut edits = Vec::new();
+        for (index, (reference, path)) in self.references.iter_mut().enumerate() {
+            let Some(target) = moved(path) else { continue };
+            let absolute = || code_path(&target.to_string_lossy());
+            let updated = if reference.starts_with('@') {
+                at_reference(&target, roots).unwrap_or_else(absolute)
+            } else if reference.starts_with('`') {
+                if *reference == code_path(&path.to_string_lossy()) {
+                    absolute()
+                } else {
+                    name_in(&target, roots).map_or_else(|_| absolute(), |name| code_path(&name))
+                }
+            } else {
+                // Older saved drafts can have plain, user-written labels.
+                reference.clone()
+            };
+            *path = target;
+            if *reference != updated {
+                edits.extend(occurrences(&self.text, reference).map(|range| (range, index)));
+                *reference = updated;
+            }
+        }
+        // All offsets refer to the original draft. A new path must not be
+        // edited again if it happens to contain another old reference.
+        if edits.is_empty() {
+            return;
+        }
+        edits.sort_by_key(|(range, _)| (range.start, std::cmp::Reverse(range.end)));
+        let text = std::mem::take(&mut self.text);
+        let mut end = 0;
+        for (range, index) in edits {
+            if range.start < end {
+                continue;
+            }
+            self.text.push_str(&text[end..range.start]);
+            self.text.push_str(&self.references[index].0);
+            end = range.end;
+        }
+        self.text.push_str(&text[end..]);
+    }
+
     // Visible, editable references. The CLI sees exactly the text the user
     // approves, with no hidden file contents or routing instructions.
     pub fn mention(&mut self, path: &Path, roots: &[PathBuf]) -> Result<()> {
@@ -98,7 +187,14 @@ impl Draft {
         }
         self.text.push_str(&reference);
         self.text.push(' ');
-        self.references.push((reference, path));
+        self.track_reference(reference, path);
+    }
+
+    pub(crate) fn track_reference(&mut self, reference: String, path: PathBuf) {
+        let pair = (reference, path);
+        if !self.references.contains(&pair) {
+            self.references.push(pair);
+        }
     }
 
     pub fn inputs(&self) -> Vec<PathBuf> {

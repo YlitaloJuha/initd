@@ -281,6 +281,13 @@ impl App {
             .draft
             .references
             .retain(|(_, p)| !p.starts_with(&removed));
+        if n == 0
+            && let Some(first) = session.folders.first()
+        {
+            session.draft.remap_references(&session.folders, |path| {
+                path.starts_with(first).then(|| path.to_owned())
+            });
+        }
         self.refresh(ctx, idx);
         self.changed(ctx);
         ctx.request_discard("Updated session folders");

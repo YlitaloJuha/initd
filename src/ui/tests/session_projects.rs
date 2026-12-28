@@ -994,6 +994,55 @@ fn editor_keeps_active_tab_and_actions_visible_through_overflow() -> Result<()> 
 }
 
 #[test]
+fn removing_the_first_folder_rebases_a_reference_in_the_next_one() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let first = project(dir.path(), "notes")?;
+    let second = project(dir.path(), "shop")?;
+    let file = second.join("main.rs");
+    let s = app.desk.session_mut();
+    s.folders = vec![first.clone(), second];
+    s.draft.mention(&file, &s.folders)?;
+    s.draft.mention(&file, &s.folders)?;
+    app.remove_folder(&ctx, &first);
+    let s = app.desk.session();
+    assert_eq!(s.draft.text, "`main.rs` `main.rs` ");
+    assert_eq!(s.draft.references.len(), 1);
+    assert_eq!(s.draft.inputs(), [file]);
+    Ok(())
+}
+
+#[test]
+fn a_checkout_switch_updates_the_displayed_path_and_keeps_unrelated_text() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let notes = project(dir.path(), "notes")?;
+    let source = project(dir.path(), "shop")?;
+    let parent = dir.path().join("linked");
+    fs::create_dir(&parent)?;
+    let other = project(&parent, "cart review")?;
+    let before = source.join("main.rs");
+    let after = other.join("main.rs");
+    let old = vec![notes.clone(), source];
+    let new = vec![notes, other];
+    let s = app.desk.session_mut();
+    s.folders = old.clone();
+    let original = model::at_reference(&before, &s.folders).unwrap();
+    let unrelated = format!("{original}.bak");
+    s.draft.add_reference(original, before.clone());
+    s.draft.mention(&before, &s.folders)?;
+    s.draft.text.push_str(&unrelated);
+    let switched = trees::Outcome::Switched(s.id.clone(), old, new.clone());
+    app.tree_result(&ctx, Ok(switched));
+    let desk = saved(app)?;
+    let s = desk.session();
+    assert_eq!(s.folders, new);
+    let absolute = format!("@\"{}\"", rank::shown(&after));
+    let relative = format!("`{}`", Path::new("cart review").join("main.rs").display());
+    assert_eq!(s.draft.text, format!("{absolute} {relative} {unrelated}"));
+    assert_eq!(s.draft.inputs(), [after]);
+    Ok(())
+}
+
+#[test]
 fn existing_tab_switches_checkout_with_history_and_draft_intact() -> Result<()> {
     let (_dir, profile, source) = workspace::trees::tests::fixture()?;
     let mut app = open(profile.clone())?;
