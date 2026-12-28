@@ -1631,6 +1631,13 @@ impl App {
             }
             return;
         }
+        // The last edit and a native close can arrive in one batch. Let the
+        // focused editor apply it before checking dirty files and saving the
+        // draft. The input hook keeps actions such as Send out of this pass.
+        let last_edit = closing && self.free(ctx) && ctx.input(|i| !i.events.is_empty());
+        if last_edit {
+            self.frame(ctx);
+        }
         // A close must wait for durable publication. One save covers a due
         // one too, as a second would rotate away its backup.
         if !closing {
@@ -1649,8 +1656,10 @@ impl App {
             return;
         }
         let behind_dialog = (self.dialog == Dialog::None).then(|| ctx.memory(|m| m.focused()));
-        self.take_drop(ctx);
-        self.frame(ctx);
+        if !last_edit {
+            self.take_drop(ctx);
+            self.frame(ctx);
+        }
         if let Some(focus) = behind_dialog {
             if self.dialog != Dialog::None {
                 self.dialog_return_focus = focus;
@@ -1728,6 +1737,25 @@ pub(super) fn scroll_speed(input: &mut egui::RawInput, percent: u16) {
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, _ctx: &Context, raw_input: &mut egui::RawInput) {
+        if raw_input.viewport().close_requested() {
+            // Text already entered belongs to the current editor. A click
+            // or shortcut must not start work or act on a new close dialog.
+            raw_input.events.retain(|e| {
+                matches!(
+                    e,
+                    egui::Event::Text(_)
+                        | egui::Event::Paste(_)
+                        | egui::Event::Cut
+                        | egui::Event::Ime(_)
+                        | egui::Event::Key {
+                            key: Key::Backspace | Key::Delete,
+                            pressed: true,
+                            ..
+                        }
+                )
+            });
+            return;
+        }
         scroll_speed(raw_input, self.desk.appearance.scroll);
         // Taken out here, or a press would move the caret of the text below it.
         use egui::PointerButton::{Extra1, Extra2};

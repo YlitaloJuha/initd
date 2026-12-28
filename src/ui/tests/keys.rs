@@ -101,6 +101,85 @@ fn control_tab_goes_round_the_sessions_and_leaves_focus_alone() -> Result<()> {
     Ok(())
 }
 
+fn close_with(app: &mut App, ctx: &Context, events: Vec<egui::Event>) -> egui::FullOutput {
+    let mut input = egui::RawInput {
+        time: Some(ctx.input(|i| i.time) + 0.1),
+        events,
+        ..Default::default()
+    };
+    input
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .events
+        .push(egui::ViewportEvent::Close);
+    eframe::App::raw_input_hook(app, ctx, &mut input);
+    ctx.run(input, |ctx| app.render(ctx))
+}
+
+#[test]
+fn closing_the_window_includes_the_last_input_in_the_saved_draft() -> Result<()> {
+    for closing in [false, true] {
+        let (dir, mut app, ctx) = app()?;
+        let info = &mut app.setup.info[Provider::Claude as usize];
+        info.exe = dir.path().join("unused");
+        info.signed_in = true;
+        let session = app.desk.session_mut();
+        session.folders = vec![dir.path().to_owned()];
+        session.order.route = Route::Single(Provider::Claude);
+        settled(&mut app, &ctx, SIZE, 0.);
+        press(&mut app, &ctx, Key::L, command());
+        write(&mut app, &ctx, "earlier");
+        assert!(app.save_now());
+        let profile = app.store.dir.clone();
+        let before = std::fs::read(profile.join("sessions.json"))?;
+        app.save_at = Some(Instant::now());
+        let events = vec![
+            egui::Event::Paste(" and later".into()),
+            key_with(Key::Enter, true, Modifiers::CTRL),
+        ];
+        if !closing {
+            let t = ctx.input(|i| i.time);
+            frame(&mut app, &ctx, SIZE, t + 0.1, events);
+            assert_eq!(app.desk.session().queue[0].draft.text, "earlier and later");
+            continue;
+        }
+        let out = close_with(&mut app, &ctx, events);
+        assert!(
+            !out.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .contains(&egui::ViewportCommand::CancelClose)
+        );
+        assert!(app.ready_to_close);
+        drop(app);
+        assert_eq!(
+            std::fs::read(profile.join("sessions.previous.json"))?,
+            before
+        );
+        let (_store, desk) = Store::open(profile)?;
+        assert_eq!(desk.session().draft.text, "earlier and later");
+        assert!(desk.session().queue.is_empty() && desk.session().history.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn closing_the_window_in_the_same_frame_as_an_edit_leaves_it_for_review() -> Result<()> {
+    let (dir, mut app, ctx) = super::find::opened(&[("a.txt", "old")])?;
+    press(&mut app, &ctx, Key::F, command());
+    press(&mut app, &ctx, Key::Escape, Modifiers::NONE);
+    let out = close_with(&mut app, &ctx, typed("new "));
+    assert_eq!(app.explorer[&0].docs[0].text(), "new old");
+    assert!(
+        out.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .contains(&egui::ViewportCommand::CancelClose)
+    );
+    assert!(!app.ready_to_close && app.dialog == Dialog::Closing);
+    assert_eq!(std::fs::read_to_string(dir.path().join("a.txt"))?, "old");
+    Ok(())
+}
+
 #[test]
 fn closing_in_the_same_frame_as_the_first_edit_keeps_that_edit() -> Result<()> {
     let (dir, mut app, ctx) = super::find::opened(&[("a.txt", "old")])?;
