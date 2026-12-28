@@ -5,6 +5,9 @@ pub(super) fn write(files: &mut Files<'_>) -> Result<()> {
     let filter = files.names;
     let (dir, mut app, ctx) = app()?;
     let mut draw = renderer(ctx.clone(), files);
+    if let Some(set) = filter.and_then(variants::Set::selected) {
+        return set.draw(dir.path(), &mut app, &ctx, &mut draw);
+    }
     if filter.is_some_and(|s| s.starts_with("code-stats")) {
         app.dialog = Dialog::Stats;
         app.stats.show_code_usage();
@@ -185,101 +188,6 @@ export function total(cart: Cart) {
         }
         return Ok(());
     }
-    if filter.is_some_and(|v| v.starts_with("tabs-")) {
-        use crate::store::Scheme;
-        let titles = [
-            "Free shipping after a coupon drops the total below the threshold",
-            "Cart totals",
-            "Refunds",
-            "Release notes",
-            "Tea catalogue",
-            "Discount rules",
-        ];
-        app.desk.sessions.clear();
-        for title in titles {
-            let folders = vec![PathBuf::from("/Projects/storefront")];
-            let mut s = model::Session::new(folders, Route::Single(Provider::Claude));
-            s.title = title.into();
-            s.history = vec![
-                asked("You · Claude", format!("Check {title}.")),
-                Entry::output("Claude", "Shipping now uses the discounted subtotal."),
-            ];
-            app.desk.sessions.push(s);
-        }
-        app.desk.open_tabs = (0..titles.len()).collect();
-        questionnaire(&mut app, &ctx, Provider::Claude);
-        app.desk.active = 1;
-        running(&mut app, &ctx, Provider::Codex, working(), 12);
-        app.desk.sessions[2].unread = Some(false);
-        app.desk.sessions[2].background[0] = true;
-        app.desk.sessions[3].unread = Some(true);
-        let root = model::normalise(dir.path())?;
-        std::fs::write(root.join("rules.md"), "Free from 50")?;
-        let mut doc = Document::open(root.join("rules.md"), &[root])?;
-        doc.edit(|s| s.push('.'));
-        app.explorer.entry(4).or_default().docs.push(doc);
-        app.desk.active = 5;
-        app.tab = Tab::Sessions;
-        app.sidebar = true;
-        let schemes = [("dark", Scheme::Dark), ("light", Scheme::Light)];
-        for (name, scheme) in schemes {
-            app.desk.appearance.scheme = scheme;
-            app.dialog = Dialog::None;
-            draw(&mut app, &format!("tabs-{name}"), [1430, 640])?;
-            draw(&mut app, &format!("tabs-narrow-{name}"), [790, 570])?;
-            app.dialog = Dialog::Appearance;
-            draw(&mut app, &format!("tabs-setting-{name}"), [790, 900])?;
-        }
-        app.dialog = Dialog::None;
-        for (name, scheme) in schemes {
-            app.desk.appearance.scheme = scheme;
-            draw(&mut app, &format!("tabs-hover-{name}"), [1430, 640])?;
-        }
-        let ex = app.explorer.remove(&4).unwrap();
-        app.explorer.insert(5, ex).unwrap();
-        app.explorer.get_mut(&5).unwrap().active = Some(0);
-        app.closed = vec![(4, None)];
-        app.desk.open_tabs.remove(4);
-        for (name, scheme) in schemes {
-            app.desk.appearance.scheme = scheme;
-            draw(&mut app, &format!("shortcuts-tabs-{name}"), [1430, 640])?;
-            draw(
-                &mut app,
-                &format!("shortcuts-tabs-narrow-{name}"),
-                [790, 570],
-            )?;
-        }
-        return Ok(());
-    }
-    if filter.is_some_and(|v| v.starts_with("keys-")) {
-        use crate::store::Scheme;
-        let p = Provider::Claude;
-        app.desk.session_mut().draft.text = "Then update the shipping guide.".into();
-        for approval in [true, false] {
-            for (name, scheme) in [("dark", Scheme::Dark), ("light", Scheme::Light)] {
-                app.desk.appearance.scheme = scheme;
-                for (kind, size) in [("", [1130, 740]), ("small-", [790, 570])] {
-                    let what = if approval { "approval" } else { "question" };
-                    let name = format!("keys-{what}-{kind}{name}");
-                    questionnaire(&mut app, &ctx, p);
-                    draw(&mut app, &format!("unfocused-{name}"), size)?;
-                    let requests = &mut app.jobs.get_mut(&0).unwrap().sides[0].requests;
-                    if approval {
-                        let command = "cargo test --locked --manifest-path services/checkout/Cargo.toml --test cart_totals -- free_shipping_boundary mixed_currency_orders";
-                        let ask = &mut requests[0];
-                        ask.questions.clear();
-                        ask.detail = format!("Bash\n{{\n  \"command\": \"{command}\"\n}}");
-                        ask.action = "Allow once";
-                        ask.covers = Some(format!("Bash({command}:*)"));
-                    }
-                    app.focus_request = true;
-                    draw(&mut app, &name, size)?;
-                    draw(&mut app, &format!("shortcuts-{name}"), size)?;
-                }
-            }
-        }
-        return Ok(());
-    }
     if filter.is_some_and(|v| v.starts_with("jump-")) {
         return jump::shots(&mut draw);
     }
@@ -350,28 +258,6 @@ export function total(cart: Cart) {
     }
     if filter.is_some_and(|v| v.starts_with("text-")) {
         return find_text::shots(&mut app, dir.path(), &mut draw);
-    }
-    if filter.is_some_and(|v| v.starts_with("lines-")) {
-        use crate::store::Scheme::{Dark, Light};
-        let file = compose::scene(&mut app, dir.path())?;
-        for (theme, scheme) in [("dark", Dark), ("light", Light)] {
-            app.desk.appearance.scheme = scheme;
-            for (size, [w, h]) in [("", [1240, 800]), ("-small", [790, 570])] {
-                egui::Popup::close_all(&ctx);
-                app.desk.session_mut().draft.text.clear();
-                app.focus_prompt = true;
-                draw(&mut app, &format!("recall-{theme}{size}"), [w, h])?;
-                draw(&mut app, &format!("drop-{theme}{size}"), [w, h])?;
-                app.explorer.get_mut(&0).unwrap().jump = Some(crate::locations::Location {
-                    path: file.clone(),
-                    line: 3,
-                    column: 1,
-                });
-                app.desk.session_mut().draft.text = compose::QUOTE.into();
-                draw(&mut app, &format!("lines-{theme}{size}"), [w, h])?;
-            }
-        }
-        return Ok(());
     }
     #[cfg(unix)]
     if filter.is_some_and(|s| s.starts_with("notices")) {
