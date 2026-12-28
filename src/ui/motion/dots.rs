@@ -178,25 +178,40 @@ pub(in crate::ui) fn button(
     let id = ui.next_auto_id().with("pressed");
     let now = ui.input(|i| i.time);
     let pressed = ui.data(|d| d.get_temp::<f64>(id));
-    let recent = pressed.is_some_and(|at| now - at < PRESSED);
-    let sign = Sign::Load;
     // Under Reduce motion a click has nothing to add.
-    let hide = busy || (recent && on(ui.ctx()));
+    let left = pressed.map_or(0., |at| PRESSED - (now - at));
+    let left = if on(ui.ctx()) { left } else { 0. };
     let response = icon.button_or(ui, size, active, hint, |p, center| {
-        if !hide {
-            return false;
-        }
-        if recent {
-            paint(p, center, SIZE, sign);
+        if busy && waited(p, id, center, SIZE, Sign::Load) {
             return true;
         }
-        waited(p, id, center, SIZE, sign)
+        if left > 0. {
+            paint(p, center, SIZE, Sign::Load);
+            let wait = Duration::from_secs_f64(left + 0.001);
+            p.ctx().request_repaint_after(wait);
+        }
+        left > 0.
     });
     if response.clicked() {
         ui.data_mut(|d| d.insert_temp(id, now));
         ui.ctx().request_repaint();
     }
     response
+}
+
+/// The same for a button that opens something, so that a click alone shows no work.
+pub(in crate::ui) fn busy(
+    ui: &mut Ui,
+    icon: Icon,
+    size: f32,
+    active: bool,
+    busy: bool,
+    hint: &str,
+) -> egui::Response {
+    let id = ui.next_auto_id().with("busy");
+    icon.button_or(ui, size, active, hint, |p, center| {
+        busy && waited(p, id, center, SIZE, Sign::Load)
+    })
 }
 
 /// The sign in a place of its own, before the text that says what runs. The
@@ -489,5 +504,39 @@ mod tests {
         // Work that nobody asked for shows only when it takes long.
         assert!(!frame(3., true, vec![]) && !frame(3.2, true, vec![]));
         assert!(frame(3.4, true, vec![]) && !frame(3.5, false, vec![]));
+    }
+
+    #[test]
+    fn the_sign_does_not_stop_while_the_work_goes_on() {
+        let ctx = ready();
+        crate::ui::configure(&ctx);
+        let at = std::cell::Cell::new(Pos2::ZERO);
+        let frame = |time: f64, busy: bool, events: Vec<egui::Event>| {
+            let mut input = input(time, 1.);
+            input.events = events;
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let r = button(ui, Icon::Refresh, 26., false, busy, "Refresh");
+                    at.set(r.rect.center());
+                });
+            });
+            out.shapes.iter().any(|s| matches!(s.shape, Shape::Mesh(_)))
+        };
+        frame(1., false, vec![]);
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at.get(),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(
+            1.1,
+            false,
+            vec![egui::Event::PointerMoved(at.get()), press(true)],
+        );
+        frame(1.2, false, vec![press(false)]);
+        for n in 1..=14 {
+            assert!(frame(1.2 + f64::from(n) * 0.1, true, vec![]), "gap at {n}");
+        }
     }
 }

@@ -652,6 +652,9 @@ impl App {
     /// What Git does now in one of these folders. Agents wait for it.
     pub(in crate::ui) fn git_work(&self, folders: &[PathBuf]) -> Option<&'static str> {
         let here = |root: &PathBuf| folders.iter().any(|f| trees::overlap(f, root));
+        if self.keeping.iter().any(here) {
+            return Some("move");
+        }
         let mut commits = self.drafts.iter().filter(|(_, d)| d.running());
         let mut pushes = self.pushes.iter().filter(|(_, p)| p.running());
         if commits.any(|(root, _)| here(root)) {

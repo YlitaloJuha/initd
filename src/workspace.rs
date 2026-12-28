@@ -19,7 +19,7 @@ use crate::{model::normalise, process};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     ffi::{OsStr, OsString},
     fs,
     io::Write,
@@ -116,12 +116,10 @@ impl Workspace {
         let end = new.iter().rev().zip(before.iter().rev());
         let end = end.take_while(same).count();
         let (new, before) = (&new[..new.len() - end], &before[..before.len() - end]);
-        if new.len().max(before.len()) > 20 * most {
-            return vec![];
-        }
-        let before: BTreeSet<_> = before.iter().map(|p| p.as_os_str()).collect();
+        let before: HashSet<_> = before.iter().map(|p| p.as_os_str()).collect();
         let new = new.iter().filter(|p| !before.contains(p.as_os_str()));
-        let mut fresh: BTreeSet<_> = new.cloned().collect();
+        // One more than fits is enough to know that there are too many.
+        let mut fresh: BTreeSet<_> = new.take(most + 1).cloned().collect();
         for repo in &self.repos {
             let Some(was) = old.repos.iter().find(|r| r.root == repo.root) else {
                 continue;
@@ -886,6 +884,30 @@ else:
         }
         Ok(())
     }
+    #[test]
+    fn two_new_files_far_apart_light_up() {
+        let look = |extra: &[usize]| {
+            let mut files: Vec<PathBuf> = vec![];
+            for n in 0..6000 {
+                files.push(format!("/a/{n:05}").into());
+                if extra.contains(&n) {
+                    files.push(format!("/a/{n:05}new").into());
+                }
+            }
+            Workspace {
+                roots: vec!["/a".into()],
+                files,
+                ..Default::default()
+            }
+        };
+        let old = look(&[]);
+        assert_eq!(look(&[10, 20]).fresh(&old, 200).len(), 2);
+        assert_eq!(look(&[10, 5900]).fresh(&old, 200).len(), 2);
+        let mut cut = look(&[10]);
+        cut.files.truncate(6000);
+        assert_eq!(cut.fresh(&old, 200).len(), 1);
+    }
+
     #[test]
     fn only_new_files_and_other_git_states_are_fresh() {
         let files = |names: &[&str]| names.iter().map(|n| format!("/a/{n}").into()).collect();

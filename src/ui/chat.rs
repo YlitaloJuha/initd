@@ -1,7 +1,7 @@
 mod chooser;
 mod compact;
 mod context;
-pub(super) use context::id as context_id;
+pub(super) use context::{back as context_back, id as context_id};
 mod queue;
 use super::*;
 use crate::model::{format_token_limit, token_count};
@@ -844,7 +844,7 @@ impl App {
             "Open a folder or connect a provider.".to_owned()
         } else if empty {
             "Ask anything, or choose a folder in the Files sidebar.".to_string()
-        } else if ex.loading {
+        } else if ex.loading && ex.workspace.children.is_empty() {
             "Reading folders…".into()
         } else if s.folders.len() > 1 {
             format!("{} folders  ·  {changed} changed", s.folders.len())
@@ -1305,7 +1305,8 @@ impl App {
                 ui.spacing_mut().item_spacing = egui::vec2(2., 3.);
                 let width = ui.available_width();
                 let corner = ui.max_rect().right_top();
-                let corner = egui::Rect::from_min_size(corner - vec2(30., 0.), vec2(30., 30.));
+                // A little into the margin, so that it ends above the draft.
+                let corner = egui::Rect::from_min_size(corner - vec2(30., 4.), vec2(30., 30.));
                 self.focus_prompt |= info::button(ui, &mut self.info, corner);
                 // What starts beside the button leaves room for it.
                 let beside = |ui: &mut Ui| {
@@ -1422,6 +1423,8 @@ impl App {
                 beside(ui);
                 let edit = draft_field(ui, &mut s.draft.text, session_id, chat_size, hint, 5);
                 if edit.changed() {
+                    // It lies on the draft.
+                    egui::Popup::close_id(ctx, context::id());
                     s.suggestion = None;
                     if let Some((to,_))=model::addressed(&s.draft.text) && s.draft.text.trim_start().len()>to.name().len()+1 {s.order.route=Route::Single(to);}
                 }
@@ -1512,7 +1515,7 @@ impl App {
                         let code = &self.explorer[&idx].code;
                         let (on, busy) = (code.service.is_some(), code.starting().is_some());
                         let hint = code.index_hint();
-                        explore = dots::button(ui, Icon::CodeIndex, 30., on, busy, hint).clicked();
+                        explore = dots::busy(ui, Icon::CodeIndex, 30., on, busy, hint).clicked();
                         // Ctrl+Enter is the only way to queue. Say so only
                         // when Enter cannot send right away.
                         if clear_now && width >= 375. {

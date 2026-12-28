@@ -311,7 +311,11 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 1.;
                 if project_view && !empty {
                     let busy = self.explorer[&index].loading;
-                    let hint = "Refresh folders and changes";
+                    // The sign says it to the eye only.
+                    let hint = match busy {
+                        true => "Reading folders…",
+                        false => "Refresh folders and changes",
+                    };
                     if dots::button(ui, Icon::Refresh, 26., false, busy, hint).clicked() {
                         self.refresh(ctx, index);
                     }
@@ -556,6 +560,7 @@ impl App {
                         review: &mut review,
                         list: &mut list,
                         relist: &state.relist,
+                        unread: &state.unread,
                         flash: &state.flash,
                     };
                     if self.tab == Tab::Files {
@@ -993,16 +998,23 @@ struct Tree<'a> {
     new_in: Option<&'a mut Option<PathBuf>>,
     list: &'a mut Vec<PathBuf>,
     relist: &'a HashSet<PathBuf>,
+    unread: &'a HashSet<PathBuf>,
     flash: &'a motion::Flash,
 }
 impl Tree<'_> {
     fn folder(&mut self, ui: &mut Ui, dir: &Path, depth: usize) {
         let Some(nodes) = self.ws.children.get(dir) else {
+            if self.unread.contains(dir) {
+                ui.label(label("Cannot read this folder"));
+                return;
+            }
             self.list.push(dir.to_owned());
             dots::line(ui, Sign::Load, label("Loading…"));
             return;
         };
-        if self.relist.contains(dir) {
+        // The list of the folder above may no longer have it at all.
+        let above = dir.parent().is_some_and(|dir| self.relist.contains(dir));
+        if self.relist.contains(dir) && !above {
             self.list.push(dir.to_owned());
         }
         if nodes.is_empty() {

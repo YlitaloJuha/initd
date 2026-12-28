@@ -488,6 +488,7 @@ pub(super) fn show(
             (_, true) => "Queue paused",
             _ if s.staged || !hold.background => "",
             _ if hold.git == Some("commit") => "Waiting for the commit",
+            _ if hold.git == Some("move") => "Waiting for the files to move",
             _ if hold.git.is_some() => "Waiting for the push",
             _ if hold.undo => "Waiting for files to be put back",
             _ => "Waiting for background work",

@@ -46,12 +46,16 @@ impl App {
             // Sending says so.
             return Ok(false);
         }
-        let folders = &self.desk.session().folders;
-        if let Some(dir) = folders.iter().find(|dir| loose::is(dir)) {
-            // Someone may have tidied up behind the back of initd.
+        let s = self.desk.session_mut();
+        // Someone may have tidied up behind the back of initd.
+        if let Some(dir) = s.folders.iter().find(|dir| loose::is(dir) && !dir.exists()) {
             std::fs::create_dir_all(dir)?;
+            s.note(
+                "The temporary folder of this chat was gone. It has a new, empty one.",
+                true,
+            );
         }
-        if !folders.is_empty() {
+        if !s.folders.is_empty() {
             return Ok(false);
         }
         self.desk.session_mut().folders = vec![loose::create(&self.store.dir)?];
@@ -120,7 +124,13 @@ impl App {
         if !s.loose() || self.keeping.is_some() || self.can_move(i).is_err() {
             return None;
         }
-        let files = self.explorer[&i].workspace.files.len();
+        let files = self.explorer[&i].workspace.files.iter();
+        let own = |file: &&PathBuf| {
+            s.folders
+                .iter()
+                .any(|d| loose::is(d) && file.starts_with(d))
+        };
+        let files = files.filter(own).count();
         let id = egui::Id::new(("keep files later", &s.id));
         if files == 0 || ui.data(|d| d.get_temp(id).unwrap_or(false)) {
             return None;
@@ -184,7 +194,13 @@ impl App {
             !self.undoing(&s.folders),
             "Wait until the changes are undone."
         );
-        for i in self.sharers(&from) {
+        ensure!(
+            !(self.trees.busy
+                || (self.trees.owned.iter()).any(|t| trees::overlap(&t.source, &from))),
+            "A Git worktree was made from this folder. Merge and remove it first."
+        );
+        let sharers = self.sharers(&from);
+        for &i in &sharers {
             self.can_move(i)?;
         }
         let mut made = false;
@@ -202,13 +218,22 @@ impl App {
                 made = true;
             }
         }
-        let checked = model::folders(std::slice::from_ref(&to));
-        if made && checked.is_err() {
-            let _ = std::fs::remove_dir(&to);
-        }
-        let to = checked?.remove(0);
+        let to = match self.fits(&from, &to, &sharers) {
+            Ok(to) => to,
+            Err(e) => {
+                if made {
+                    let _ = std::fs::remove_dir(&to);
+                }
+                return Err(e);
+            }
+        };
         self.keeping = Some(from.clone());
         self.notice.clear();
+        // The changes of earlier replies stay with their files.
+        let replies = sharers.iter().flat_map(|&i| &self.desk.sessions[i].history);
+        let replies = replies.filter_map(|e| Some(e.changes.as_ref()?.id.clone()));
+        let replies: Vec<_> = replies.collect();
+        let store = self.changes_dir();
         self.background(ctx, move || {
             let moved = loose::keep(&from, &to).map_err(|e| {
                 if made {
@@ -216,9 +241,38 @@ impl App {
                 }
                 format!("{e:#}")
             });
+            if moved.is_ok() {
+                for id in replies {
+                    // Old copies may be gone, and then there is nothing to undo.
+                    let _ = crate::workspace::turns::relocate(&store, &id, &from, &to);
+                }
+            }
             Message::Kept(from, moved.map(|()| to))
         });
         Ok(())
+    }
+
+    /// Whether every chat could go on in the new folder. A sent message locks the folders, so
+    /// there would be no way to put it right later.
+    fn fits(&self, from: &Path, to: &Path, sharers: &[usize]) -> Result<PathBuf> {
+        let to = model::folders(&[to.to_owned()])?.remove(0);
+        ensure!(
+            !to.starts_with(model::normalise(&self.store.dir)?),
+            "Choose a folder outside of the data of initd."
+        );
+        for &i in sharers {
+            let s = &self.desk.sessions[i];
+            let others = s.folders.iter().filter(|dir| *dir != from && **dir != to);
+            for other in others {
+                ensure!(
+                    !trees::overlap(other, &to),
+                    "“{}” works in {} too. Choose that folder itself or one outside of it.",
+                    s.name(),
+                    file_name(other)
+                );
+            }
+        }
+        Ok(to)
     }
 
     pub(super) fn kept(&mut self, ctx: &Context, from: &Path, result: Reply<PathBuf>) {
@@ -231,13 +285,23 @@ impl App {
             }
         };
         let name = file_name(&to);
-        for i in self.sharers(from) {
+        let sharers = self.sharers(from);
+        for &i in &sharers {
+            if let Some(ex) = self.explorer.get_mut(&i) {
+                ex.follow(from, &to);
+            }
             let old = self.desk.sessions[i].folders.clone();
             let place = |dir: &PathBuf| if dir == from { to.clone() } else { dir.clone() };
             let new = old.iter().map(place).collect();
             let reset = self.relocate(ctx, i, &old, new);
             let s = &mut self.desk.sessions[i];
-            s.moved = Some(from.to_owned());
+            // The chat may have had this folder already.
+            let mut seen = HashSet::new();
+            s.folders.retain(|dir| seen.insert(dir.clone()));
+            s.moved = Some((from.to_owned(), to.clone()));
+            if s.history.is_empty() {
+                continue;
+            }
             let mut note = format!(
                 "The files are in {name} now. The next message starts a fresh provider conversation there, with the recent text of this chat."
             );
@@ -246,7 +310,21 @@ impl App {
             }
             s.note(note, false);
         }
-        self.focus_prompt = true;
+        let desk = &mut self.desk;
+        let commands = desk.commands.iter_mut().map(|c| &mut c.folder);
+        let templates = desk.session_templates.iter_mut();
+        let templates = templates.flat_map(|t| t.folders.iter_mut().chain(&mut t.worktrees));
+        for dir in commands.chain(templates).filter(|dir| *dir == from) {
+            dir.clone_from(&to);
+        }
+        // Pictures are looked up again, where they are now.
+        self.stacks = Default::default();
+        if sharers.contains(&self.desk.active)
+            && !self.covered()
+            && ctx.memory(|m| m.focused().is_none())
+        {
+            self.focus_prompt = true;
+        }
         self.save_now();
     }
 }

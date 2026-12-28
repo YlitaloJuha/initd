@@ -185,6 +185,8 @@ impl App {
         );
         self.can_switch_checkout()?;
         self.relocate(ctx, self.desk.active, &old, new);
+        self.dialog = Dialog::None;
+        self.hide_chat = false;
         self.desk.session_mut().note("Switched to a Git worktree. The next message starts a fresh provider conversation in the new checkout.",false);
         self.save_now();
         Ok(())
@@ -243,8 +245,6 @@ impl App {
             }
         }
         if i == self.desk.active {
-            self.dialog = Dialog::None;
-            self.hide_chat = false;
             #[cfg(any(windows, target_os = "macos"))]
             self.close_inline_html(ctx);
         }

@@ -1339,7 +1339,12 @@ impl App {
         let quoted = selected
             .filter(|_| add)
             .map(|range| quote(doc, pages, &range, &self.desk.session().folders));
-        let snapshot = if save && doc.dirty() && ex.saving.insert(doc.path.clone()) {
+        let leaving = |dir: &PathBuf| doc.path.starts_with(dir);
+        let leaving = self.keeping.as_ref().is_some_and(leaving);
+        if save && leaving {
+            self.notice = "Wait until the files of this chat have moved. Your text stays.".into();
+        }
+        let snapshot = if save && !leaving && doc.dirty() && ex.saving.insert(doc.path.clone()) {
             Some(doc.clone())
         } else {
             None

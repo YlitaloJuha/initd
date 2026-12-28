@@ -14,6 +14,12 @@ fn remaining(u: &model::Usage) -> Option<f32> {
     (limit > 0).then(|| limit.saturating_sub(used) as f32 / limit as f32)
 }
 
+/// Where the keyboard goes when this closes: the ring, if that is where it was. Asked once.
+pub(in crate::ui) fn back(ctx: &Context) -> Option<egui::Id> {
+    ctx.data_mut(|d| d.remove_temp::<Option<egui::Id>>(id()))
+        .flatten()
+}
+
 /// The ring that fills with what is left. As large as the buttons beside it.
 pub(super) fn button(ui: &mut Ui, u: &model::Usage) -> Rect {
     let expanded = Popup::is_id_open(ui.ctx(), id());
@@ -63,8 +69,13 @@ pub(super) fn button(ui: &mut Ui, u: &model::Usage) -> Rect {
             );
         }
     }
-    if art::named(resp, "Context use and compaction").clicked() {
+    let resp = art::named(resp, "Context use and compaction");
+    if resp.clicked() {
         Popup::toggle_id(ui.ctx(), id());
+        back(ui.ctx());
+        if !expanded && resp.has_focus() {
+            ui.data_mut(|d| d.insert_temp(id(), Some(resp.id)));
+        }
     }
     r
 }
@@ -148,7 +159,8 @@ fn contents(ui: &mut Ui, u: &model::Usage, has_thread: bool, profile: &mut model
             bar.x_range().shrink(8.),
             bar.center().y - 2.5..=bar.center().y + 2.5,
         );
-        ui.painter().rect_filled(bar, 2.5, c.select);
+        ui.painter()
+            .rect_filled(bar, 2.5, motion::slider::empty(&c));
         let used = bar.with_max_x(bar.left() + (bar.width() * (1. - left)).max(5.));
         let ink = if low { c.warn } else { c.control };
         ui.painter().rect_filled(used, 2.5, ink);
@@ -182,14 +194,15 @@ fn contents(ui: &mut Ui, u: &model::Usage, has_thread: bool, profile: &mut model
     // The line stays without a limit too, so that nothing moves when it is set.
     let line = row(ui, |ui| match &mut profile.compact {
         Some(limit) => {
-            ui.add(
+            let field = ui.add(
                 egui::DragValue::new(limit)
                     .range(100_000..=10_000_000)
                     .speed(1000)
                     .custom_formatter(|n, _| format_token_limit(n))
                     .custom_parser(parse_token_limit),
-            )
-            .tip(format!("{} tokens", stats::number(*limit)));
+            );
+            art::field_name(&field, "Compact at");
+            field.tip(format!("{} tokens", stats::number(*limit)));
         }
         None => drop(ui.label(label("Set by the provider").size(12.))),
     });
@@ -206,6 +219,7 @@ fn contents(ui: &mut Ui, u: &model::Usage, has_thread: bool, profile: &mut model
     ui.add_enabled_ui(has_thread, |ui| {
         chrome::menu_row(ui, Icon::TextQuote, "Compact now", None, false)
             .tip(hint)
+            .on_disabled_hover_text(hint)
             .clicked()
     })
     .inner

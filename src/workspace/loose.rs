@@ -1,9 +1,11 @@
 //! The folder of a chat that was started without one. It is kept with the data of initd, so that
 //! its files outlast a restart, until the person gives them a place of their own.
 use crate::model::normalise;
-use anyhow::{Context, Result, bail, ensure};
+#[cfg(not(unix))]
+use anyhow::bail;
+use anyhow::{Context, Result, anyhow, ensure};
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs, io,
     path::{Path, PathBuf},
 };
@@ -42,52 +44,130 @@ pub(crate) fn keep(from: &Path, to: &Path) -> Result<()> {
         !to.starts_with(from) && !from.starts_with(to),
         "Choose a folder outside of the temporary one."
     );
-    let names = fs::read_dir(from)?
-        .map(|entry| Ok(entry?.file_name()))
-        .collect::<io::Result<Vec<OsString>>>()?;
-    if let Some(name) = names
-        .iter()
-        .find(|name| fs::symlink_metadata(to.join(name)).is_ok())
-    {
-        bail!(
-            "{} is already in that folder. Nothing was moved.",
-            name.to_string_lossy()
-        );
-    }
-    for (n, name) in names.iter().enumerate() {
-        if let Err(e) = shift(&from.join(name), &to.join(name)) {
-            for name in names[..n].iter().rev() {
-                shift(&to.join(name), &from.join(name)).with_context(|| {
-                    format!("{} is in {} now", name.to_string_lossy(), to.display())
-                })?;
+    let mut moved: Vec<OsString> = vec![];
+    // Something may still write there, so look again until nothing is left.
+    for _ in 0..5 {
+        let names = names(from)?;
+        if names.is_empty() {
+            break;
+        }
+        for name in &names {
+            let result = match rename_new(&from.join(name), &to.join(name)) {
+                Err(e) if e.kind() == io::ErrorKind::CrossesDevices && moved.is_empty() => {
+                    across(from, to, &names)?;
+                    discard(from);
+                    return Ok(());
+                }
+                result => result.map_err(|e| refused(name, e)),
+            };
+            if let Err(e) = result {
+                back(&moved, to, from)?;
+                return Err(e);
             }
-            return Err(e).with_context(|| {
-                format!(
-                    "{} could not be moved. Nothing was moved",
-                    name.to_string_lossy()
-                )
-            });
+            moved.push(name.clone());
         }
     }
     discard(from);
     Ok(())
 }
 
-fn shift(from: &Path, to: &Path) -> Result<()> {
-    match fs::rename(from, to) {
-        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => across(from, to),
-        result => Ok(result?),
+fn names(dir: &Path) -> Result<Vec<OsString>> {
+    let names = fs::read_dir(dir)?.map(|entry| Ok(entry?.file_name()));
+    Ok(names.collect::<io::Result<_>>()?)
+}
+
+fn refused(name: &OsStr, e: io::Error) -> anyhow::Error {
+    let name = name.to_string_lossy();
+    if e.kind() == io::ErrorKind::AlreadyExists {
+        anyhow!("{name} is already in that folder. Nothing was moved.")
+    } else {
+        anyhow!(e).context(format!("{name} could not be moved. Nothing was moved"))
     }
 }
 
-/// To another disk. What is there already counts only once all of it is.
-fn across(from: &Path, to: &Path) -> Result<()> {
-    if let Err(e) = copy(from, to) {
-        remove(to);
-        return Err(e);
+fn back(names: &[OsString], from: &Path, to: &Path) -> Result<()> {
+    for name in names.iter().rev() {
+        rename_new(&from.join(name), &to.join(name)).with_context(|| {
+            let name = name.to_string_lossy();
+            format!(
+                "Not everything could be moved. {name} is in {}",
+                from.display()
+            )
+        })?;
     }
-    remove(from);
     Ok(())
+}
+
+/// To another disk. Everything is copied into a folder of its own there first, so that a copy
+/// that fails touches nothing else, and the originals go only once all of it has its place.
+fn across(from: &Path, to: &Path, names: &[OsString]) -> Result<()> {
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let copies = to.join(format!(".initd-{}", &id[..12]));
+    fs::create_dir(&copies)?;
+    let place = || {
+        for name in names {
+            let error = || {
+                let name = name.to_string_lossy();
+                format!("{name} could not be copied. Nothing was moved")
+            };
+            copy(&from.join(name), &copies.join(name)).with_context(error)?;
+        }
+        for (n, name) in names.iter().enumerate() {
+            if let Err(e) = rename_new(&copies.join(name), &to.join(name)) {
+                back(&names[..n], to, &copies)?;
+                return Err(refused(name, e));
+            }
+        }
+        Ok(())
+    };
+    let placed = place();
+    // Only copies are left in it, if anything.
+    let _ = fs::remove_dir_all(&copies);
+    placed?;
+    for name in names {
+        remove(&from.join(name));
+    }
+    Ok(())
+}
+
+/// Renames only if there is nothing with the new name yet, in one step where the system can.
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::{ffi::CString, os::unix::ffi::OsStrExt};
+        let [a, b] = [from, to].map(|path| CString::new(path.as_os_str().as_bytes()));
+        let (a, b) = (a?, b?);
+        // SAFETY: Both are strings that end with a zero and outlive the call.
+        if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_EXCL) } == 0 {
+            return Ok(());
+        }
+        let e = io::Error::last_os_error();
+        // Some disks from elsewhere cannot do this.
+        if !matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL)) {
+            return Err(e);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+        let wide =
+            |path: &Path| -> Vec<u16> { path.as_os_str().encode_wide().chain([0]).collect() };
+        let (a, b) = (wide(from), wide(to));
+        // Without a flag it neither replaces nor copies to another disk.
+        // SAFETY: Both are strings that end with a zero and outlive the call.
+        if unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), 0) } != 0 {
+            return Ok(());
+        }
+        Err(io::Error::last_os_error())
+    }
+    #[cfg(not(windows))]
+    {
+        if fs::symlink_metadata(to).is_ok() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        fs::rename(from, to)
+    }
 }
 
 fn remove(path: &Path) {
@@ -113,7 +193,11 @@ fn copy(from: &Path, to: &Path) -> Result<()> {
         fs::set_permissions(to, kind.permissions())?;
     } else {
         ensure!(kind.is_file(), "{} is not a file", from.display());
-        fs::copy(from, to)?;
+        let mut copy = fs::File::create_new(to)?;
+        io::copy(&mut fs::File::open(from)?, &mut copy)?;
+        copy.set_modified(kind.modified()?)?;
+        copy.sync_all()?;
+        fs::set_permissions(to, kind.permissions())?;
     }
     Ok(())
 }
@@ -170,31 +254,62 @@ mod tests {
     fn to_another_disk_the_copy_is_complete_before_the_original_goes() -> Result<()> {
         let home = tempfile::tempdir()?;
         let dir = filled(home.path())?;
-        let to = home.path().join("copy");
+        let to = home.path().join("disk");
+        fs::create_dir(&to)?;
+        fs::create_dir(to.join("src"))?;
+        fs::write(to.join("src/theirs"), "Mine")?;
+        // It came after the choice. What is there stays, and so do the originals.
+        let all = names(&dir)?;
+        let error = across(&dir, &to, &all).unwrap_err().to_string();
+        assert!(error.contains("src is already"), "{error}");
+        assert_eq!(fs::read_to_string(to.join("src/theirs"))?, "Mine");
+        assert_eq!(names(&to)?, ["src"]);
+        assert!(dir.join("src/app.py").is_file() && dir.join("notes.md").is_file());
+
+        fs::remove_dir_all(to.join("src"))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::{PermissionsExt, symlink};
             fs::set_permissions(dir.join("src/app.py"), fs::Permissions::from_mode(0o755))?;
             symlink("app.py", dir.join("src/link"))?;
         }
-        across(&dir.join("src"), &to)?;
-        assert!(!dir.join("src").exists());
-        assert_eq!(fs::read_to_string(to.join("app.py"))?, "print()");
+        across(&dir, &to, &all)?;
+        assert!(names(&dir)?.is_empty() && names(&to)?.len() == 2);
+        assert_eq!(fs::read_to_string(to.join("src/app.py"))?, "print()");
         #[cfg(unix)]
         {
             use std::os::unix::fs::{MetadataExt, PermissionsExt};
-            assert_eq!(fs::read_link(to.join("link"))?, Path::new("app.py"));
-            assert_eq!(fs::metadata(to.join("app.py"))?.mode() & 0o777, 0o755);
-            // One file that cannot be read keeps the original and leaves no copy.
-            let locked = to.join("locked");
+            assert_eq!(fs::read_link(to.join("src/link"))?, Path::new("app.py"));
+            assert_eq!(fs::metadata(to.join("src/app.py"))?.mode() & 0o777, 0o755);
+            // One file that cannot be read keeps the originals and leaves no copy.
+            let dir = filled(home.path())?;
+            let locked = dir.join("src/locked");
             fs::write(&locked, "x")?;
             fs::set_permissions(&locked, fs::Permissions::from_mode(0o000))?;
-            let again = home.path().join("again");
+            let other = home.path().join("other");
+            fs::create_dir(&other)?;
             if fs::read(&locked).is_err() {
-                assert!(across(&to, &again).is_err());
-                assert!(to.join("app.py").is_file() && !again.exists());
+                assert!(across(&dir, &other, &names(&dir)?).is_err());
+                assert!(dir.join("notes.md").is_file() && names(&other)?.is_empty());
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_name_that_is_taken_is_never_replaced() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let (a, b) = (home.path().join("a"), home.path().join("b"));
+        fs::write(&a, "a")?;
+        fs::write(&b, "b")?;
+        let error = rename_new(&a, &b).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&b)?, "b");
+        assert!(copy(&a, &b).is_err());
+        assert_eq!(fs::read_to_string(&b)?, "b");
+        fs::remove_file(&b)?;
+        rename_new(&a, &b)?;
+        assert_eq!(fs::read_to_string(&b)?, "a");
         Ok(())
     }
 }

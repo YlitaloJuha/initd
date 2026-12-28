@@ -815,6 +815,26 @@ pub(crate) fn open(store: &Path, id: &str) -> Result<Vec<Repo>> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
+/// The files of a reply are in another folder now, exactly as they were.
+pub(crate) fn relocate(store: &Path, id: &str, from: &Path, to: &Path) -> Result<()> {
+    let _busy = PUT_BACK.lock();
+    let mut repos = open(store, id)?;
+    let mut changed = false;
+    for repo in &mut repos {
+        if let Ok(rest) = repo.root.strip_prefix(from) {
+            repo.root = match rest.as_os_str().is_empty() {
+                true => to.to_owned(),
+                false => to.join(rest),
+            };
+            changed = true;
+        }
+    }
+    if changed {
+        save(&folder(store, id)?, &repos)?;
+    }
+    Ok(())
+}
+
 /// Every file with its repository, in the order they are listed.
 fn all(repos: &[Repo]) -> impl Iterator<Item = (&Repo, &File)> {
     repos
