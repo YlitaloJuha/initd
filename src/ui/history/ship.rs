@@ -459,6 +459,10 @@ impl App {
         if !push::offered() {
             return;
         }
+        if self.moving_in(std::slice::from_ref(&root)) {
+            self.notice = "Wait until the files of this chat have moved.".into();
+            return;
+        }
         let push = self.pushes.entry(root.clone()).or_default();
         if !push.running() {
             push.look = None;

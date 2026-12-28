@@ -253,8 +253,8 @@ impl App {
                 made = true;
             }
         }
-        let to = match self.fits(&from, &to, &sharers) {
-            Ok(to) => to,
+        let moving = match self.fits(&from, &to, &sharers) {
+            Ok(moving) => moving,
             Err(e) => {
                 if made {
                     let _ = std::fs::remove_dir(&to);
@@ -262,7 +262,8 @@ impl App {
                 return Err(e);
             }
         };
-        self.keeping = Some(Moving::new(&from, &to));
+        let to = moving.to.clone();
+        self.keeping = Some(moving);
         self.notice.clear();
         // The changes of earlier replies stay with their files.
         let replies = sharers.iter().flat_map(|&i| &self.desk.sessions[i].history);
@@ -289,7 +290,7 @@ impl App {
 
     /// Whether every chat could go on in the new folder. A sent message locks the folders, so
     /// there would be no way to put it right later.
-    fn fits(&self, from: &Path, to: &Path, sharers: &[usize]) -> Result<PathBuf> {
+    fn fits(&self, from: &Path, to: &Path, sharers: &[usize]) -> Result<Moving> {
         let to = model::folders(&[to.to_owned()])?.remove(0);
         ensure!(
             !to.starts_with(model::normalise(&self.store.dir)?),
@@ -298,6 +299,16 @@ impl App {
         if let Some(reason) = self.held_up(&to) {
             bail!("{reason}");
         }
+        // A request can outlive its dialog. Its answer looks up the original
+        // repository path and must arrive before kept() moves the push state.
+        let moving = Moving::new(from, &to);
+        ensure!(
+            !self
+                .pushes
+                .iter()
+                .any(|(root, push)| push.asking_host() && moving.affects(root)),
+            "Wait until the pull request check or creation has finished."
+        );
         for &i in sharers {
             let s = &self.desk.sessions[i];
             for root in s.folders.iter().filter(|dir| dir.starts_with(from)) {
@@ -316,7 +327,7 @@ impl App {
                 }
             }
         }
-        Ok(to)
+        Ok(moving)
     }
 
     pub(super) fn kept(&mut self, ctx: &Context, from: &Path, result: Reply<PathBuf>) {

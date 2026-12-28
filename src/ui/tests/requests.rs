@@ -154,26 +154,71 @@ fn the_tick_for_maintainers_is_off_at_first() -> Result<()> {
     Ok(())
 }
 
+/// Hold the real result until the test has exercised the app with a pending request.
+fn create_and_hold(app: &mut App, ctx: &Context) -> Result<Message> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let original = std::mem::replace(&mut app.tx, tx);
+    press(app, ctx, SIZE, "Create pull request");
+    app.tx = original;
+    loop {
+        match rx.recv_timeout(Duration::from_secs(30))? {
+            done @ Message::Requested(..) => return Ok(done),
+            other => app.tx.send(other)?,
+        }
+    }
+}
+
+#[test]
+fn a_move_waits_for_the_answer_about_a_pull_request_in_a_subfolder() -> Result<()> {
+    let (dir, shop, mut app, ctx) = pushed(GITHUB)?;
+    let temporary = crate::workspace::loose::create(&app.store.dir)?;
+    let repo = temporary.join("storefront");
+    fs::rename(shop.with_file_name("server"), temporary.join("server"))?;
+    fs::rename(&shop, &repo)?;
+    app.desk.session_mut().folders = vec![temporary.clone()];
+    app.refresh(&ctx, 0);
+    let head = fixture_git(&repo, &["rev-parse", "HEAD"])?;
+    let gh = gh(
+        &mut app,
+        dir.path(),
+        vec![(THERE, 0, json!([])), (MAKE, 0, pull("open", &head))],
+    )?;
+    app.open_push(&ctx, repo.clone());
+    wait_for(&mut app, &ctx, "Create pull request");
+    let answer = create_and_hold(&mut app, &ctx)?;
+    press(&mut app, &ctx, SIZE, "Close dialog");
+    assert!(app.pushes[&repo].asking_host() && !app.ready_to_exit());
+    let to = model::normalise(dir.path())?.join("kept");
+    let result = app.keep_in(&ctx, to.clone(), true);
+    wait_while(&mut app, &ctx, |app| app.keeping.is_some());
+    app.tx.send(answer)?;
+    app.messages(&ctx);
+    assert!(
+        app.ready_to_exit(),
+        "The answer must release the pending request"
+    );
+    assert!(result.unwrap_err().to_string().contains("request"));
+    assert!(repo.join(".git").exists() && !to.exists());
+    assert_eq!(sent(&gh).len(), 1);
+    app.keep_in(&ctx, to.clone(), true)?;
+    wait_while(&mut app, &ctx, |app| app.keeping.is_some());
+    assert!(to.join("storefront/.git").exists() && !temporary.exists());
+    assert!(!app.pushes[&to.join("storefront")].asking_host() && app.ready_to_exit());
+    Ok(())
+}
+
 #[test]
 fn an_answer_is_told_after_the_view_is_closed_and_the_window_waits_for_it() -> Result<()> {
     let (dir, shop, mut app, ctx) = pushed(GITHUB)?;
     let refused = json!({ "message": "No commits between main and totals" });
     let answers = vec![(THERE, 0, json!([])), (MAKE, 422, refused)];
-    let gh = gh(&mut app, dir.path(), answers)?;
+    gh(&mut app, dir.path(), answers)?;
     app.open_push(&ctx, shop.clone());
     wait_for(&mut app, &ctx, "Create pull request");
-    // Slow from here on.
-    let script = fs::read_to_string(&gh)?;
-    fs::write(
-        &gh,
-        script.replace(
-            "import json, os, sys\n",
-            "import json, os, sys, time\ntime.sleep(0.5)\n",
-        ),
-    )?;
-    press(&mut app, &ctx, SIZE, "Create pull request");
+    let answer = create_and_hold(&mut app, &ctx)?;
     assert!(!app.ready_to_exit());
     press(&mut app, &ctx, SIZE, "Close dialog");
+    app.tx.send(answer)?;
     wait_while(&mut app, &ctx, |app| !app.ready_to_exit());
     assert!(
         app.notice.contains("No pull request was created."),
@@ -194,13 +239,14 @@ fn an_answer_is_told_after_the_view_is_closed_and_the_window_waits_for_it() -> R
     assert!(mentions(&out, "No commits between main and totals"));
 
     // An answer for one branch is never shown at another one.
-    press(&mut app, &ctx, SIZE, "Create pull request");
+    let answer = create_and_hold(&mut app, &ctx)?;
     assert!(!app.ready_to_exit());
     fixture_git(&shop, &["switch", "-qc", "next"])?;
     fixture_git(&shop, &["push", "-q", "../server", "next"])?;
     press(&mut app, &ctx, SIZE, "Close dialog");
     app.notice.clear();
     app.open_push(&ctx, shop.clone());
+    app.tx.send(answer)?;
     wait_while(&mut app, &ctx, |app| app.notice.is_empty());
     assert!(
         app.notice

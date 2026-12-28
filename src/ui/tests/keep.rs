@@ -7,6 +7,22 @@ use std::fs;
 const SIZE: [u32; 2] = [1100, 720];
 
 #[test]
+fn opening_a_push_waits_until_its_folder_has_moved() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    app.begin_loose()?;
+    let from = app.desk.session().folders[0].clone();
+    let to = model::normalise(dir.path())?.join("destination");
+    app.keeping = Some(Moving::new(&from, &to));
+    for repo in [from.join("shop"), to.join("shop")] {
+        app.notice.clear();
+        app.open_push(&ctx, repo.clone());
+        assert!(app.pushing.is_none() && !app.pushes.contains_key(&repo));
+        assert!(app.notice.contains("moved"));
+    }
+    Ok(())
+}
+
+#[test]
 fn a_commit_at_the_destination_must_finish_before_a_move() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
     app.begin_loose()?;
