@@ -284,6 +284,16 @@ mod tests {
         assert_eq!(fs::read_to_string(to.join("src/app.py"))?, "print()");
         #[cfg(unix)]
         assert_eq!(fs::read_link(to.join("src/link"))?, Path::new("app.py"));
+        // A Windows share can reject TempDir's recursive removal.
+        #[cfg(windows)]
+        {
+            for file in ["own.md", "notes.md", "src/app.py"] {
+                fs::remove_file(to.join(file))?;
+            }
+            fs::remove_dir(to.join("src"))?;
+            fs::remove_dir(to.join(".empty"))?;
+            fs::remove_dir(dest.keep())?;
+        }
         Ok(())
     }
 
