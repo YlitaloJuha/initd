@@ -941,6 +941,33 @@ fn smooth(points: &[(f32, f32)]) -> Vec<Pos2> {
     out
 }
 
+/// Only join adjacent measurements. A single measured point between gaps
+/// is still meaningful, including a reported zero.
+fn trace(pen: &egui::Painter, points: &[(f32, f32)], bottom: f32, ink: Color32) {
+    match points {
+        [] => return,
+        &[(x, y)] => {
+            pen.circle_filled(pos2(x, y), 2.5, ink);
+            return;
+        }
+        _ => {}
+    }
+    let line = smooth(points);
+    let mut mesh = egui::Mesh::default();
+    let fill = ink.gamma_multiply(0.16);
+    for (i, w) in line.windows(2).enumerate() {
+        mesh.colored_vertex(w[0], fill);
+        mesh.colored_vertex(w[1], fill);
+        mesh.colored_vertex(pos2(w[1].x, bottom), fill);
+        mesh.colored_vertex(pos2(w[0].x, bottom), fill);
+        let j = (i * 4) as u32;
+        mesh.add_triangle(j, j + 1, j + 2);
+        mesh.add_triangle(j, j + 2, j + 3);
+    }
+    pen.add(mesh);
+    pen.add(Shape::line(line, Stroke::new(1.6_f32, ink)));
+}
+
 fn chart(ui: &mut Ui, r: &Report, metric: Metric) {
     let providers = r.ranked_providers(metric);
     let peak = r
@@ -979,24 +1006,21 @@ fn chart(ui: &mut Ui, r: &Report, metric: Metric) {
     let step = plot.width() / (n.max(2) - 1) as f32;
     let x_of = |i: usize| plot.left() + step * i as f32;
     for &p in providers.iter().rev() {
-        let points = (0..n)
-            .map(|i| (x_of(i), y_of(r.buckets[i][p as usize].amount(metric))))
-            .collect::<Vec<_>>();
-        let line = smooth(&points);
-        let ink = provider_ink(p);
-        let mut mesh = egui::Mesh::default();
-        let fill = ink.gamma_multiply(0.16);
-        for (i, w) in line.windows(2).enumerate() {
-            mesh.colored_vertex(w[0], fill);
-            mesh.colored_vertex(w[1], fill);
-            mesh.colored_vertex(pos2(w[1].x, plot.bottom()), fill);
-            mesh.colored_vertex(pos2(w[0].x, plot.bottom()), fill);
-            let j = (i * 4) as u32;
-            mesh.add_triangle(j, j + 1, j + 2);
-            mesh.add_triangle(j, j + 2, j + 3);
+        if r.providers[p as usize].unknown(metric) {
+            continue;
         }
-        pen.add(mesh);
-        pen.add(Shape::line(line, Stroke::new(1.6_f32, ink)));
+        let mut points = Vec::with_capacity(n);
+        let ink = provider_ink(p);
+        for (i, bucket) in r.buckets.iter().enumerate() {
+            let sum = &bucket[p as usize];
+            if sum.unknown(metric) {
+                trace(&pen, &points, plot.bottom(), ink);
+                points.clear();
+            } else {
+                points.push((x_of(i), y_of(sum.amount(metric))));
+            }
+        }
+        trace(&pen, &points, plot.bottom(), ink);
     }
     let hourly = r.filter.days == 1;
     for (i, align) in [
@@ -1819,6 +1843,56 @@ mod tests {
         screen.app.stats.section = Section::Tokens;
         assert_eq!(screen.figure("Processed tokens"), "50");
         Ok(())
+    }
+
+    #[test]
+    fn a_missing_period_breaks_the_usage_line_but_a_measured_zero_still_draws() {
+        let ctx = Context::default();
+        configure(&ctx);
+        for metric in [Metric::Tokens, Metric::Cost] {
+            let end = summary::period_end(&Local::now(), 7);
+            let mut r = Report::new(Filter::default(), &end);
+            // Two pairs of points and an isolated zero. The other metric
+            // has a value every day, including the two gaps in this one.
+            let counts = [Some(1), Some(2), None, Some(0), None, Some(3), Some(4)];
+            for (day, count) in counts.into_iter().enumerate() {
+                let mut row = record(Provider::Codex, "sample", Some(1));
+                row.at = r.edges[day] + 1;
+                let charge = &mut row.charges[0];
+                if metric == Metric::Cost {
+                    charge.usd = count.map(f64::from);
+                } else {
+                    charge.usd = Some(1.);
+                    charge.tokens = count.map(|n| usage::Tokens {
+                        input: n as u64,
+                        ..Default::default()
+                    });
+                }
+                r.add(&Default::default(), &row, Origin::Session(0));
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900., 400.))),
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| chart(ui, &r, metric));
+            });
+            let mut lines = vec![];
+            let mut dots = vec![];
+            for shape in &out.shapes {
+                match &shape.shape {
+                    Shape::Path(p) => lines.push(p.points.as_slice()),
+                    Shape::Circle(c) if c.fill == provider_ink(Provider::Codex) => {
+                        dots.push(c.center)
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(lines.len(), 2);
+            assert_eq!(dots.len(), 1);
+            assert!(lines[0].last().unwrap().x < dots[0].x && dots[0].x < lines[1][0].x);
+            assert!(lines.into_iter().flatten().all(|p| p.y < dots[0].y));
+        }
     }
 
     #[test]
