@@ -734,7 +734,7 @@ impl App {
                     ui.label("Waiting for files to be put back.");
                 }
                 if self.keeping.is_some() {
-                    ui.label("Waiting for files to finish moving.");
+                    ui.label("Waiting for the files of a chat to move.");
                 }
                 if self.explorer.values().any(|ex| !ex.saving.is_empty()) {
                     ui.label("Waiting for files to finish saving.");
@@ -875,6 +875,7 @@ impl App {
     }
 
     fn new_file_dialog(&mut self, ui: &mut Ui, ctx: &Context) {
+        let moving = self.moving(self.desk.active);
         let Dialog::NewFile {
             folder,
             name,
@@ -911,7 +912,14 @@ impl App {
             .clicked()
             || enter
         {
-            match workspace::create_file(folder, name, &self.desk.session().folders) {
+            let made = if moving {
+                Err(anyhow::anyhow!(
+                    "Wait until the files of this chat have moved."
+                ))
+            } else {
+                workspace::create_file(folder, name, &self.desk.session().folders)
+            };
+            match made {
                 Ok(path) => {
                     self.dialog = Dialog::None;
                     self.refresh(ctx, self.desk.active);

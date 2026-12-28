@@ -77,7 +77,7 @@ fn a_chat_without_a_folder_starts_at_once_and_its_files_move_when_asked() -> Res
     assert_eq!(std::fs::read_to_string(shop.join("src/cart.rs"))?, "cart");
     for s in &app.desk.sessions {
         assert_eq!(s.folders, std::slice::from_ref(&shop));
-        assert!(!s.loose() && s.moved.as_ref() == Some(&temporary));
+        assert!(!s.loose() && s.moved.as_ref() == Some(&(temporary.clone(), shop.clone())));
     }
     let s = app.desk.session();
     assert_eq!(s.draft.references[0].1, shop.join("src/cart.rs"));
@@ -87,21 +87,21 @@ fn a_chat_without_a_folder_starts_at_once_and_its_files_move_when_asked() -> Res
     // The new conversation learns what was said, and only once.
     assert!(s.threads[0].id.is_none());
     let order = app.desk.chat_order(s);
-    let (to, text) = s.chat_draft(&order).group.expect("the recent text");
-    assert!(to == Provider::Claude && text.contains("Plan a small shop"));
+    let text = s.chat_draft(&order).carried.expect("the recent text");
+    assert!(text.contains("Plan a small shop"));
     let codex = app.desk.order_on(s, Route::Single(Provider::Codex));
-    assert!(s.chat_draft(&codex).group.is_none(), "it was never asked");
+    assert!(s.chat_draft(&codex).carried.is_none(), "it was never asked");
     send(&mut app, &ctx, Provider::Claude, "Go on")?;
     until(&mut app, &ctx, idle);
     assert!(!answer(&app).failed, "{}", answer(&app).body);
     let s = app.desk.session();
     assert!(s.threads[0].id.is_some());
-    assert!(s.chat_draft(&order).group.is_none());
+    assert!(s.chat_draft(&order).carried.is_none());
 
     // All of it is still known after a restart.
     app.save_now();
     let app = restart(app)?;
-    assert_eq!(app.desk.sessions[0].moved, Some(temporary));
+    assert_eq!(app.desk.sessions[0].moved, Some((temporary, shop)));
     drop(f);
     Ok(())
 }
@@ -124,9 +124,8 @@ fn a_failed_move_does_not_remove_an_existing_empty_folder() -> Result<()> {
     let temporary = began(&mut app, &ctx)?;
     let inside = temporary.join("existing");
     std::fs::create_dir(&inside)?;
-    app.keep_in(&ctx, inside.clone(), true)?;
-    moved(&mut app, &ctx);
-    assert!(app.notice.contains("outside"), "{}", app.notice);
+    let reason = app.keep_in(&ctx, inside.clone(), true).unwrap_err();
+    assert!(reason.to_string().contains("outside"), "{reason}");
     assert!(inside.is_dir());
     Ok(())
 }
@@ -154,6 +153,401 @@ fn files_stay_in_the_temporary_folder_when_they_cannot_move() -> Result<()> {
     let shop = dir.path().join("shop");
     assert!(app.keep_in(&ctx, shop.clone(), true).is_err());
     assert!(!shop.exists() && temporary.join("notes.md").is_file());
+    Ok(())
+}
+
+#[test]
+fn edits_made_during_a_move_survive() -> Result<()> {
+    let (_f, dir, mut app, ctx) = stand_in()?;
+    let t = began(&mut app, &ctx)?;
+    std::fs::write(t.join("notes.md"), "Notes")?;
+    let doc = Document::open(t.join("notes.md"), std::slice::from_ref(&t))?;
+    let ex = app.explorer.get_mut(&0).unwrap();
+    ex.pages.insert(doc.path.clone(), Default::default());
+    ex.recent_files.push(doc.path.clone());
+    app.closed.push((0, Some(doc.path.clone())));
+    ex.docs.push(doc);
+    ex.active = Some(0);
+    let shop = model::normalise(dir.path())?.join("shop");
+    app.keep_in(&ctx, shop.clone(), true)?;
+    app.explorer.get_mut(&0).unwrap().docs[0].edit(|s| s.push_str(" typed"));
+    assert!(app.dirty());
+    moved(&mut app, &ctx);
+    assert!(app.dirty(), "the edit is gone without a word");
+    let ex = &app.explorer[&0];
+    assert_eq!(ex.active, Some(0));
+    let path = shop.join("notes.md");
+    assert!(ex.pages.contains_key(&path));
+    assert_eq!(ex.recent_files, std::slice::from_ref(&path));
+    assert_eq!(app.closed.last(), Some(&(0, Some(path.clone()))));
+    assert_eq!(std::fs::read_to_string(path)?, "Notes");
+    assert_eq!(app.explorer[&0].docs[0].path, shop.join("notes.md"));
+    Ok(())
+}
+
+#[test]
+fn no_chat_gets_overlapping_folders() -> Result<()> {
+    for nested in [true, false] {
+        let (_f, dir, mut app, ctx) = stand_in()?;
+        let t = began(&mut app, &ctx)?;
+        std::fs::write(t.join("notes.md"), "Notes")?;
+        let web = model::normalise(dir.path())?.join("web");
+        std::fs::create_dir(&web)?;
+        app.new_chat(&ctx, true);
+        app.desk.session_mut().folders.push(web.clone());
+        send(&mut app, &ctx, Provider::Claude, "Hello")?;
+        until(&mut app, &ctx, idle);
+        app.activate(&ctx, 0);
+        let to = if nested {
+            web.join("prototype")
+        } else {
+            web.clone()
+        };
+        let kept = app.keep_in(&ctx, to, nested);
+        moved(&mut app, &ctx);
+        assert!(kept.is_err() || model::folders(&app.desk.sessions[1].folders).is_ok());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_worktree_never_hides_temporary_files() -> Result<()> {
+    use super::commits::git;
+    let (_f, _dir, mut app, ctx) = stand_in()?;
+    let t = began(&mut app, &ctx)?;
+    std::fs::write(t.join("notes.md"), "Notes")?;
+    git(&t, 1, &["init", "-q", "-b", "main"])?;
+    git(&t, 1, &["add", "."])?;
+    git(&t, 1, &["commit", "-qm", "Begin"])?;
+    app.refresh(&ctx, 0);
+    wait_while(&mut app, &ctx, |app| app.explorer[&0].loading);
+    app.switch_to_worktree();
+    let size = [1100, 900];
+    let out = settled(&mut app, &ctx, size, 20.);
+    let at = texts(&out)
+        .rfind(|s| s.galley.text() == "Switch to worktree")
+        .map(|s| s.pos);
+    if let Some(at) = at {
+        click(&mut app, &ctx, size, at + egui::vec2(6., 6.));
+        wait_while(&mut app, &ctx, |app| app.trees.busy);
+    }
+    let hidden = app.desk.session().folders[0].starts_with(model::normalise(&app.store.dir)?);
+    assert!(
+        !hidden || app.desk.session().loose(),
+        "in the app data with no way to keep it"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_unused_chat_with_the_same_folder_can_still_change_it() -> Result<()> {
+    let (_f, dir, mut app, ctx) = stand_in()?;
+    let t = began(&mut app, &ctx)?;
+    std::fs::write(t.join("notes.md"), "Notes")?;
+    app.new_chat(&ctx, true);
+    assert!(!app.folders_locked(1));
+    app.keep_in(&ctx, model::normalise(dir.path())?.join("shop"), true)?;
+    moved(&mut app, &ctx);
+    assert!(!app.folders_locked(1));
+    Ok(())
+}
+
+#[test]
+fn a_finished_move_does_not_take_the_keyboard_from_another_chat() -> Result<()> {
+    let (_f, dir, mut app, ctx) = stand_in()?;
+    let t = began(&mut app, &ctx)?;
+    std::fs::write(t.join("notes.md"), "Notes")?;
+    ctx.enable_accesskit();
+    let base = model::normalise(dir.path())?;
+    let (web, shop) = (base.join("web"), base.join("shop"));
+    std::fs::create_dir(&web)?;
+    std::fs::create_dir(&shop)?;
+    std::fs::write(web.join("a.rs"), "let a = 1;\n")?;
+    app.keeping = Some(t.clone());
+    app.new_chat(&ctx, false);
+    app.desk.session_mut().folders = vec![web.clone()];
+    app.refresh(&ctx, 1);
+    wait_while(&mut app, &ctx, |app| app.explorer[&1].loading);
+    app.open_file(&ctx, web.join("a.rs"));
+    wait_while(&mut app, &ctx, |app| app.explorer[&1].active.is_none());
+    let size = [1400, 900];
+    let out = settled(&mut app, &ctx, size, 10.);
+    let line = texts(&out)
+        .find(|s| s.galley.text().contains("let a"))
+        .expect("the file")
+        .pos;
+    click(&mut app, &ctx, size, line + egui::vec2(20., 8.));
+    frame(&mut app, &ctx, size, 12., typed("x"));
+    assert!(
+        app.explorer[&1].docs[0].dirty(),
+        "the editor has the keyboard"
+    );
+    scratch::keep(&t, &shop)?;
+    app.tx.send(Message::Kept(t, Ok(shop)))?;
+    for n in 0..3 {
+        frame(&mut app, &ctx, size, 13. + f64::from(n), vec![]);
+    }
+    frame(&mut app, &ctx, size, 17., typed("y"));
+    assert_eq!(app.desk.session().draft.text, "");
+    Ok(())
+}
+
+#[test]
+fn closing_waits_until_the_files_have_moved() -> Result<()> {
+    let (_f, dir, mut app, ctx) = stand_in()?;
+    let temporary = began(&mut app, &ctx)?;
+    std::fs::write(temporary.join("notes.md"), "Notes")?;
+    app.save_now();
+    let shop = model::normalise(dir.path())?.join("shop");
+    app.keep_in(&ctx, shop.clone(), true)?;
+    // `keeping` is set until the message of the worker is read.
+    assert!(app.keeping.is_some() && !app.ready_to_exit());
+    Ok(())
+}
+
+#[test]
+fn keeping_the_files_in_a_folder_the_chat_has_leaves_it_usable() -> Result<()> {
+    for inside in [false, true] {
+        let (_f, dir, mut app, ctx) = stand_in()?;
+        let temporary = began(&mut app, &ctx)?;
+        std::fs::write(temporary.join("notes.md"), "Notes")?;
+        let b = model::normalise(dir.path())?.join("project-b");
+        std::fs::create_dir(&b)?;
+        app.new_chat(&ctx, true);
+        app.add_folders(vec![b.clone()], &ctx);
+        assert_eq!(app.desk.session().folders, [temporary, b.clone()]);
+        let quiet = |app: &App| app.jobs.is_empty() && app.background_jobs.is_empty();
+        send(&mut app, &ctx, Provider::Claude, "Hello")?;
+        until(&mut app, &ctx, |app| {
+            quiet(app) && app.desk.sessions[1].queue.is_empty()
+        });
+        let to = if inside { b.join("shop") } else { b.clone() };
+        if app.keep_in(&ctx, to, inside).is_ok() {
+            moved(&mut app, &ctx);
+        }
+        send(&mut app, &ctx, Provider::Claude, "Go on")?;
+        until(&mut app, &ctx, quiet);
+        let last = app.desk.session().history.last().unwrap();
+        assert!(!last.failed, "{}", last.body);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_follow_up_after_the_move_reaches_the_running_process() -> Result<()> {
+    let (_f, dir, mut app, ctx) = stand_in()?;
+    let temporary = began(&mut app, &ctx)?;
+    std::fs::write(temporary.join("notes.md"), "Notes")?;
+    app.keep_in(&ctx, model::normalise(dir.path())?.join("shop"), true)?;
+    moved(&mut app, &ctx);
+    send(&mut app, &ctx, Provider::Claude, "bg-reuse")?;
+    until(&mut app, &ctx, |app| app.jobs.is_empty());
+    send(&mut app, &ctx, Provider::Claude, "Follow up now.")?;
+    let end = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < end && !idle(&app) {
+        app.dispatch(&ctx);
+        thread::sleep(Duration::from_millis(5));
+    }
+    let done = idle(&app);
+    app.background_jobs.values().for_each(|j| j.stop());
+    assert!(done, "the follow-up still waits");
+    Ok(())
+}
+
+#[test]
+fn pictures_from_before_the_move_still_show() -> Result<()> {
+    let (_f, dir, mut app, ctx) = stand_in()?;
+    let logo = began(&mut app, &ctx)?.join("logo.png");
+    std::fs::copy("assets/initd.iconset/icon_32x32.png", &logo)?;
+    let s = app.desk.session_mut();
+    let mut ask = Entry::output("You  ·  Claude", "Look at `logo.png`");
+    ask.input = true;
+    ask.files.push(logo.clone());
+    let mut reply = Entry::output("Claude", "Here is the logo.");
+    reply.files.push(logo);
+    s.history.extend([ask, reply]);
+    app.keep_in(&ctx, model::normalise(dir.path())?.join("shop"), true)?;
+    moved(&mut app, &ctx);
+    let end = Instant::now() + Duration::from_secs(20);
+    let mut out = settled(&mut app, &ctx, SIZE, ctx.input(|i| i.time) + 0.1);
+    while shows(&out, "Loading…") && Instant::now() < end {
+        app.messages(&ctx);
+        out = render(&mut app, &ctx, SIZE, ctx.input(|i| i.time) + 0.1);
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(count(&out, "Unavailable"), 0);
+    app.show_stack(&ctx, stacks::Kind::Files);
+    let out = settled(&mut app, &ctx, SIZE, ctx.input(|i| i.time) + 0.5);
+    assert!(!shows(&out, "Preview unavailable"));
+    Ok(())
+}
+
+#[test]
+fn a_reply_from_before_the_move_can_be_undone() -> Result<()> {
+    use crate::workspace::turns;
+    let (_f, dir, mut app, ctx) = stand_in()?;
+    app.desk.session_mut().folders.clear();
+    for script in [
+        "sh git init -q . && echo a > old.txt && git add . && git -c user.name=a -c user.email=a@b.c commit -qm x",
+        "sh echo b >> old.txt; echo n > new.txt",
+    ] {
+        send(&mut app, &ctx, Provider::Claude, script)?;
+        until(&mut app, &ctx, idle);
+    }
+    let id = app
+        .desk
+        .session()
+        .history
+        .last()
+        .unwrap()
+        .changes
+        .clone()
+        .context("changes")?
+        .id;
+    assert_eq!(
+        turns::restore(&app.changes_dir(), &id, false, &[], None)?
+            .done
+            .len(),
+        2
+    );
+    app.keep_in(&ctx, model::normalise(dir.path())?.join("shop"), true)?;
+    moved(&mut app, &ctx);
+    // Now 0 done, 2 left: "Its folder was moved or removed."
+    assert_eq!(
+        turns::restore(&app.changes_dir(), &id, false, &[], None)?
+            .done
+            .len(),
+        2
+    );
+    Ok(())
+}
+
+#[test]
+fn commands_and_templates_follow_kept_files() -> Result<()> {
+    let (_f, dir, mut app, ctx) = stand_in()?;
+    let t = began(&mut app, &ctx)?;
+    std::fs::write(t.join("notes.md"), "Notes")?;
+    app.desk.commands.push(crate::store::ProjectCommand {
+        folder: t.clone(),
+        command: "npm run dev".into(),
+        ..Default::default()
+    });
+    app.desk
+        .session_templates
+        .push(crate::store::SessionTemplate {
+            name: "Shop".into(),
+            folders: vec![t.clone()],
+            ..Default::default()
+        });
+    app.keep_in(&ctx, model::normalise(dir.path())?.join("shop"), true)?;
+    moved(&mut app, &ctx);
+    assert_eq!(app.project_commands().len(), 1);
+    assert!(model::folders(&app.desk.session_templates[0].folders).is_ok());
+    Ok(())
+}
+
+#[test]
+fn clear_after_a_move_keeps_the_old_text_back() -> Result<()> {
+    let (_f, dir, mut app, ctx) = stand_in()?;
+    let t = began(&mut app, &ctx)?;
+    std::fs::write(t.join("notes.md"), "Notes")?;
+    app.keep_in(&ctx, model::normalise(dir.path())?.join("shop"), true)?;
+    moved(&mut app, &ctx);
+    app.desk.session_mut().draft.text = "/clear".into();
+    app.submit(&ctx, false)?;
+    app.dispatch(&ctx);
+    until(&mut app, &ctx, idle);
+    let s = app.desk.session();
+    let group = s.chat_draft(&app.desk.chat_order(s)).carried;
+    assert!(group.is_none(), "{group:?}");
+    Ok(())
+}
+
+#[test]
+fn a_command_after_the_move_stays_a_command() -> Result<()> {
+    let (_f, dir, mut app, ctx) = stand_in()?;
+    let temporary = began(&mut app, &ctx)?;
+    std::fs::write(temporary.join("notes.md"), "Notes")?;
+    app.keep_in(&ctx, model::normalise(dir.path())?.join("shop"), true)?;
+    moved(&mut app, &ctx);
+    app.desk.session_mut().draft.text = "/review the cart".into();
+    let s = app.desk.session();
+    let order = app.desk.chat_order(s);
+    let task = Pending {
+        draft: s.chat_draft(&order),
+        order,
+    };
+    assert_eq!(task.for_provider(Provider::Claude).text, "/review the cart");
+    Ok(())
+}
+
+#[test]
+fn only_the_first_waiting_message_carries_the_old_text() -> Result<()> {
+    let (_f, dir, mut app, ctx) = stand_in()?;
+    let temporary = began(&mut app, &ctx)?;
+    std::fs::write(temporary.join("notes.md"), "Notes")?;
+    app.keep_in(&ctx, model::normalise(dir.path())?.join("shop"), true)?;
+    moved(&mut app, &ctx);
+    for text in ["First", "Second"] {
+        app.desk.session_mut().draft.text = text.into();
+        app.submit(&ctx, true)?;
+    }
+    let s = app.desk.session_mut();
+    s.release();
+    let first = s.take_turn().context("First")?;
+    assert!(first.draft.carried.is_some());
+    // Its conversation has begun.
+    s.threads[0].id = Some("claude-thread".into());
+    s.finish(true);
+    let second = s.take_turn().context("Second")?;
+    assert!(second.draft.carried.is_none());
+    Ok(())
+}
+#[test]
+fn a_temporary_repository_makes_no_worktrees() -> Result<()> {
+    use super::commits::git;
+    let (_f, dir, mut app, ctx) = stand_in()?;
+    let t = began(&mut app, &ctx)?;
+    std::fs::write(t.join("notes.md"), "Notes")?;
+    git(&t, 1, &["init", "-q", "-b", "main"])?;
+    git(&t, 1, &["add", "."])?;
+    git(&t, 1, &["commit", "-qm", "Begin"])?;
+    let error = workspace::trees::Tree::create(&app.store.dir, &t, "task").unwrap_err();
+    assert!(error.to_string().contains("folder of your own"), "{error}");
+    // One that an earlier version made.
+    let old = serde_json::json!({"source": t, "path": t.with_file_name("temporary-initd"),
+        "branch": "initd/task", "target": "main", "id": "0"});
+    app.trees.owned.push(serde_json::from_value(old)?);
+    let shop = model::normalise(dir.path())?.join("shop");
+    assert!(app.keep_in(&ctx, shop.clone(), true).is_err());
+    assert!(!shop.exists() && t.join("notes.md").is_file());
+    Ok(())
+}
+
+#[test]
+fn nothing_is_saved_into_a_folder_that_is_on_its_way() -> Result<()> {
+    let (_f, _dir, mut app, ctx) = stand_in()?;
+    let notes = began(&mut app, &ctx)?.join("notes.md");
+    std::fs::write(&notes, "Notes")?;
+    app.refresh(&ctx, 0);
+    wait_while(&mut app, &ctx, |app| app.explorer[&0].loading);
+    app.open_file(&ctx, notes.clone());
+    wait_while(&mut app, &ctx, |app| app.explorer[&0].docs.is_empty());
+    settled(&mut app, &ctx, SIZE, 1.);
+    app.explorer.get_mut(&0).unwrap().docs[0].edit(|s| s.push_str(" more"));
+    let save = |app: &mut App, time| {
+        let press = vec![key_with(Key::S, true, command())];
+        frame_at_scale(app, &ctx, SIZE, time, press, 1., command());
+        wait_while(app, &ctx, |app| !app.explorer[&0].saving.is_empty());
+    };
+    app.keeping = notes.parent().map(Path::to_owned);
+    assert_eq!(app.git_work(&app.desk.session().folders), Some("move"));
+    save(&mut app, 2.);
+    assert!(app.notice.contains("Your text stays"), "{}", app.notice);
+    assert_eq!(std::fs::read_to_string(&notes)?, "Notes");
+    app.keeping = None;
+    save(&mut app, 3.);
+    assert_eq!(std::fs::read_to_string(&notes)?, "Notes more");
     Ok(())
 }
 
@@ -235,7 +629,7 @@ fn saving_waits_for_the_destination_instead_of_writing_to_the_old_folder() -> Re
     assert!(app.explorer[&0].docs[0].dirty());
     assert_eq!(std::fs::read_to_string(&path)?, "original");
 
-    let to = from.ancestors().nth(3).unwrap().join("shop");
+    let to = model::normalise(_dir.path())?.join("shop");
     std::fs::create_dir(&to)?;
     scratch::keep(&from, &to)?;
     app.kept(&ctx, &from, Ok(to.clone()));
@@ -272,35 +666,5 @@ fn quitting_waits_for_the_move_and_its_new_session_paths() -> Result<()> {
     assert!(app.dialog == Dialog::Closing && !app.ready_to_exit() && !app.ready_to_close);
     app.kept(&ctx, &temporary, Err("Could not move".into()));
     assert!(app.ready_to_exit());
-    Ok(())
-}
-
-#[test]
-fn edits_made_while_keeping_files_follow_the_chat() -> Result<()> {
-    let (_f, dir, mut app, ctx) = stand_in()?;
-    let temporary = began(&mut app, &ctx)?;
-    let path = temporary.join("notes.md");
-    std::fs::write(&path, "original")?;
-    let doc = Document::open(path.clone(), &[temporary])?;
-    let ex = app.explorer.get_mut(&0).unwrap();
-    ex.pages.insert(path.clone(), Default::default());
-    ex.recent_files.push(path);
-    ex.docs.push(doc);
-    ex.active = Some(0);
-    let shop = model::normalise(dir.path())?.join("shop");
-    app.keep_in(&ctx, shop.clone(), true)?;
-    // The disk operation runs in the background. Type before the UI handles its reply.
-    app.explorer.get_mut(&0).unwrap().docs[0].edit(|text| text.push_str(" edit"));
-    moved(&mut app, &ctx);
-    assert_eq!(app.notice, "");
-    let ex = &app.explorer[&0];
-    assert_eq!(ex.active, Some(0));
-    let doc = &ex.docs[0];
-    assert_eq!(doc.path, shop.join("notes.md"));
-    assert!(ex.pages.contains_key(&doc.path));
-    assert_eq!(ex.recent_files, std::slice::from_ref(&doc.path));
-    assert!(doc.dirty());
-    assert_eq!(doc.text(), "original edit");
-    assert_eq!(std::fs::read_to_string(&doc.path)?, "original");
     Ok(())
 }

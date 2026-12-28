@@ -164,7 +164,8 @@ impl App {
         }
         deck.files.truncate(deck.saved);
         for (i, e) in s.history.iter().enumerate().skip(deck.entries) {
-            deck.extend(Source::Entry(i), &e.files);
+            let files: Vec<_> = e.files.iter().map(|f| s.current(f)).collect();
+            deck.extend(Source::Entry(i), &files);
             if e.input {
                 deck.chapters.push(i);
             }

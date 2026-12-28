@@ -444,7 +444,7 @@ fn history(
                     && entry.questions.is_empty();
                 if entry.input {
                     ui.add_space(14.);
-                    prompt(ui, entry, images, tx, action);
+                    prompt(ui, s, entry, images, tx, action);
                 } else if entry.author == "initd" && plain {
                     // initd's own remarks are a quiet line between the turns,
                     // muted but at the size of the rest of the conversation.
@@ -505,6 +505,7 @@ fn history(
 // Your own message: a filled block on the right that is only as wide as its text.
 fn prompt(
     ui: &mut Ui,
+    s: &Session,
     entry: &Entry,
     images: &mut paint::Images,
     tx: &Sender<Message>,
@@ -517,7 +518,7 @@ fn prompt(
             let ctx = ui.ctx().clone();
             ui.horizontal_wrapped(|ui| {
                 for path in pictures.into_iter().rev() {
-                    if let paint::Tap::Open = images.tile(path, ui, &ctx, tx, false) {
+                    if let paint::Tap::Open = images.tile(&s.current(path), ui, &ctx, tx, false) {
                         *action = Some(Action::Open(path.clone()));
                     }
                 }

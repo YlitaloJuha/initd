@@ -371,6 +371,8 @@ impl View {
                     None => "Indexing saved files…".into(),
                 };
                 dots::line(ui, Sign::Load, text);
+                // The sign asks for no frames while it stands still, and the number goes on.
+                ui.ctx().request_repaint_after(Duration::from_millis(250));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 stop = ui

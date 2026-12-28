@@ -79,6 +79,7 @@ pub(in crate::ui::motion) const PLAIN: &[(&str, usize)] = &[
     // Why something cannot be used now.
     ("chat.rs", 2),
     ("chat/chooser.rs", 1),
+    ("chat/context.rs", 1),
     ("chat/queue.rs", 1),
     ("history/commit.rs", 1),
     ("history/outbox.rs", 2),

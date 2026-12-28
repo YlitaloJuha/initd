@@ -72,7 +72,7 @@ fn tapped(response: &egui::Response) -> bool {
 }
 
 /// The rail without its fill. Quiet, but clear against the panel.
-fn empty(c: &Colors) -> Color32 {
+pub(in crate::ui) fn empty(c: &Colors) -> Color32 {
     mix(c.bar, c.muted, if c.light { 0.5 } else { 0.4 })
 }
 

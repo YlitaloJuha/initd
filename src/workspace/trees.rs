@@ -208,6 +208,10 @@ impl Tree {
         profile.join("linked").join(format!("{}.json", self.id))
     }
     pub fn create(profile: &Path, source: &Path, label: &str) -> Result<Self> {
+        ensure!(
+            !super::loose::is(source),
+            "Keep these files in a folder of your own before making a worktree."
+        );
         root(source)?;
         let target = branch(source)?;
         let base = head(source)?;

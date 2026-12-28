@@ -299,6 +299,10 @@ struct Explorer {
     pending: HashSet<PathBuf>,
     /// Folders whose list is from before the last refresh. It stays until the new one is there.
     relist: HashSet<PathBuf>,
+    /// Folders that could not be read, until the next refresh.
+    unread: HashSet<PathBuf>,
+    /// Files that a reply just made or changed. The next refresh lights them up.
+    touched: Vec<PathBuf>,
     flash: motion::Flash,
     generation: u64,
     docs: Vec<Document>,
@@ -315,6 +319,23 @@ struct Explorer {
     trail: editor::Trail,
 }
 impl Explorer {
+    /// The files of a folder are in another one now. What is open stays open, with its edits.
+    fn follow(&mut self, from: &Path, to: &Path) {
+        let there = |path: &Path| match path.strip_prefix(from) {
+            Ok(rest) => to.join(rest),
+            Err(_) => path.to_owned(),
+        };
+        for doc in &mut self.docs {
+            doc.path = there(&doc.path);
+        }
+        for path in &mut self.recent_files {
+            *path = there(path);
+        }
+        self.pages = (self.pages.drain())
+            .map(|(path, pages)| (there(&path), pages))
+            .collect();
+        self.stale = self.stale.drain().map(|path| there(&path)).collect();
+    }
     /// Close files in folders that left the session, keeping the active one if it stays.
     fn forget_folders(&mut self, gone: impl Fn(&Path) -> bool) {
         let active = self
@@ -681,6 +702,16 @@ impl App {
             self.dock.toggle();
         }
     }
+    /// Remembers what the last reply of a chat changed, to show it in the open file list.
+    fn touch(&mut self, i: usize) {
+        let mut replies = self.desk.sessions[i].history.iter().rev();
+        let Some(reply) = replies.find(|e| !e.input && !e.files.is_empty()) else {
+            return;
+        };
+        if let Some(state) = self.explorer.get_mut(&self.desk.active) {
+            state.touched.clone_from(&reply.files);
+        }
+    }
     fn refresh(&mut self, ctx: &Context, i: usize) {
         // A background provider can finish while a different session is open
         // on the same folders. Only the visible tree needs to be rescanned.
@@ -702,6 +733,7 @@ impl App {
         state.generation += 1;
         let version = state.generation;
         state.pending.clear();
+        state.unread.clear();
         state.git_lines.clear();
         if dirs.is_empty() {
             state.workspace = Workspace::default();
@@ -795,21 +827,25 @@ impl App {
                 continue;
             }
             if !state.loading && state.workspace.roots == *dirs {
-                cached = Some(std::mem::take(&mut state.workspace));
+                let relist = std::mem::take(&mut state.relist);
+                cached = Some((std::mem::take(&mut state.workspace), relist));
             } else {
                 state.workspace = Workspace::default();
             }
             state.generation += 1;
             state.loading = false;
             state.pending.clear();
+            state.unread.clear();
             state.git_lines.clear();
         }
         let state = self.explorer.entry(i).or_default();
-        if let Some(ws) = cached {
+        if let Some((ws, relist)) = cached {
             state.workspace = ws;
+            state.relist = relist;
             state.generation += 1;
             state.loading = false;
             state.pending.clear();
+            state.unread.clear();
             self.refresh_documents(ctx, i);
         } else if state.workspace.roots != *dirs && !state.loading {
             self.refresh(ctx, i);
@@ -946,7 +982,9 @@ impl App {
                         let previous = state.workspace.tabs().get(state.repo).cloned();
                         let old = std::mem::replace(&mut state.workspace, w);
                         let new = &mut state.workspace;
-                        let paths = new.fresh(&old, motion::Flash::MOST);
+                        let mut paths = new.fresh(&old, motion::Flash::MOST);
+                        let touched = std::mem::take(&mut state.touched);
+                        paths.extend(touched.into_iter().take(motion::Flash::MOST));
                         if !paths.is_empty() {
                             state.flash = motion::Flash::new(ctx, paths);
                         }
@@ -961,6 +999,7 @@ impl App {
                         }
                         state.loading = false;
                         state.pending.clear();
+                        state.unread.clear();
                         let tabs = state.workspace.tabs();
                         state.repo = previous
                             .and_then(|path| tabs.iter().position(|p| *p == path))
@@ -983,16 +1022,16 @@ impl App {
                         && state.generation == g
                     {
                         state.pending.remove(&dir);
-                        let had = state.relist.remove(&dir);
+                        state.relist.remove(&dir);
                         match result {
                             Ok(nodes) => {
                                 state.workspace.children.insert(dir, nodes);
                             }
-                            // It was open and is gone now.
-                            Err(_) if had && !dir.exists() => {
+                            Err(e) => {
                                 state.workspace.children.remove(&dir);
+                                state.unread.insert(dir);
+                                self.notice = e;
                             }
-                            Err(e) => self.notice = e,
                         }
                     }
                 }
@@ -1264,7 +1303,8 @@ impl App {
                 let idle = s.queue.is_empty()
                     && !s.interrupted
                     && self.session_jobs(self.desk.active).next().is_none();
-                if (clear_now || idle) && !s.has_context(&order) {
+                let known = s.has_context(&order) || s.carried(&order, "").is_some();
+                if (clear_now || idle) && !known {
                     self.desk.session_mut().draft = Draft::default();
                     self.focus_prompt = true;
                     self.notice = "No conversation to clear yet.".into();
@@ -1288,6 +1328,7 @@ impl App {
             Command::Context => {
                 self.desk.session_mut().draft.text.clear();
                 egui::Popup::open_id(ctx, chat::context_id());
+                chat::context_back(ctx);
                 self.notice.clear();
                 self.changed(ctx);
                 return Ok(());
@@ -1566,6 +1607,7 @@ impl App {
             }
             if ended || changed {
                 self.save_soon(ctx);
+                self.touch(i);
                 self.refresh(ctx, i);
             }
         }
@@ -1636,6 +1678,7 @@ impl App {
                         }
                     }
                     self.save_soon(ctx);
+                    self.touch(i);
                     self.refresh(ctx, i);
                 } else if std::mem::take(&mut j.checkpoint_due) {
                     self.save_soon(ctx);

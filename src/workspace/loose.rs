@@ -1,9 +1,9 @@
 //! The folder of a chat that was started without one. It is kept with the data of initd, so that
 //! its files outlast a restart, until the person gives them a place of their own.
 use crate::model::normalise;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs, io,
     path::{Path, PathBuf},
 };
@@ -12,7 +12,9 @@ const PARENT: &str = "initd-scratch";
 /// What the agents and the file list call it.
 const NAME: &str = "temporary";
 
+mod cross;
 mod rename;
+use rename::exclusive as rename_new;
 
 const ID_LEN: usize = 12;
 
@@ -94,41 +96,10 @@ pub(crate) fn keep(from: &Path, to: &Path) -> Result<()> {
         !to.starts_with(from) && !from.starts_with(to),
         "Choose a folder outside of the temporary one."
     );
-    let names = fs::read_dir(from)?
-        .map(|entry| Ok(entry?.file_name()))
-        .collect::<io::Result<Vec<OsString>>>()?;
-    if let Some(name) = names
-        .iter()
-        .find(|name| fs::symlink_metadata(to.join(name)).is_ok())
-    {
-        bail!(
-            "{} is already in that folder. Nothing was moved.",
-            name.to_string_lossy()
-        );
-    }
-    let mut moved = 0;
-    let result = names
-        .iter()
-        .try_for_each(|name| {
-            shift(&from.join(name), &to.join(name))
-                .with_context(|| format!("Could not move {}", name.to_string_lossy()))?;
-            moved += 1;
-            Ok(())
-        })
-        .and_then(|()| {
-            // Files added during the move must not be left in a forgotten folder.
-            fs::remove_dir(from).context("The temporary folder changed during the move.")
-        });
-    if let Err(error) = result {
-        for name in names[..moved].iter().rev() {
-            shift(&to.join(name), &from.join(name)).with_context(|| {
-                format!(
-                    "{error:#}. {} is in {} now",
-                    name.to_string_lossy(),
-                    to.display()
-                )
-            })?;
-        }
+
+    let mut moved = Vec::new();
+    if let Err(error) = move_entries(from, to, &mut moved) {
+        back(&moved, to, from)?;
         return Err(error);
     }
     if let Some(own) = from.parent() {
@@ -137,87 +108,62 @@ pub(crate) fn keep(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-fn shift(from: &Path, to: &Path) -> Result<()> {
-    match rename::exclusive(from, to) {
-        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => across(from, to),
-        result => Ok(result?),
-    }
-}
-
-/// A failed copy can clean up only its private staging directory. Publish
-/// the whole entry before removing any originals on the other disk.
-fn across(from: &Path, to: &Path) -> Result<()> {
-    let staging = tempfile::tempdir_in(to.parent().context("No destination folder")?)?;
-    let staged = staging.path().join("item");
-    let mut originals = Vec::new();
-    copy(from, &staged, &mut originals)?;
-    rename::exclusive(&staged, to)?;
-    remove_copied(originals).with_context(|| {
-        format!(
-            "A copy is in {}. Check the original in {}.",
-            to.display(),
-            from.display()
-        )
-    })
-}
-
-// Children precede their parents. Never recursively remove a source
-// directory, as it can contain files added after we listed it.
-fn remove_copied(originals: Vec<(PathBuf, fs::Metadata)>) -> Result<()> {
-    for (path, old) in originals {
-        let now = path.symlink_metadata()?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            ensure!(
-                (old.dev(), old.ino()) == (now.dev(), now.ino()),
-                "{} was replaced during the move.",
-                path.display()
-            );
+fn move_entries(from: &Path, to: &Path, moved: &mut Vec<OsString>) -> Result<()> {
+    // Writers may still have the folder open. Retry briefly, then fail visibly
+    // and put the files back if we cannot remove the empty folder.
+    for _ in 0..5 {
+        let names = names(from)?;
+        if names.is_empty() {
+            break;
         }
-        if old.is_dir() {
-            fs::remove_dir(&path)?;
-        } else {
-            ensure!(
-                old.file_type() == now.file_type()
-                    && old.len() == now.len()
-                    && old.modified()? == now.modified()?,
-                "{} changed during the move.",
-                path.display()
-            );
-            fs::remove_file(&path)?;
+        for name in &names {
+            match rename_new(&from.join(name), &to.join(name)) {
+                Err(e) if e.kind() == io::ErrorKind::CrossesDevices && moved.is_empty() => {
+                    cross::across(from, to, &names)?;
+                    return fs::remove_dir(from).with_context(|| format!(
+                        "The copies are in {}. The temporary folder changed and is still in {}.",
+                        to.display(), from.display()
+                    ));
+                }
+                Err(e) => return Err(refused(name, e)),
+                Ok(()) => moved.push(name.clone()),
+            }
         }
     }
-    Ok(())
+    fs::remove_dir(from).context("The temporary folder changed during the move.")
 }
 
-fn copy(from: &Path, to: &Path, originals: &mut Vec<(PathBuf, fs::Metadata)>) -> Result<()> {
-    let kind = fs::symlink_metadata(from)?;
-    if kind.is_symlink() {
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(fs::read_link(from)?, to)?;
-        #[cfg(not(unix))]
-        bail!("{} is a link to another place", from.display());
-    } else if kind.is_dir() {
-        fs::create_dir(to)?;
-        for entry in fs::read_dir(from)? {
-            let entry = entry?;
-            copy(&entry.path(), &to.join(entry.file_name()), originals)?;
-        }
-        fs::set_permissions(to, kind.permissions())?;
+fn names(dir: &Path) -> Result<Vec<OsString>> {
+    let names = fs::read_dir(dir)?.map(|entry| Ok(entry?.file_name()));
+    Ok(names.collect::<io::Result<_>>()?)
+}
+
+fn refused(name: &OsStr, e: io::Error) -> anyhow::Error {
+    let name = name.to_string_lossy();
+    if e.kind() == io::ErrorKind::AlreadyExists {
+        anyhow!("{name} is already in that folder. Nothing was moved.")
     } else {
-        ensure!(kind.is_file(), "{} is not a file", from.display());
-        // Two spellings may refer to a single file on the destination disk.
-        fs::File::create_new(to)?;
-        fs::copy(from, to)?;
+        anyhow!(e).context(format!("{name} could not be moved. Nothing was moved"))
     }
-    originals.push((from.to_owned(), kind));
+}
+
+fn back(names: &[OsString], from: &Path, to: &Path) -> Result<()> {
+    for name in names.iter().rev() {
+        rename_new(&from.join(name), &to.join(name)).with_context(|| {
+            let name = name.to_string_lossy();
+            format!(
+                "Not everything could be moved. {name} is in {}",
+                from.display()
+            )
+        })?;
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cross::across;
 
     fn filled(profile: &Path) -> Result<PathBuf> {
         let dir = create(profile)?;
@@ -267,51 +213,60 @@ mod tests {
     fn to_another_disk_the_copy_is_complete_before_the_original_goes() -> Result<()> {
         let home = tempfile::tempdir()?;
         let dir = filled(home.path())?;
-        let to = home.path().join("copy");
+        let to = home.path().join("disk");
+        fs::create_dir(&to)?;
+        fs::create_dir(to.join("src"))?;
+        fs::write(to.join("src/theirs"), "Mine")?;
+        // It came after the choice. What is there stays, and so do the originals.
+        let all = names(&dir)?;
+        let error = across(&dir, &to, &all).unwrap_err().to_string();
+        assert!(error.contains("src is already"), "{error}");
+        assert_eq!(fs::read_to_string(to.join("src/theirs"))?, "Mine");
+        assert_eq!(names(&to)?, ["src"]);
+        assert!(dir.join("src/app.py").is_file() && dir.join("notes.md").is_file());
+
+        fs::remove_dir_all(to.join("src"))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::{PermissionsExt, symlink};
             fs::set_permissions(dir.join("src/app.py"), fs::Permissions::from_mode(0o755))?;
             symlink("app.py", dir.join("src/link"))?;
         }
-        across(&dir.join("src"), &to)?;
-        assert!(!dir.join("src").exists());
-        assert_eq!(fs::read_to_string(to.join("app.py"))?, "print()");
+        across(&dir, &to, &all)?;
+        assert!(names(&dir)?.is_empty() && names(&to)?.len() == 2);
+        assert_eq!(fs::read_to_string(to.join("src/app.py"))?, "print()");
         #[cfg(unix)]
         {
-            use std::os::unix::fs::{MetadataExt, PermissionsExt};
-            assert_eq!(fs::read_link(to.join("link"))?, Path::new("app.py"));
-            assert_eq!(fs::metadata(to.join("app.py"))?.mode() & 0o777, 0o755);
-            // One file that cannot be read keeps the original and leaves no copy.
-            let locked = to.join("locked");
-            fs::write(&locked, "x")?;
-            fs::set_permissions(&locked, fs::Permissions::from_mode(0o000))?;
-            let again = home.path().join("again");
-            if fs::read(&locked).is_err() {
-                assert!(across(&to, &again).is_err());
-                assert!(to.join("app.py").is_file() && !again.exists());
-            }
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(fs::read_link(to.join("src/link"))?, Path::new("app.py"));
+            assert_eq!(fs::metadata(to.join("src/app.py"))?.mode() & 0o777, 0o755);
+            // A socket is never a plain file, even for an administrator.
+            let dir = filled(home.path())?;
+            let socket = home.path().join("socket");
+            let _socket = std::os::unix::net::UnixListener::bind(&socket)?;
+            fs::rename(socket, dir.join("socket"))?;
+            let other = home.path().join("other");
+            fs::create_dir(&other)?;
+            assert!(across(&dir, &other, &names(&dir)?).is_err());
+            assert!(dir.join("notes.md").is_file() && names(&other)?.is_empty());
         }
         Ok(())
     }
 
     #[test]
-    fn a_late_file_or_edit_is_not_deleted_after_a_cross_disk_copy() -> Result<()> {
+    fn a_name_that_is_taken_is_never_replaced() -> Result<()> {
         let home = tempfile::tempdir()?;
-        for edit in [false, true] {
-            let dir = filled(home.path())?;
-            let dest = home.path().join(if edit { "first" } else { "second" });
-            let mut originals = Vec::new();
-            copy(&dir, &dest, &mut originals)?;
-            let changed = dir.join(if edit { "src/app.py" } else { "src/late" });
-            fs::write(&changed, "keep this edit")?;
-            assert!(remove_copied(originals).is_err());
-            assert_eq!(fs::read_to_string(&changed)?, "keep this edit");
-            assert_eq!(fs::read_to_string(dest.join("src/app.py"))?, "print()");
-        }
+        let (a, b) = (home.path().join("a"), home.path().join("b"));
+        fs::write(&a, "a")?;
+        fs::write(&b, "b")?;
+        let error = rename_new(&a, &b).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&b)?, "b");
+        fs::remove_file(&b)?;
+        rename_new(&a, &b)?;
+        assert_eq!(fs::read_to_string(&b)?, "a");
         Ok(())
     }
-
     #[test]
     fn another_profiles_folder_cannot_be_recreated_here() -> Result<()> {
         let home = tempfile::tempdir()?;
@@ -355,33 +310,6 @@ mod tests {
         let result = keep(&dir, &to);
         assert_eq!(fs::read_to_string(other.join("notes"))?, "mine");
         assert!(result.is_err() && !to.join("notes").exists());
-        Ok(())
-    }
-
-    #[test]
-    fn a_file_created_after_the_move_preflight_survives() -> Result<()> {
-        let home = tempfile::tempdir()?;
-        let source = home.path().join("source");
-        let later = home.path().join("target");
-        fs::write(&source, "in the chat")?;
-        fs::write(&later, "mine")?;
-        let result = shift(&source, &later);
-        assert_eq!(fs::read_to_string(&later)?, "mine");
-        assert_eq!(fs::read_to_string(&source)?, "in the chat");
-        assert!(result.is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn a_failed_copy_does_not_remove_an_existing_directory() -> Result<()> {
-        let home = tempfile::tempdir()?;
-        let source = home.path().join("source");
-        let later = home.path().join("target");
-        fs::create_dir(&source)?;
-        fs::create_dir(&later)?;
-        fs::write(later.join("file"), "mine")?;
-        assert!(across(&source, &later).is_err());
-        assert_eq!(fs::read_to_string(later.join("file"))?, "mine");
         Ok(())
     }
 }

@@ -589,12 +589,17 @@ impl Place {
 impl App {
     /// Escape closes it before anything else in the chat hears of the key.
     pub(super) fn leave_info(&mut self, ctx: &Context) {
-        if Popup::is_id_open(ctx, id())
+        let context = Popup::is_id_open(ctx, chat::context_id());
+        if (context || Popup::is_id_open(ctx, id()))
             && !self.covered()
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
         {
-            Popup::close_id(ctx, id());
-            match self.info.back.take() {
+            Popup::close_all(ctx);
+            let back = match context {
+                true => chat::context_back(ctx),
+                false => self.info.back.take(),
+            };
+            match back {
                 Some(button) => ctx.memory_mut(|m| m.request_focus(button)),
                 None => self.focus_prompt = true,
             }
@@ -608,6 +613,10 @@ impl App {
         let asked = self.session_jobs(i).any(Job::waiting_on_user);
         let arrived = asked && !self.info.asked;
         self.info.asked = asked;
+        if arrived {
+            // Nor does the context popover.
+            Popup::close_id(ctx, chat::context_id());
+        }
         if std::mem::take(&mut self.info.show) {
             Popup::open_id(ctx, id());
         }

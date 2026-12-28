@@ -134,7 +134,6 @@ impl App {
     pub(super) fn editor(&mut self, ui: &mut Ui, keys: bool, mut close: bool) {
         self.request_lines(ui.ctx());
         let free = self.free(ui.ctx());
-        let moving = self.moving(self.desk.active);
         #[cfg(any(windows, target_os = "macos"))]
         let side = self.dock.open;
         #[cfg(not(any(windows, target_os = "macos")))]
@@ -150,6 +149,10 @@ impl App {
         let doc = &mut ex.docs[i];
         let supported = crate::intelligence::supported(&doc.path);
         let saving = ex.saving.contains(&doc.path);
+        let moving = self
+            .keeping
+            .as_ref()
+            .is_some_and(|dir| doc.path.starts_with(dir));
         #[cfg(any(windows, target_os = "macos"))]
         if action == Some(tabs::Action::Preview) {
             if let Err(e) = self.dock.preview_html(doc.text()) {
@@ -542,7 +545,7 @@ impl App {
             .filter(|_| add)
             .map(|range| quote(doc, pages, &range, &self.desk.session().folders));
         if save && moving && doc.dirty() {
-            self.notice = "Save after the files of this chat have moved.".into();
+            self.notice = "Wait until the files of this chat have moved. Your text stays.".into();
         }
         let snapshot = if save && !moving && doc.dirty() && ex.saving.insert(doc.path.clone()) {
             Some(doc.clone())

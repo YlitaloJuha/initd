@@ -16,6 +16,7 @@ mod code;
 mod commit_files;
 mod commits;
 mod compose;
+mod context;
 mod dialogs;
 mod diff_comments;
 mod emoji;

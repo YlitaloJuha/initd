@@ -344,6 +344,8 @@ def claude():
     if isinstance(content, list):
         assert content[0]["source"]["data"].startswith("iVBOR")
         content = content[1]["text"]
+    if content.startswith("This chat moved to another folder"):
+        content = content.rpartition("User message\n")[2]
     if content == "resume" or (freehand and content == "/compact"):
         assert sys.argv[sys.argv.index("--resume") + 1] == thread_id
     if content == "never-started":

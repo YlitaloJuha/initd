@@ -1225,3 +1225,210 @@ fn a_refresh_keeps_open_folders_and_lights_up_what_is_new() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn outdated_lists_follow_the_workspace_to_another_chat() -> Result<()> {
+    const SIZE: [u32; 2] = [1120, 760];
+    let (dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let root = project(dir.path(), "shop")?;
+    let src = project(&root, "src")?;
+    fs::write(src.join("cart.rs"), "cart")?;
+    let ready = |app: &mut App| {
+        wait_while(app, &ctx, |app| {
+            let ex = &app.explorer[&app.desk.active];
+            ex.loading || !ex.pending.is_empty()
+        });
+    };
+    let later = |app: &mut App, n: usize| {
+        let mut out = None;
+        for _ in 0..n {
+            let t = ctx.input(|i| i.time);
+            out = Some(render(app, &ctx, SIZE, t + 0.1));
+            ready(app);
+        }
+        out.unwrap()
+    };
+    app.add_folders(vec![root.clone()], &ctx);
+    ready(&mut app);
+    let out = later(&mut app, 3);
+    click(&mut app, &ctx, SIZE, label_pos(&out, "src"));
+    let out = later(&mut app, 3);
+    label_pos(&out, "cart.rs");
+    // Another tab is in front while the turn ends.
+    app.show_tab(&ctx, Tab::Sessions);
+    later(&mut app, 2);
+    fs::write(src.join("total.rs"), "total")?;
+    fs::remove_file(src.join("cart.rs"))?;
+    app.refresh(&ctx, 0);
+    ready(&mut app);
+    later(&mut app, 2);
+    app.new_chat(&ctx, true);
+    let out = later(&mut app, 20);
+    assert!(shows(&out, "total.rs") && !shows(&out, "cart.rs"));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_read_is_not_asked_for_on_every_frame() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    const SIZE: [u32; 2] = [1120, 760];
+    let (dir, mut app, ctx) = app()?;
+    let root = project(dir.path(), "shop")?;
+    let locked = project(&root, "locked")?;
+    let ready = |app: &mut App| {
+        wait_while(app, &ctx, |app| {
+            let ex = &app.explorer[&0];
+            ex.loading || !ex.pending.is_empty()
+        })
+    };
+    app.add_folders(vec![root.clone()], &ctx);
+    ready(&mut app);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000))?;
+    let out = settled(&mut app, &ctx, SIZE, 1.);
+    click(&mut app, &ctx, SIZE, label_pos(&out, "locked"));
+    let mut asked = 0;
+    for _ in 0..60 {
+        let t = ctx.input(|i| i.time);
+        render(&mut app, &ctx, SIZE, t + 0.05);
+        asked += usize::from(!app.explorer[&0].pending.is_empty());
+        ready(&mut app);
+    }
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
+    assert!(asked <= 1, "asked {asked} times");
+    Ok(())
+}
+
+#[test]
+fn an_open_folder_that_became_a_file_goes_quietly() -> Result<()> {
+    const SIZE: [u32; 2] = [1120, 760];
+    let (dir, mut app, ctx) = app()?;
+    let root = project(dir.path(), "shop")?;
+    let src = project(&root, "src")?;
+    let sub = project(&src, "aaa")?;
+    let later = |app: &mut App, n: usize| {
+        let mut out = None;
+        for _ in 0..n {
+            let t = ctx.input(|i| i.time);
+            out = Some(render(app, &ctx, SIZE, t + 0.1));
+            wait_while(app, &ctx, |app| {
+                let ex = &app.explorer[&0];
+                ex.loading || !ex.pending.is_empty()
+            });
+        }
+        out.unwrap()
+    };
+    app.add_folders(vec![root.clone()], &ctx);
+    let out = later(&mut app, 3);
+    click(&mut app, &ctx, SIZE, label_pos(&out, "src"));
+    let out = later(&mut app, 3);
+    click(&mut app, &ctx, SIZE, label_pos(&out, "aaa"));
+    later(&mut app, 3);
+    fs::remove_dir_all(&sub)?;
+    fs::write(&sub, "now a file")?;
+    app.refresh(&ctx, 0);
+    later(&mut app, 5);
+    assert!(app.notice.is_empty(), "{}", app.notice);
+    Ok(())
+}
+
+#[test]
+fn the_count_of_indexed_files_moves_under_reduce_motion() -> Result<()> {
+    const SIZE: [u32; 2] = [1120, 760];
+    let (dir, mut app, ctx) = app()?;
+    app.desk.appearance.reduce_motion = true;
+    let root = project(dir.path(), "shop")?;
+    let body: String = (0..400)
+        .map(|n| format!("fn f{n}() {{ g{n}(); }}\n"))
+        .collect();
+    for n in 0..1500 {
+        fs::write(root.join(format!("f{n}.rs")), &body)?;
+    }
+    app.desk.session_mut().folders = vec![root];
+    app.explore_code(crate::intelligence::Mode::Definitions, "f1".into());
+    let out = settled(&mut app, &ctx, SIZE, 0.1);
+    click(&mut app, &ctx, SIZE, label_pos(&out, "Index this session"));
+    let (mut out, start) = (None, ctx.input(|i| i.time));
+    for n in 1..6 {
+        out = Some(render(&mut app, &ctx, SIZE, start + 0.2 * f64::from(n)));
+    }
+    assert!(
+        app.explorer[&0].code.starting().is_some(),
+        "the index was too quick"
+    );
+    let wait = out.unwrap().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    assert!(wait < Duration::from_secs(1), "next frame in {wait:?}");
+    Ok(())
+}
+
+#[test]
+fn a_running_refresh_is_said_in_words() -> Result<()> {
+    const SIZE: [u32; 2] = [1120, 760];
+    let (dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let root = project(dir.path(), "shop")?;
+    app.add_folders(vec![root], &ctx);
+    app.desk.session_mut().note("Earlier talk", false);
+    wait_while(&mut app, &ctx, |app| app.explorer[&0].loading);
+    let names = |out: &egui::FullOutput| {
+        let tree = out.platform_output.accesskit_update.as_ref().unwrap();
+        let both = tree.nodes.iter().flat_map(|(_, n)| [n.label(), n.value()]);
+        let mut names: Vec<String> = both.flatten().map(str::to_owned).collect();
+        names.sort();
+        names
+    };
+    let idle = names(&settled(&mut app, &ctx, SIZE, 1.));
+    app.explorer.get_mut(&0).unwrap().loading = true;
+    render(&mut app, &ctx, SIZE, 2.);
+    let busy = names(&settled(&mut app, &ctx, SIZE, 3.));
+    assert_ne!(idle, busy);
+    Ok(())
+}
+
+#[test]
+fn the_index_button_shows_work_only_while_it_works() -> Result<()> {
+    const SIZE: [u32; 2] = [1120, 760];
+    let (dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let root = project(dir.path(), "shop")?;
+    app.desk.session_mut().folders = vec![root];
+    render(&mut app, &ctx, SIZE, 0.);
+    wait_while(&mut app, &ctx, |app| app.explorer[&0].loading);
+    let grids = |out: &egui::FullOutput| {
+        let grid = |s: &egui::Shape| matches!(s, egui::Shape::Mesh(m) if m.vertices.len() == 64);
+        out.shapes.iter().filter(|s| grid(&s.shape)).count()
+    };
+    let out = settled(&mut app, &ctx, SIZE, 1.);
+    assert_eq!(grids(&out), 0);
+    let at = button_pos(&out, "Code index · Indexing off");
+    tap(&mut app, &ctx, SIZE, at, egui::PointerButton::Primary);
+    let t = ctx.input(|i| i.time);
+    let out = render(&mut app, &ctx, SIZE, t + 0.2);
+    assert!(app.explorer[&0].code.service.is_none());
+    assert_eq!(grids(&out), 0);
+    Ok(())
+}
+
+#[test]
+fn a_file_that_the_reply_changed_again_lights_up() -> Result<()> {
+    const SIZE: [u32; 2] = [1120, 760];
+    let (dir, mut app, ctx) = app()?;
+    let root = project(dir.path(), "shop")?;
+    app.add_folders(vec![root.clone()], &ctx);
+    wait_while(&mut app, &ctx, |app| app.explorer[&0].loading);
+    let mut reply = Entry::output("Claude", "Done");
+    reply.files.push(root.join("main.rs"));
+    app.desk.session_mut().history.push(reply);
+    // There is no Git here, and the name is an old one.
+    app.touch(0);
+    app.refresh(&ctx, 0);
+    wait_while(&mut app, &ctx, |app| app.explorer[&0].loading);
+    let now = ctx.input(|i| i.time);
+    assert_eq!(lit(&render(&mut app, &ctx, SIZE, now + 0.01)).len(), 1);
+    // Only once.
+    app.refresh(&ctx, 0);
+    wait_while(&mut app, &ctx, |app| app.explorer[&0].loading);
+    assert!(lit(&render(&mut app, &ctx, SIZE, now + 5.)).is_empty());
+    Ok(())
+}
