@@ -1402,6 +1402,37 @@ fn repeating_a_background_command_shows_the_run_still_without_a_reply() -> Resul
     let out = render(&mut app, &ctx, size, 0.2);
     assert_eq!(count(&out, "View output"), 1);
     assert_eq!(count(&out, "Background"), 1);
+
+    // Both runs later report completion without output, in reverse order.
+    // Only the run that Claude actually read can lose its status-only notice.
+    let p = Provider::Claude;
+    let notices = ["two", "one"].map(|id| {
+        let report = crate::provider::runtime::Report {
+            name: format!("Codex CLI · Review {id}"),
+            text: format!("Finished {id}.\n\nClaude reported the command status only. No Codex transcript was returned to initd."),
+            step: Some(Box::new(crate::provider::StepUpdate {
+                id: id.into(),
+                doing: "Running Codex CLI".into(),
+                done: "Codex CLI output".into(),
+                detail: command.into(),
+                result: Some((false, String::new())),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        (p, crate::provider::Signal::Report(report))
+    });
+    let s = app.desk.session_mut();
+    crate::engine::Job::replay(Route::Single(p), notices.into(), Duration::ZERO, s, &ctx);
+    s.history = serde_json::from_slice(&serde_json::to_vec(&s.history)?)?;
+    let out = settled(&mut app, &ctx, [980, 1050], 0.6);
+    assert_eq!(count(&out, "No output"), 1);
+    let notice = label_pos(
+        &out,
+        "Claude reported the command status only. No Codex transcript was returned to initd.",
+    );
+    assert!(notice.y > label_pos(&out, "Finished two.").y);
+    assert!(notice.y < label_pos(&out, "Finished one.").y);
     Ok(())
 }
 

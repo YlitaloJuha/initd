@@ -1,8 +1,16 @@
 //! Cross-provider exchanges are local disclosures, independent of the lead's
 //! message and its Copy, Quote and Ask actions.
 use super::*;
-use crate::{model::other, provider::consultation::invocation};
+mod background;
+mod output;
+use crate::{
+    model::other,
+    provider::consultation::{CODEX_OUTPUT, invocation},
+};
+pub(super) use background::Background;
+use background::task_output;
 use egui::{Align, FontId, Sense, vec2};
+use output::{cli_reply, report};
 
 fn mark(ui: &Ui, p: Provider, at: egui::Pos2) {
     let (icon, ink) = Icon::route(Route::Single(p));
@@ -156,7 +164,7 @@ fn cli(p: Provider, name: &str) -> bool {
         Provider::Claude => {
             name.starts_with("Ran Codex CLI ·")
                 || name.starts_with("Started Codex CLI ·")
-                || name == "Codex CLI output"
+                || name == CODEX_OUTPUT
                 || name.starts_with("Running Codex CLI")
         }
         Provider::Codex => {
@@ -171,124 +179,6 @@ impl egui::cache::ComputerMut<(Provider, &str), Option<std::sync::Arc<str>>> for
     fn compute(&mut self, (target, command): (Provider, &str)) -> Option<std::sync::Arc<str>> {
         invocation(target, command).map(Into::into)
     }
-}
-
-// Claude reports a launch, a status notification and a later Read as
-// separate steps, often in separate messages. Match only the exact task
-// output path returned by Bash. Never open a path from tool output.
-#[derive(Default)]
-pub(super) struct Background<'a> {
-    commands: HashMap<*const crate::model::StepDetail, &'a str>,
-    resolved: std::collections::HashSet<&'a str>,
-}
-
-impl<'a> Background<'a> {
-    pub(super) fn collect(entries: &'a [Entry]) -> Self {
-        let mut result = Self::default();
-        let mut launches = HashMap::new();
-        for entry in entries {
-            if entry.input || author(&entry.author) != Some(Provider::Claude) {
-                continue;
-            }
-            let Some(work) = &entry.work else { continue };
-            for (i, ((failed, name), detail)) in work.steps.iter().zip(&work.details).enumerate() {
-                if *failed {
-                    continue;
-                }
-                if name.starts_with("Started Codex CLI ·")
-                    && let Some(path) = task_output(&detail.output)
-                {
-                    launches.insert(path, detail);
-                } else if name.starts_with("Read ")
-                    && (!detail.output.is_empty() || detail.output_file.is_some())
-                    && let Some(&launch) = launches.get(detail.input.as_str())
-                {
-                    let command = launch.input.as_str();
-                    // A wrapper may print the location of redirected JSONL.
-                    // Require both the reported path and a subsequent recorded Read.
-                    let reply = redirected(command, &detail.output)
-                        .and_then(|path| {
-                            work.steps.iter().zip(&work.details).skip(i + 1).find_map(
-                                |((failed, title), d)| {
-                                    (!*failed
-                                        && title.starts_with("Read ")
-                                        && d.input == path
-                                        && (d.output_file.is_some()
-                                            || d.output.contains(r#""agent_message""#)))
-                                    .then_some(d)
-                                },
-                            )
-                        })
-                        .unwrap_or(detail);
-                    result.commands.insert(std::ptr::from_ref(reply), command);
-                    result.commands.insert(std::ptr::from_ref(launch), command);
-                    result.resolved.insert(command);
-                }
-            }
-        }
-        result
-    }
-
-    pub(super) fn answered(&self) -> usize {
-        self.commands.len()
-    }
-
-    pub(super) fn body<'b>(&self, entry: &'b Entry) -> &'b str {
-        if !entry.exchanges.is_empty() {
-            let answer = entry.body.rsplit_once("\n\nWorkflow ");
-            return answer.map_or(&entry.body, |(answer, _)| answer);
-        }
-        if entry.author.starts_with("Claude · Codex CLI · ")
-            && entry.work.as_ref().is_some_and(|w| {
-                w.details
-                    .iter()
-                    .any(|d| self.resolved.contains(d.input.as_str()))
-            })
-        {
-            entry.body.strip_suffix("\n\nClaude reported the command status only. No Codex transcript was returned to initd.").unwrap_or(&entry.body)
-        } else {
-            &entry.body
-        }
-    }
-}
-
-fn read_line(line: &str) -> &str {
-    let line = line.trim_start();
-    line.split_once(['\t', '→'])
-        .filter(|(number, _)| number.parse::<usize>().is_ok())
-        .map_or(line, |(_, s)| s.trim_start())
-}
-
-fn redirected<'a>(command: &str, output: &'a str) -> Option<&'a str> {
-    let (_, redirect) = command.split_once('>')?;
-    let target = redirect
-        .split_whitespace()
-        .next()?
-        .trim_matches(['"', '\'']);
-    let file = target.rsplit(['/', '\\']).next()?;
-    output
-        .lines()
-        .filter_map(|line| read_line(line).strip_prefix("OUT="))
-        .find(|path| !file.is_empty() && path.rsplit(['/', '\\']).next() == Some(file))
-}
-
-#[test]
-fn redirected_task_reply_requires_matching_file() {
-    let cmd = r#"codex exec --json 'test' > "$d/answer.jsonl" 2>&1"#;
-    assert_eq!(
-        redirected(cmd, "4\tOUT=/tmp/x/answer.jsonl"),
-        Some("/tmp/x/answer.jsonl")
-    );
-    assert_eq!(redirected(cmd, "4\tOUT=/tmp/x/other.jsonl"), None);
-    assert_eq!(cli_reply(Provider::Codex,"1\t{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"yes\"}}").as_deref(),Some("yes"));
-}
-
-fn task_output(launch: &str) -> Option<&str> {
-    let (id, output) = launch
-        .strip_prefix("Command running in background with ID: ")?
-        .split_once(". Output is being written to: ")?;
-    let (path, _) = output.split_once(". You will be notified")?;
-    (path.rsplit(['/', '\\']).next()?.strip_suffix(".output")? == id).then_some(path)
 }
 
 pub(super) fn saved(
@@ -316,13 +206,11 @@ pub(super) fn saved(
         let detail = work.details.get(n);
         let input = detail.map_or("", |d| d.input.as_str());
         // The same command can run again, so match the launch itself.
-        let linked = detail
-            .and_then(|d| background.commands.get(&std::ptr::from_ref(d)))
-            .copied();
+        let linked = detail.and_then(|d| background.command(d));
         if (name.starts_with("Started Codex CLI ·") && linked.is_some())
-            || (name == "Codex CLI output"
-                && background.resolved.contains(input)
-                && detail.is_some_and(|d| d.output.is_empty() && d.output_file.is_none()))
+            || (name == CODEX_OUTPUT
+                && !failed
+                && detail.is_some_and(|d| background.answered_report(d)))
         {
             continue;
         }
@@ -456,106 +344,4 @@ fn cli_body(
         });
         details::result(ui, "", output, failed, running);
     }
-}
-
-// Only typed assistant text is a reply. Keep diagnostics and command
-// results under their original CLI output label.
-fn cli_reply(provider: Provider, output: &str) -> Option<String> {
-    if output.len() > 512 * 1024 {
-        return None;
-    }
-    let mut messages = vec![];
-    for line in output.lines() {
-        let line = read_line(line);
-        if !line.starts_with('{') {
-            continue;
-        }
-        let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
-        match provider {
-            Provider::Claude if event["type"] == "result" && event["is_error"] == false => {
-                return event["result"]
-                    .as_str()
-                    .filter(|s| !s.trim().is_empty())
-                    .map(str::to_owned);
-            }
-            Provider::Codex
-                if event["type"] == "item.completed"
-                    && event["item"]["type"] == "agent_message" =>
-            {
-                if let Some(text) = event["item"]["text"]
-                    .as_str()
-                    .filter(|s| !s.trim().is_empty())
-                {
-                    messages.push(text.to_owned());
-                }
-            }
-            _ => {}
-        }
-    }
-    (!messages.is_empty()).then(|| messages.join("\n\n"))
-}
-
-fn report(text: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_str(text).ok()?;
-    let mut body = if let Some(verdict) = value["verdict"].as_str() {
-        format!("**Verdict · {verdict}**\n\n{}", value["feedback"].as_str()?)
-    } else {
-        format!(
-            "{}\n\n{}",
-            value["outcome"].as_str()?,
-            value["evidence"].as_str()?
-        )
-    };
-    if let Some(items) = value["findings"].as_array() {
-        for finding in items {
-            body.push_str(&format!(
-                "\n\n**{}**\n\n{}\n\n{}",
-                finding["location"].as_str()?,
-                finding["evidence"].as_str()?,
-                finding["action"].as_str()?
-            ));
-        }
-    }
-    for (key, title) in [
-        ("checks", "Checks"),
-        ("uncertainties", "Uncertainties"),
-        ("files", "Files"),
-    ] {
-        if let Some(items) = value[key].as_array().filter(|a| !a.is_empty()) {
-            body.push_str(&format!("\n\n**{title}**\n"));
-            for item in items {
-                body.push_str(&format!("\n- {}", item.as_str()?));
-            }
-        }
-    }
-    Some(body)
-}
-
-#[test]
-fn cli_transcripts_exclude_tools_and_failed_results() {
-    let events = r#"{"type":"item.completed","item":{"type":"command_execution","text":"not a reply"}}
-{"type":"item.completed","item":{"type":"agent_message","text":"Reviewed"}}
-{"type":"item.completed","item":{"type":"agent_message","text":"Looks good"}}"#;
-    assert_eq!(
-        cli_reply(Provider::Codex, events).as_deref(),
-        Some("Reviewed\n\nLooks good")
-    );
-    assert_eq!(
-        cli_reply(
-            Provider::Claude,
-            r#"{"type":"result","is_error":false,"result":"Confirmed"}"#
-        )
-        .as_deref(),
-        Some("Confirmed")
-    );
-    assert!(
-        cli_reply(
-            Provider::Claude,
-            r#"{"type":"result","is_error":true,"result":"error"}"#
-        )
-        .is_none()
-    );
-    assert!(cli_reply(Provider::Codex, "exit code 0").is_none());
 }

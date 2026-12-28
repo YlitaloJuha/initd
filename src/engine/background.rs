@@ -160,8 +160,8 @@ impl Live {
                 let detail = model::StepDetail {
                     input: step.detail,
                     output: step.output,
-                    output_file: None,
                     secs: step.took.map(|t| t.as_secs()),
+                    ..Default::default()
                 };
                 (title, detail)
             })
@@ -435,10 +435,15 @@ impl Job {
             ..Default::default()
         };
         live.meter.freehand = freehand;
+        let task = report.step.as_ref().map(|step| step.id.clone());
         if let Some(step) = report.step {
             live.step(*step);
         }
-        push_report(s, live.take_output(author, None, report.failed, None));
+        let mut entry = live.take_output(author, None, report.failed, None);
+        if let Some(detail) = entry.work.as_mut().and_then(|w| w.details.first_mut()) {
+            detail.task_id = task.filter(|id| !id.is_empty());
+        }
+        push_report(s, entry);
     }
 }
 
