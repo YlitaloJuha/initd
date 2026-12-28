@@ -589,10 +589,13 @@ fn time_label(t: i64, format: &str) -> String {
         .unwrap_or_default()
 }
 fn figure(s: &Sum, metric: Metric) -> String {
-    match metric {
-        Metric::Cost if s.unpriced() => "Unpriced".into(),
-        Metric::Tokens if s.measured == 0 && s.missing > 0 => "—".into(),
-        _ => format(metric, s.amount(metric)),
+    if s.unknown(metric) {
+        match metric {
+            Metric::Cost => "Unpriced".into(),
+            Metric::Tokens => "—".into(),
+        }
+    } else {
+        format(metric, s.amount(metric))
     }
 }
 fn format(metric: Metric, v: f64) -> String {
@@ -766,10 +769,15 @@ fn overview(
     }
     if metric == Metric::Tokens && t.missing > 0 {
         ui.add_space(12.);
-        ui.label(label(format!(
-            "{} model records lack token counters and are excluded from totals.",
-            t.missing
-        )));
+        let note = if t.missing == 1 {
+            "1 model record lacks token counters and is excluded from totals.".into()
+        } else {
+            format!(
+                "{} model records lack token counters and are excluded from totals.",
+                t.missing
+            )
+        };
+        ui.label(label(note));
     }
     ui.add_space(28.);
     let hourly = r.filter.days == 1;
@@ -806,7 +814,7 @@ fn summary_column(ui: &mut Ui, r: &Report, metric: Metric) {
     let t = &r.total;
     ui.add(
         egui::Label::new(
-            RichText::new(format(metric, t.amount(metric)))
+            RichText::new(figure(t, metric))
                 .size(36.)
                 .family(bold())
                 .color(colors().fg),
@@ -870,10 +878,7 @@ fn provider_row(ui: &mut Ui, r: &Report, p: Provider, metric: Metric) {
     );
     let share = s.share(&r.total, metric).map_or("—".into(), percent);
     let detail = match metric {
-        Metric::Cost => format!(
-            "{share} of cost · {} tokens",
-            compact(s.tokens.total() as f64)
-        ),
+        Metric::Cost => format!("{share} of cost · {} tokens", figure(s, Metric::Tokens)),
         Metric::Tokens => format!("{share} of tokens · {}", figure(s, Metric::Cost)),
     };
     pen.text(
@@ -1041,12 +1046,30 @@ fn totals(ui: &mut Ui, r: &Report, metric: Metric) {
     let t = &r.total;
     heading(ui, "Totals");
     ui.add_space(8.);
+    let tokens = |n: u64| {
+        if t.unknown(Metric::Tokens) {
+            "—".into()
+        } else {
+            compact(n as f64)
+        }
+    };
+    let output = if t.unknown(Metric::Tokens) {
+        "No output token count reported".into()
+    } else {
+        format!("Includes {} reasoning tokens", number(t.tokens.reasoning))
+    };
+    let savings = if t.unknown(Metric::Tokens) || (t.tokens.read > 0 && t.cost.cache_estimates == 0)
+    {
+        "—".into()
+    } else {
+        usd(t.cost.cache_savings)
+    };
     let figures = [
-        ("Processed tokens", compact(t.tokens.total() as f64), "Input, cache reads, cache writes and output".to_owned()),
-        ("Cached input", compact(t.tokens.read as f64), "Input read from the cache".into()),
-        ("Uncached input", compact(t.tokens.input as f64), "New input, excluding cache reads and writes".into()),
-        ("Output", compact(t.tokens.output as f64), format!("Includes {} reasoning tokens", number(t.tokens.reasoning))),
-        ("Cache savings", usd(t.cost.cache_savings), "Cache reads billed at the input rate minus their cache rate, where a model rate is known".into()),
+        ("Processed tokens", figure(t, Metric::Tokens), "Input, cache reads, cache writes and output".to_owned()),
+        ("Cached input", tokens(t.tokens.read), "Input read from the cache".into()),
+        ("Uncached input", tokens(t.tokens.input), "New input, excluding cache reads and writes".into()),
+        ("Output", tokens(t.tokens.output), output),
+        ("Cache savings", savings, "Cache reads billed at the input rate minus their cache rate, where a model rate is known".into()),
     ];
     metric_grid(ui, &figures);
     if metric == Metric::Tokens {
@@ -1359,7 +1382,7 @@ fn model_table(ui: &mut Ui, r: &Report, metric: Metric) -> Option<(Provider, Str
         let mut cells = vec![
             (cost.0, cost.1, 96.),
             (share, colors().muted, 72.),
-            (compact(s.tokens.total() as f64), colors().muted, 80.),
+            (figure(s, Metric::Tokens), colors().muted, 80.),
         ];
         if narrow {
             cells.remove(1);
@@ -1367,6 +1390,11 @@ fn model_table(ui: &mut Ui, r: &Report, metric: Metric) -> Option<(Provider, Str
         figures_at(pen, rect, y + 4., &cells);
         let hint = if priceable {
             format!("{name} · set a custom rate")
+        } else if s.unknown(Metric::Tokens) {
+            format!(
+                "{name} · tokens unreported · {} records",
+                number(s.requests)
+            )
         } else {
             format!(
                 "{name} · {} tokens · {} records",
@@ -1422,11 +1450,7 @@ fn day_table(ui: &mut Ui, r: &Report, hourly: bool) {
             })
             .collect::<Vec<_>>();
         cells.push((figure(&period.total, Metric::Cost), colors().fg, 96.));
-        cells.push((
-            compact(period.total.tokens.total() as f64),
-            colors().muted,
-            80.,
-        ));
+        cells.push((figure(&period.total, Metric::Tokens), colors().muted, 80.));
         figures_at(pen, rect, y, &cells);
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &when));
     }
@@ -1465,7 +1489,7 @@ fn session_table(ui: &mut Ui, r: &Report, metric: Metric, desk: &Desk) {
                     colors().muted,
                     72.,
                 ),
-                (compact(s.tokens.total() as f64), colors().muted, 80.),
+                (figure(s, Metric::Tokens), colors().muted, 80.),
             ],
         );
         let folders = session
@@ -1794,6 +1818,80 @@ mod tests {
         screen.press("Forget imported counts");
         screen.app.stats.section = Section::Tokens;
         assert_eq!(screen.figure("Processed tokens"), "50");
+        Ok(())
+    }
+
+    #[test]
+    fn missing_counters_are_distinct_from_zero_in_every_usage_view() -> Result<()> {
+        for (count, tokens, cost, share) in [
+            (None, "—", "Unpriced", "—"),
+            (Some(0), "0", "$0.00", "0%"),
+            (Some(42), "42", "$0.00", "100%"),
+        ] {
+            let mut row = record(Provider::Claude, "test-model", count);
+            row.at = Local::now().start_of_day()?.timestamp().as_second() - 1;
+            row.charges[0].usd = count.map(|_| 0.);
+            let day = period_label(row.at, false);
+            let mut screen = Screen::open(Section::Tokens, vec![row])?;
+            screen.app.desk.session_mut().title = "Check measurements".into();
+            for (section, headline, caption) in [
+                (Section::Tokens, tokens, "1 session"),
+                (Section::Cost, cost, "1 session · API estimate"),
+            ] {
+                screen.app.stats.section = section;
+                let words = screen.texts();
+                let at = words.iter().position(|w| w == caption).unwrap();
+                assert_eq!(words[at - 1], headline);
+                if section == Section::Tokens && count.is_none() {
+                    assert!(words.iter().any(|w| w.starts_with("1 model record lacks ")));
+                }
+                let detail = if section == Section::Tokens {
+                    format!("{share} of tokens · {cost}")
+                } else {
+                    let share = if count.is_some() { "0%" } else { "—" };
+                    format!("{share} of cost · {tokens} tokens")
+                };
+                assert!(words.contains(&detail), "{detail}");
+                assert_eq!(screen.figure("Processed tokens"), tokens);
+                assert_eq!(screen.figure("Uncached input"), tokens);
+                for caption in ["Cached input", "Output"] {
+                    assert_eq!(
+                        screen.figure(caption),
+                        if count.is_some() { "0" } else { "—" }
+                    );
+                }
+                assert_eq!(
+                    screen.figure("Cache savings"),
+                    if count.is_some() { "$0.00" } else { "—" }
+                );
+                for (breakdown, row) in [
+                    (Breakdown::Model, "test-model"),
+                    (Breakdown::Day, day.as_str()),
+                    (Breakdown::Session, "Check measurements"),
+                ] {
+                    screen.app.stats.breakdown = breakdown;
+                    let words = screen.texts();
+                    let at = words.iter().rposition(|w| w == row).expect(row);
+                    // The cells are painted from right to left, starting with tokens.
+                    assert_eq!(words[at + 1], tokens, "{row}");
+                    if section == Section::Tokens && breakdown != Breakdown::Day {
+                        assert_eq!(words[at + 2], if count.is_none() { "" } else { share });
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_reported_price_does_not_imply_a_known_cache_rate() -> Result<()> {
+        let mut row = record(Provider::Codex, "unlisted", Some(0));
+        row.charges[0].tokens.as_mut().unwrap().read = 70;
+        row.charges[0].usd = Some(0.25);
+        let mut screen = Screen::open(Section::Cost, vec![row])?;
+        assert!(screen.shows("$0.25"));
+        assert_eq!(screen.figure("Cached input"), "70");
+        assert_eq!(screen.figure("Cache savings"), "—");
         Ok(())
     }
 
