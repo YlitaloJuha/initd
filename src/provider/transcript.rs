@@ -15,12 +15,42 @@ pub(super) struct Transcript<const SUMMARY: bool = false> {
     parts: Vec<Part>,
 }
 
-impl<const SUMMARY: bool> Transcript<SUMMARY> {
-    // A plan that Claude asked about is not its answer.
-    pub fn is_empty(&self) -> bool {
-        self.parts.iter().all(|p| p.id.starts_with("plan:"))
+impl Transcript {
+    // A plan that Claude asked about is not its answer. If the last
+    // assistant frame was lost, the result can still finish its text.
+    pub fn result(&mut self, value: &str, events: &Events) {
+        if value.trim().is_empty() {
+            return;
+        }
+        let mut replies = self
+            .parts
+            .iter()
+            .rev()
+            .filter(|p| !p.id.starts_with("plan:"));
+        let Some(last) = replies.next() else {
+            return self.complete("result", value, events);
+        };
+        let blank = last.text.trim().is_empty() && replies.all(|p| p.text.trim().is_empty());
+        if blank || (!last.done && value.starts_with(&last.text)) {
+            let id = last.id.clone();
+            self.confirm(&id, value, events);
+        }
     }
 
+    // A turn snapshot can fill or correct even a completed item. Ordinary
+    // duplicate completion events and late deltas still leave it alone.
+    pub fn confirm(&mut self, id: &str, value: &str, events: &Events) {
+        let i = self.position(id);
+        if !self.parts[i].done {
+            self.complete(id, value, events);
+        } else if self.parts[i].text != value {
+            self.parts[i].text = value.to_owned();
+            self.publish(events);
+        }
+    }
+}
+
+impl<const SUMMARY: bool> Transcript<SUMMARY> {
     fn position(&mut self, id: &str) -> usize {
         if let Some(i) = self.parts.iter().rposition(|p| p.id == id) {
             return i;
@@ -109,10 +139,14 @@ impl<const SUMMARY: bool> Transcript<SUMMARY> {
         reported: &HashSet<&str>,
         events: &Events,
     ) {
-        let latest = self
+        // A later stream can have been abandoned. Keep its partial text
+        // only if the turn did not supply a confirmed answer.
+        let answer = |p: &Part| candidates.contains(&p.id) && !p.text.trim().is_empty();
+        let confirmed = self
             .parts
             .iter()
-            .rposition(|p| candidates.contains(&p.id) && !p.text.trim().is_empty());
+            .any(|p| p.done && reported.contains(p.id.as_str()) && answer(p));
+        let latest = self.parts.iter().rposition(answer).filter(|_| !confirmed);
         let mut changed = false;
         for (i, part) in self.parts.iter_mut().enumerate() {
             if candidates.contains(&part.id)
