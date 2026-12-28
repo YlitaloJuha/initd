@@ -4,6 +4,7 @@ mod alerts;
 mod art;
 mod chat;
 mod chrome;
+mod closing;
 mod code;
 mod palette;
 mod trees;
@@ -1619,16 +1620,7 @@ impl App {
         self.alert(ctx, &before);
         self.poll_sleep(ctx);
         let closing = ctx.input(|i| i.viewport().close_requested());
-        if closing && self.session_editor.finding_busy() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.dialog = Dialog::SessionTemplates;
-            return;
-        }
-        if closing && self.trees.busy {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            if self.dialog != Dialog::Schedule {
-                self.dialog = Dialog::Worktrees;
-            }
+        if closing && self.keep_busy_dialog_open(ctx) {
             return;
         }
         // The last edit and a native close can arrive in one batch. Let the
@@ -1638,22 +1630,12 @@ impl App {
         if last_edit {
             self.frame(ctx);
         }
-        // A close must wait for durable publication. One save covers a due
-        // one too, as a second would rotate away its backup.
-        if !closing {
-            self.save_due(ctx);
-        } else if !self.ready_to_exit()
-            || self.dirty()
-            || self.paint.editor.is_some()
-            || !self.save_now()
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.dialog = Dialog::Closing;
+        if closing {
+            if self.request_close(ctx) {
+                return;
+            }
         } else {
-            // The final snapshot is durable. Freeze edits through Drop so
-            // another save cannot rotate the recovery copy away.
-            self.ready_to_close = true;
-            return;
+            self.save_due(ctx);
         }
         let behind_dialog = (self.dialog == Dialog::None).then(|| ctx.memory(|m| m.focused()));
         if !last_edit {
@@ -1694,25 +1676,6 @@ impl App {
         }
         !self.covered() && !egui::Popup::is_any_open(ctx)
     }
-    fn ready_to_exit(&self) -> bool {
-        !self.learning.running()
-            && self.jobs.is_empty()
-            && self.background_jobs.is_empty()
-            && self.explorer.values().all(|ex| ex.saving.is_empty())
-            && !self.paint.busy()
-            && !self.setup.updating.contains(&true)
-            && !self
-                .setup
-                .connections
-                .iter()
-                .any(onboarding::Connection::running)
-            && !self.github.busy
-            && !self.drafts.values().any(history::Draft::running)
-            && self.undoing.is_none()
-    }
-    fn dirty(&self) -> bool {
-        self.explorer.values().any(Explorer::has_unsaved)
-    }
 }
 
 /// The slowest and fastest scroll speeds offered, in percent.
@@ -1738,22 +1701,7 @@ pub(super) fn scroll_speed(input: &mut egui::RawInput, percent: u16) {
 impl eframe::App for App {
     fn raw_input_hook(&mut self, _ctx: &Context, raw_input: &mut egui::RawInput) {
         if raw_input.viewport().close_requested() {
-            // Text already entered belongs to the current editor. A click
-            // or shortcut must not start work or act on a new close dialog.
-            raw_input.events.retain(|e| {
-                matches!(
-                    e,
-                    egui::Event::Text(_)
-                        | egui::Event::Paste(_)
-                        | egui::Event::Cut
-                        | egui::Event::Ime(_)
-                        | egui::Event::Key {
-                            key: Key::Backspace | Key::Delete,
-                            pressed: true,
-                            ..
-                        }
-                )
-            });
+            closing::keep_edits(raw_input);
             return;
         }
         scroll_speed(raw_input, self.desk.appearance.scroll);
