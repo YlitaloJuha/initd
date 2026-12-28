@@ -4,6 +4,7 @@ use std::{collections::BTreeSet, sync::Mutex};
 
 mod scenes;
 mod standard;
+mod variants;
 
 pub(super) fn run() -> Result<()> {
     let names = std::env::var("INITD_SHOTS").ok();
