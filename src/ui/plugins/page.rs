@@ -1,20 +1,30 @@
-//! What the Plugins page shows: a section for each CLI with one line for each plugin, and the page
-//! of one plugin with its facts.
+//! Provider sections, filtering and actions on the Plugins page.
+mod details;
+mod line;
 use super::*;
 use egui::{Align, FontId, Layout, Rect, Response, Sense, UiBuilder, vec2};
+use line::{controls, draw, fold};
 use rows::{ROW, ago, boxed, contents, first, from_key, within};
 
 /// Rows at first, and then with each click.
 const FIRST: usize = 10;
 const STEP: usize = 40;
-/// Where the values of the facts start.
-const NAMES: f32 = 84.;
 pub(super) const OUTSIDE: &str = "Also applies outside initd.";
 const CONNECTORS: &str = "https://claude.ai/settings/connectors";
 /// An answer of the marketplaces that is older says little about today.
 const DAY: i64 = 86400;
 /// More of them than this fold into one line.
 const FEW: usize = 3;
+
+struct Line<'a> {
+    name: &'a str,
+    about: &'a str,
+    /// All of it for a screen reader.
+    said: String,
+    dot: Option<Color32>,
+    place: Provider,
+    first: bool,
+}
 
 /// What stands on the right of a row.
 #[derive(Default)]
@@ -36,16 +46,10 @@ enum Hit {
 }
 
 impl View {
-    pub(super) fn page(
-        &mut self,
-        ui: &mut Ui,
-        ctx: &Context,
-        setup: &Setup,
-        act: &mut Option<Act>,
-    ) {
+    pub(super) fn page(&mut self, ui: &mut Ui, setup: &Setup, act: &mut Option<Act>) {
         ui.spacing_mut().item_spacing = vec2(8., 6.);
         self.toolbar(ui, act);
-        self.signing_in(ui, ctx, act);
+        self.signing_in(ui, act);
         self.list();
         self.foot(ui, setup, None, act);
         let mut more = self.more;
@@ -58,7 +62,7 @@ impl View {
                 for p in BOTH {
                     ui.push_id(p, |ui| {
                         let more = &mut more[p as usize];
-                        self.section(ui, ctx, setup, p, more, &mut folds, act);
+                        self.section(ui, setup, p, more, &mut folds, act);
                     });
                 }
             });
@@ -133,7 +137,7 @@ impl View {
         times.join("\n")
     }
 
-    fn signing_in(&self, ui: &mut Ui, ctx: &Context, act: &mut Option<Act>) {
+    fn signing_in(&self, ui: &mut Ui, act: &mut Option<Act>) {
         let Some(now) = &self.sign_in else { return };
         inset().inner_margin(8).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -155,7 +159,7 @@ impl View {
                 if let Some(page) = &now.page
                     && ui.button("Open again").clicked()
                 {
-                    ctx.open_url(egui::OpenUrl::new_tab(page));
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(page));
                 }
                 if ui.button("Cancel").clicked() {
                     *act = Some(Act::StopSignIn);
@@ -201,11 +205,9 @@ impl View {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn section(
         &self,
         ui: &mut Ui,
-        ctx: &Context,
         setup: &Setup,
         p: Provider,
         more: &mut usize,
@@ -255,12 +257,12 @@ impl View {
             ui.colored_label(c.warn, error);
             ui.add_space(4.);
         }
-        self.results(ui, ctx, p, act);
-        boxed(ui, |ui| self.rows(ui, ctx, setup, p, more, folds, act));
+        self.results(ui, p, act);
+        boxed(ui, |ui| self.rows(ui, setup, p, more, folds, act));
         ui.add_space(6.);
     }
 
-    fn results(&self, ui: &mut Ui, ctx: &Context, p: Provider, act: &mut Option<Act>) {
+    fn results(&self, ui: &mut Ui, p: Provider, act: &mut Option<Act>) {
         let side = &self.sides[p as usize];
         if side.results.is_empty() && side.accounts.is_empty() {
             return;
@@ -282,7 +284,7 @@ impl View {
                     ui.horizontal(|ui| {
                         ui.colored_label(c.warn, format!("{name} · Sign-in needed"));
                         if ui.button("Sign in").on_hover_text(page).clicked() {
-                            ctx.open_url(egui::OpenUrl::new_tab(page));
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(page));
                         }
                     });
                 }
@@ -297,11 +299,9 @@ impl View {
         ui.add_space(6.);
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn rows(
         &self,
         ui: &mut Ui,
-        ctx: &Context,
         setup: &Setup,
         p: Provider,
         more: &mut usize,
@@ -311,16 +311,18 @@ impl View {
         let i = p as usize;
         let side = &self.sides[i];
         let searching = !self.query.trim().is_empty();
-        let (own, folded): (Vec<usize>, Vec<_>) = self.rows[i]
-            .iter()
-            .partition(|&&row| self.tab == Tab::Browse || !builtin(&side.plugins[row]));
+        // list() sorts built-ins last. Borrow the cached ranges, even for
+        // a catalogue with thousands of entries and only ten on screen.
+        let rows = &self.rows[i];
+        let split = rows.partition_point(|&row| !builtin(&side.plugins[row]));
+        let (own, folded) = rows.split_at(split);
         let room = if self.tab == Tab::Browse {
             FIRST + *more
         } else {
             usize::MAX
         };
         for &row in own.iter().take(room) {
-            self.plugin(ui, ctx, setup, p, row, act);
+            self.plugin(ui, setup, p, row, act);
         }
         if own.len() > room && fold(ui, "Show more", None) {
             *more += STEP;
@@ -358,8 +360,8 @@ impl View {
                     folds.0 = !folds.0;
                 }
                 if folds.0 || searching {
-                    for row in folded {
-                        self.plugin(ui, ctx, setup, p, row, act);
+                    for &row in folded {
+                        self.plugin(ui, setup, p, row, act);
                     }
                 }
             }
@@ -381,15 +383,7 @@ impl View {
         }
     }
 
-    fn plugin(
-        &self,
-        ui: &mut Ui,
-        ctx: &Context,
-        setup: &Setup,
-        p: Provider,
-        row: usize,
-        act: &mut Option<Act>,
-    ) {
+    fn plugin(&self, ui: &mut Ui, setup: &Setup, p: Provider, row: usize, act: &mut Option<Act>) {
         let side = &self.sides[p as usize];
         let plugin = &side.plugins[row];
         let name = plugin.title();
@@ -429,12 +423,12 @@ impl View {
             place: p,
             first: first(ui),
         };
-        let menu = |ui: &mut Ui, act: &mut Option<Act>, back: &Response| {
-            self.menu(ui, ctx, p, row, ready, back, act);
-        };
-        let hit = ui.push_id(&plugin.id, |ui| draw(ui, &line, &right, ready, menu, act));
-        if let Some((hit, resp)) = hit.inner {
-            self.hit(ui, setup, p, row, hit, &resp, act);
+        let hit = ui.push_id(&plugin.id, |ui| {
+            let mut menu = |ui: &mut Ui, back: &Response| self.menu(ui, p, row, ready, back, act);
+            draw(ui, &line, &right, ready, Some(&mut menu))
+        });
+        if let Some(hit) = hit.inner {
+            self.hit(ui, setup, p, row, hit, act);
         }
     }
 
@@ -479,22 +473,20 @@ impl View {
         right
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn hit(
         &self,
         ui: &Ui,
         setup: &Setup,
         p: Provider,
         row: usize,
-        hit: Hit,
-        resp: &Response,
+        (hit, resp): (Hit, Response),
         act: &mut Option<Act>,
     ) {
         let side = &self.sides[p as usize];
         let plugin = &side.plugins[row];
         let question = match (hit, &plugin.state) {
             (Hit::Row, _) => {
-                *act = Some(Act::Open(p, row, from_key(ui, resp)));
+                *act = Some(Act::Open(p, row, from_key(ui, &resp)));
                 return;
             }
             (Hit::Button, None) => {
@@ -521,14 +513,12 @@ impl View {
                 Question::one(change, p, plugin)
             }
         };
-        *act = Some(ask(ui, resp, question));
+        *act = Some(ask(ui, &resp, question));
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn menu(
         &self,
         ui: &mut Ui,
-        ctx: &Context,
         p: Provider,
         row: usize,
         ready: bool,
@@ -556,7 +546,7 @@ impl View {
                 .on_hover_text(&plugin.website)
                 .clicked()
         {
-            ctx.open_url(egui::OpenUrl::new_tab(&plugin.website));
+            ui.ctx().open_url(egui::OpenUrl::new_tab(&plugin.website));
         }
         if removable(plugin) && ready {
             chrome::menu_separator(ui);
@@ -602,10 +592,9 @@ impl View {
             place: p,
             first: first(ui),
         };
-        let none = |_: &mut Ui, _: &mut Option<Act>, _: &Response| {};
         let hit = ui
             .push_id(("server", &server.name), |ui| {
-                draw(ui, &line, &right, self.sign_in.is_none(), none, act)
+                draw(ui, &line, &right, self.sign_in.is_none(), None)
             })
             .inner;
         if hit.is_some_and(|(hit, _)| hit == Hit::Button) {
@@ -613,210 +602,6 @@ impl View {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(CONNECTORS));
             } else {
                 *act = Some(Act::SignIn(p, server.clone()));
-            }
-        }
-    }
-
-    /// The page of one plugin: a block for each CLI, and what can be done with it.
-    pub(super) fn details(&self, ui: &mut Ui, ctx: &Context, setup: &Setup, act: &mut Option<Act>) {
-        let Some(open) = &self.open else { return };
-        ui.spacing_mut().item_spacing = vec2(8., 6.);
-        self.foot(ui, setup, Some(open), act);
-        ScrollArea::vertical()
-            .id_salt("plugin page")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.;
-                let abouts = open.blocks.iter().flat_map(|(_, read)| {
-                    let long = read.details().map(|details| details.about.as_str());
-                    [long.unwrap_or_default(), &read.plugin.about]
-                });
-                if let Some(about) = abouts.into_iter().find(|about| !about.is_empty()) {
-                    let about = RichText::new(about).size(13.).color(colors().muted);
-                    ui.add(egui::Label::new(about).wrap());
-                }
-                self.signing_in(ui, ctx, act);
-                for (p, read) in &open.blocks {
-                    ui.push_id(p, |ui| {
-                        self.block(ui, ctx, setup, *p, read, open.more, act);
-                    });
-                }
-            });
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn block(
-        &self,
-        ui: &mut Ui,
-        ctx: &Context,
-        setup: &Setup,
-        p: Provider,
-        read: &Reading,
-        more: Option<(Provider, Fact)>,
-        act: &mut Option<Act>,
-    ) {
-        let c = colors();
-        let side = &self.sides[p as usize];
-        let Some(row) = side.index(&read.plugin.id) else {
-            return;
-        };
-        let plugin = &side.plugins[row];
-        let ready = self.ready(p, setup) && self.question.is_none();
-        ui.add_space(12.);
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::hover());
-        let (icon, ink) = Icon::route(Route::Single(p));
-        icon.draw(ui.painter(), r.left_center() + vec2(9., 0.), 15., ink);
-        let mut right = self.right(p, plugin);
-        let unknown = side.offer(plugin).map(|offer| &offer.new) == Some(&Some(New::Unknown));
-        let check = unknown && right.button.is_none();
-        if check {
-            right.button = Some(("Check for update…".into(), false));
-        }
-        let (edge, hit) = controls(ui, r, plugin.title(), p, &right, ready);
-        let font = FontId::new(14., bold());
-        let name = ui.painter().layout_no_wrap(p.name().to_owned(), font, c.fg);
-        let at = r.left_center() + vec2(24., -name.size().y / 2.);
-        let left = at.x + name.size().x + 8.;
-        ui.painter().galley(at, name, c.fg);
-        let version = r.with_min_x(left).with_max_x(edge);
-        let text = short(&plugin.version);
-        chrome::line(
-            ui.painter(),
-            version,
-            text,
-            FontId::proportional(12.),
-            c.muted,
-        );
-        if let Some((hit, resp)) = hit {
-            if hit == Hit::Button && check {
-                *act = Some(ask(ui, &resp, Question::update(p, side, &[plugin])));
-            } else {
-                self.hit(ui, setup, p, row, hit, &resp, act);
-            }
-        }
-        ui.add_space(4.);
-        let warn = |ui: &mut Ui, text: &str| {
-            ui.colored_label(c.warn, text);
-            ui.add_space(4.);
-        };
-        self.results(ui, ctx, p, act);
-        if plugin.state.is_none() && !plugin.refused.is_empty() {
-            warn(ui, &plugin.refused);
-        }
-        if let Some(fixed) = plugin.state.as_ref().and_then(|state| state.fixed) {
-            ui.label(label(fixed));
-            ui.add_space(4.);
-        }
-        if let Look::Failed(error) = &read.look {
-            warn(ui, error);
-        }
-        if let Some(details) = read.details() {
-            let gaps = details.gaps.iter().chain([&details.note]);
-            for gap in gaps.filter(|gap| !gap.is_empty()) {
-                warn(ui, gap);
-            }
-        }
-        boxed(ui, |ui| self.facts(ui, p, row, read, more, act));
-    }
-
-    fn facts(
-        &self,
-        ui: &mut Ui,
-        p: Provider,
-        row: usize,
-        read: &Reading,
-        more: Option<(Provider, Fact)>,
-        act: &mut Option<Act>,
-    ) {
-        let plugin = &self.sides[p as usize].plugins[row];
-        let mut list = |ui: &mut Ui, what: Fact, name: &str, value: &str, lines: &[String]| {
-            let open = more == Some((p, what));
-            let end = if lines.is_empty() {
-                End::Nothing
-            } else {
-                End::List(open)
-            };
-            if fact(ui, name, value, end) {
-                *act = Some(Act::More((!open).then_some((p, what))));
-            }
-            if open {
-                contents(ui, lines, NAMES, what == Fact::Runs);
-            }
-        };
-        if read.loading() {
-            fact(ui, "Adds", "Reading…", End::Busy);
-        }
-        if let Some(details) = read.details() {
-            if details.note.is_empty() {
-                list(ui, Fact::Adds, "Adds", &adds(details), &parts(details));
-            }
-            if !details.permissions.is_empty() {
-                let runs = runs(&details.permissions);
-                // Commands are the first thing to know.
-                let hooks = details.permissions.iter().any(|line| does(line) == "Runs");
-                let name = if hooks { "Runs" } else { "May use" };
-                list(ui, Fact::Runs, name, &runs, &details.permissions);
-            }
-            if let Some((always, uses)) = &details.cost {
-                let uses: Vec<_> = uses
-                    .iter()
-                    .map(|(name, n)| format!("{name} · {n}"))
-                    .collect();
-                list(ui, Fact::Cost, "Cost", &format!("{always} per chat"), &uses);
-            }
-            if !details.needs.is_empty() {
-                let count = model::count(details.needs.len(), "plugin");
-                list(ui, Fact::Brings, "Brings", &count, &details.needs);
-            }
-        }
-        if builtin(plugin) {
-            fact(ui, "From", "Claude Code", End::Nothing);
-            return;
-        }
-        let (from, page) = place(plugin);
-        let end = page.as_deref().map_or(End::Nothing, End::Page);
-        if fact(ui, "From", &from, end)
-            && let Some(page) = &page
-        {
-            ui.ctx().open_url(egui::OpenUrl::new_tab(page));
-        }
-        // A title can copy another one, and the full name cannot.
-        let mut lines = vec![plugin.id.clone(), plugin.source.describe()];
-        let own = [("Website", plugin.website.clone())];
-        let links = match read.details() {
-            Some(details) if !details.links.is_empty() => details.links.as_slice(),
-            _ => &own,
-        };
-        let links = links.iter().filter(|(_, page)| !page.is_empty());
-        lines.extend(links.map(|(name, page)| format!("{name} · {page}")));
-        let other = BOTH[1 - p as usize].name();
-        if let Some((_, why)) = self.pair(p, row) {
-            lines.push(why.to_owned());
-        } else if let Some(namesake) = self.namesake(p, row) {
-            let by = by(namesake);
-            lines.push(format!("{other} has another plugin with this name · {by}"));
-        }
-        list(ui, Fact::By, "By", by(plugin), &lines);
-    }
-
-    fn removal(&self, ui: &mut Ui, setup: &Setup, open: &Open, act: &mut Option<Act>) {
-        let of = |(p, read): &(Provider, Reading)| {
-            let plugin = self.sides[*p as usize].find(&read.plugin.id)?;
-            removable(plugin).then_some((*p, plugin))
-        };
-        let own: Vec<_> = open.blocks.iter().filter_map(of).collect();
-        for (p, plugin) in own.iter().rev() {
-            let text = if own.len() > 1 {
-                format!("Remove from {}…", p.name())
-            } else {
-                "Remove…".into()
-            };
-            let text = RichText::new(text).color(colors().red);
-            let button = ui.add_enabled(self.ready(*p, setup), Button::new(text));
-            let name = format!("Remove {} from {}…", plugin.title(), p.name());
-            art::field_name(&button, &name);
-            if button.clicked() {
-                *act = Some(ask(ui, &button, Question::one(Change::Remove, *p, plugin)));
             }
         }
     }
@@ -829,25 +614,6 @@ pub(super) fn by(plugin: &Plugin) -> &str {
     }
 }
 
-/// Where the files come from in short, and the page of that place.
-fn place(plugin: &Plugin) -> (String, Option<String>) {
-    let page = match &plugin.source {
-        crate::plugins::Source::Git { url, .. } => url.starts_with("https://").then(|| url.clone()),
-        _ => None,
-    };
-    let from = plugin.source.repository();
-    (from.unwrap_or_else(|| plugin.source.describe()), page)
-}
-
-/// The first part of a commit is enough to tell it from another.
-fn short(version: &str) -> &str {
-    if version.len() >= 12 && version.chars().all(|c| c.is_ascii_hexdigit()) {
-        &version[..7]
-    } else {
-        version
-    }
-}
-
 fn removable(plugin: &Plugin) -> bool {
     let state = plugin.state.as_ref();
     state.is_some_and(|state| !state.builtin && state.fixed.is_none())
@@ -856,278 +622,6 @@ fn removable(plugin: &Plugin) -> bool {
 fn ask(ui: &Ui, resp: &Response, mut question: Question) -> Act {
     question.back = from_key(ui, resp);
     Act::Ask(question)
-}
-
-/// One of the few lines that open or show more.
-fn fold(ui: &mut Ui, text: &str, open: Option<bool>) -> bool {
-    let c = colors();
-    let first = first(ui);
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
-    if ui.is_rect_visible(r) {
-        choice_background(ui, r, &resp, false, Color32::TRANSPARENT);
-        if !first {
-            ui.painter()
-                .hline(r.x_range(), r.top(), Stroke::new(1_f32, c.edge));
-        }
-        let icon = if open == Some(true) || open.is_none() {
-            Icon::Down
-        } else {
-            Icon::Right
-        };
-        icon.draw(ui.painter(), r.left_center() + vec2(15., 0.), 12., c.muted);
-        let font = FontId::proportional(13.);
-        chrome::line(
-            ui.painter(),
-            r.with_min_x(r.left() + 28.),
-            text,
-            font,
-            c.muted,
-        );
-    }
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, resp.enabled(), text));
-    if resp.gained_focus() {
-        resp.scroll_to_me(None);
-    }
-    if let Some(open) = open {
-        ui.ctx()
-            .accesskit_node_builder(resp.id, |node| node.set_expanded(open));
-    }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
-}
-
-struct Line<'a> {
-    name: &'a str,
-    about: &'a str,
-    /// All of it for a screen reader.
-    said: String,
-    dot: Option<Color32>,
-    place: Provider,
-    first: bool,
-}
-
-/// One line of about 32 points: a dot, the name and the description, and on the right what the
-/// plugin needs and a menu.
-fn draw(
-    ui: &mut Ui,
-    line: &Line,
-    right: &Right,
-    ready: bool,
-    menu: impl Fn(&mut Ui, &mut Option<Act>, &Response),
-    act: &mut Option<Act>,
-) -> Option<(Hit, Response)> {
-    let c = colors();
-    let server = right.switch.is_none() && line.dot == Some(c.warn);
-    let (sense, kind) = if server {
-        (Sense::hover(), egui::WidgetType::Label)
-    } else {
-        (Sense::click(), egui::WidgetType::Button)
-    };
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), sense);
-    resp.widget_info(|| egui::WidgetInfo::labeled(kind, resp.enabled(), &line.said));
-    // The keyboard also reaches rows beyond the edge.
-    if resp.gained_focus() {
-        resp.scroll_to_me(None);
-    }
-    if !ui.is_rect_visible(r) {
-        return None;
-    }
-    if !server {
-        choice_background(ui, r, &resp, false, Color32::TRANSPARENT);
-    }
-    let p = ui.painter().clone();
-    if !line.first {
-        p.hline(r.x_range(), r.top(), Stroke::new(1_f32, c.edge));
-    }
-    let mut area = r.with_max_x(r.right() - 8.);
-    let slot = area.with_min_x(area.right() - 24.);
-    if !server {
-        area.max.x = slot.left() - 8.;
-    }
-    let (edge, mut hit) = controls(ui, area, line.name, line.place, right, ready);
-    if !server {
-        let hint = format!("More · {} · {}", line.name, line.place.name());
-        let button = Icon::More.button(&mut within(ui, slot), 24., false, &hint);
-        egui::Popup::menu(&button)
-            .frame(chrome::menu_frame(ui.ctx()))
-            .show(|ui| menu(ui, act, &button));
-    }
-    if let Some(dot) = line.dot {
-        p.circle_filled(r.left_center() + vec2(14., 0.), 3.5, dot);
-    }
-    let left = r.left() + if line.dot.is_some() { 27. } else { 12. };
-    let mut text = Rect::from_min_max(egui::pos2(left, r.top()), egui::pos2(edge, r.bottom()));
-    let font = FontId::new(13., bold());
-    let name = p.layout_no_wrap(line.name.to_owned(), font.clone(), c.fg);
-    // A long name leaves some room for what the plugin is about.
-    let width = name
-        .size()
-        .x
-        .min((text.width() * 0.6).max(120.))
-        .min(text.width());
-    chrome::line(&p, text.with_max_x(left + width), line.name, font, c.fg);
-    text.min.x += width + 10.;
-    if text.width() > 40. {
-        chrome::line(&p, text, line.about, FontId::proportional(13.), c.muted);
-    }
-    if !server && hit.is_none() && resp.clicked() {
-        hit = Some((Hit::Row, resp.clone()));
-    }
-    if !server {
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    }
-    hit
-}
-
-/// The status, the button and the switch at the right end of a line. Returns where they start.
-fn controls(
-    ui: &mut Ui,
-    r: Rect,
-    name: &str,
-    place: Provider,
-    right: &Right,
-    ready: bool,
-) -> (f32, Option<(Hit, Response)>) {
-    let c = colors();
-    let p = ui.painter().clone();
-    let small = FontId::proportional(12.);
-    let word = |text: &str, ink| p.layout_no_wrap(text.to_owned(), small.clone(), ink);
-    let mut edge = r.right();
-    // From the right to know their places, and then from the left for the keyboard.
-    let mut slot = |width: f32| {
-        let slot = r.with_max_x(edge).with_min_x(edge - width);
-        edge -= width + 8.;
-        slot
-    };
-    if let Some(change) = right.change {
-        let text = match change {
-            Change::Install => "Installing…",
-            Change::Remove => "Removing…",
-            Change::TurnOn => "Turning on…",
-            Change::TurnOff => "Turning off…",
-            Change::Update => "Updating…",
-        };
-        let text = word(text, c.muted);
-        let at = slot(text.size().x);
-        p.galley(
-            at.left_center() - vec2(0., text.size().y / 2.),
-            text,
-            c.muted,
-        );
-        let at = slot(dots::SIZE);
-        dots::show(&mut within(ui, at), Sign::Work);
-        return (edge, None);
-    }
-    let mut hit = None;
-    let switch = right.switch.map(|on| (slot(30.), on));
-    let button = right.button.as_ref().map(|(text, main)| {
-        let mut font = egui::TextStyle::Button.resolve(ui.style());
-        if *main {
-            font.family = bold();
-        }
-        let width = p.layout_no_wrap(text.clone(), font, c.fg).size().x + 18.;
-        (slot(width), text, *main)
-    });
-    if !right.status.is_empty() {
-        let ink = if right.warn { c.warn } else { c.muted };
-        let text = word(right.status, ink);
-        let at = slot(text.size().x);
-        p.galley(at.left_center() - vec2(0., text.size().y / 2.), text, ink);
-    }
-    if let Some((at, text, main)) = button {
-        let mut child = within(ui, at);
-        let button = if main {
-            child.add_enabled(ready, primary(text))
-        } else {
-            child.add_enabled(ready, Button::new(text.as_str()))
-        };
-        let what = text.trim_end_matches('…');
-        art::field_name(&button, &format!("{what} · {name} · {}", place.name()));
-        if button.clicked() {
-            hit = Some((Hit::Button, button));
-        }
-    }
-    if let Some((at, (on, free))) = switch {
-        let name = format!("{name} in {}", place.name());
-        let switch = preferences::switch(&mut within(ui, at), on, free && ready, &name);
-        if switch.clicked() {
-            hit = Some((Hit::Switch, switch));
-        }
-    }
-    (edge, hit)
-}
-
-/// What a line of facts does when it is selected.
-enum End<'a> {
-    Nothing,
-    /// It is on its way.
-    Busy,
-    /// Whether its list is open.
-    List(bool),
-    Page(&'a str),
-}
-
-/// One short fact. Returns whether it was selected.
-fn fact(ui: &mut Ui, name: &str, value: &str, end: End) -> bool {
-    let c = colors();
-    let first = first(ui);
-    let (sense, kind) = match end {
-        End::Nothing | End::Busy => (Sense::hover(), egui::WidgetType::Label),
-        End::List(_) => (Sense::click(), egui::WidgetType::Button),
-        End::Page(_) => (Sense::click(), egui::WidgetType::Link),
-    };
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), sense);
-    let said = format!("{name} · {value}");
-    resp.widget_info(|| egui::WidgetInfo::labeled(kind, resp.enabled(), &said));
-    if resp.gained_focus() {
-        resp.scroll_to_me(None);
-    }
-    if let End::List(open) = end {
-        ui.ctx()
-            .accesskit_node_builder(resp.id, |node| node.set_expanded(open));
-    }
-    if ui.is_rect_visible(r) {
-        if sense.senses_click() {
-            choice_background(ui, r, &resp, false, Color32::TRANSPARENT);
-        }
-        let p = ui.painter();
-        if !first {
-            p.hline(r.x_range(), r.top(), Stroke::new(1_f32, c.edge));
-        }
-        let font = FontId::proportional(13.);
-        let at = r.with_min_x(r.left() + 12.);
-        chrome::line(
-            p,
-            at.with_max_x(r.left() + NAMES),
-            name,
-            font.clone(),
-            c.muted,
-        );
-        let at = r.with_min_x(r.left() + NAMES).with_max_x(r.right() - 34.);
-        chrome::line(p, at, value, font, c.fg);
-        let icon = match end {
-            End::Nothing | End::Busy => None,
-            End::List(true) => Some(Icon::Down),
-            End::List(false) => Some(Icon::Right),
-            End::Page(_) => Some(Icon::Globe),
-        };
-        if let Some(icon) = icon {
-            icon.draw(p, r.right_center() - vec2(17., 0.), 13., c.muted);
-        } else if matches!(end, End::Busy) {
-            let at = r.right_center() - vec2(17., 0.);
-            dots::late(p, resp.id, at, dots::SIZE, Sign::Load);
-        }
-    }
-    match end {
-        End::Nothing | End::Busy => false,
-        End::List(_) => resp
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked(),
-        End::Page(page) => resp
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(page)
-            .clicked(),
-    }
 }
 
 /// `Skills` counts as `skills`, and `MCP servers` as `servers`.
@@ -1150,31 +644,4 @@ pub(super) fn adds(details: &Details) -> String {
     } else {
         parts.join(", ")
     }
-}
-
-/// Every name, by kind.
-fn parts(details: &Details) -> Vec<String> {
-    let parts = details.parts.iter().filter(|part| part.count > 0);
-    let line = |part: &crate::plugins::Part| {
-        let mut names = part.names.clone();
-        if part.count > names.len() {
-            names.push(format!("{} more", part.count - names.len()));
-        }
-        format!("{} · {}", part.kind, names.join(", "))
-    };
-    parts.map(line).collect()
-}
-
-/// Such as `1 command, 2 permissions`.
-fn runs(permissions: &[String]) -> String {
-    let hooks = permissions.iter().filter(|line| does(line) == "Runs");
-    let hooks = hooks.count();
-    let mut text = vec![];
-    if hooks > 0 {
-        text.push(model::count(hooks, "command"));
-    }
-    if permissions.len() > hooks {
-        text.push(model::count(permissions.len() - hooks, "permission"));
-    }
-    text.join(", ")
 }

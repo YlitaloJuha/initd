@@ -502,7 +502,7 @@ impl App {
         }
         let mut act = None;
         ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
-            self.plugins.page(ui, ctx, &self.setup, &mut act);
+            self.plugins.page(ui, &self.setup, &mut act);
         });
         self.plugins_act(act, ctx);
     }
@@ -518,7 +518,7 @@ impl App {
         let done = self
             .sheet
             .show(ui, bounds, &name.unwrap_or_default(), |ui| {
-                view.details(ui, ctx, setup, &mut act);
+                view.details(ui, setup, &mut act);
             });
         if done {
             self.close_plugin(ctx);
