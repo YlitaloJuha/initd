@@ -10,6 +10,31 @@ pub(super) enum Place {
     Existing,
 }
 
+impl Explorer {
+    // Typing can continue while another disk receives a copy. Retarget the
+    // existing buffers before relocation clears the old folder's state.
+    fn move_documents(&mut self, from: &Path, to: &Path) {
+        for doc in &mut self.docs {
+            let Ok(relative) = doc.path.strip_prefix(from) else {
+                continue;
+            };
+            let new = to.join(relative);
+            if let Some(pages) = self.pages.remove(&doc.path) {
+                self.pages.insert(new.clone(), pages);
+            }
+            if self.stale.remove(&doc.path) {
+                self.stale.insert(new.clone());
+            }
+            doc.path = new;
+        }
+        for path in &mut self.recent_files {
+            if let Ok(relative) = path.strip_prefix(from) {
+                *path = to.join(relative);
+            }
+        }
+    }
+}
+
 /// The two ways out, in a menu below or above what was pressed.
 fn choices(button: &egui::Response, above: bool) -> Option<Place> {
     let align = if above {
@@ -234,6 +259,17 @@ impl App {
         let name = file_name(&to);
         for i in self.sharers(from) {
             let old = self.desk.sessions[i].folders.clone();
+            if let Some(ex) = self.explorer.get_mut(&i) {
+                ex.move_documents(from, &to);
+            }
+            for (session, file) in &mut self.closed {
+                if *session == i
+                    && let Some(path) = file
+                    && let Ok(relative) = path.strip_prefix(from)
+                {
+                    *path = to.join(relative);
+                }
+            }
             let place = |dir: &PathBuf| if dir == from { to.clone() } else { dir.clone() };
             let new = old.iter().map(place).collect();
             let reset = self.relocate(ctx, i, &old, new);

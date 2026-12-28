@@ -2021,6 +2021,7 @@ impl App {
             && !self.drafts.values().any(history::Draft::running)
             && !self.pushes.values().any(history::Push::running)
             && !self.pushes.values().any(history::Push::asking_host)
+            && self.keeping.is_none()
             && self.undoing.is_none()
     }
     fn dirty(&self) -> bool {

@@ -733,6 +733,9 @@ impl App {
                 if self.undoing.is_some() {
                     ui.label("Waiting for files to be put back.");
                 }
+                if self.keeping.is_some() {
+                    ui.label("Waiting for files to finish moving.");
+                }
                 if self.explorer.values().any(|ex| !ex.saving.is_empty()) {
                     ui.label("Waiting for files to finish saving.");
                 }

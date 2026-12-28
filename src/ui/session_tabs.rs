@@ -128,7 +128,9 @@ fn tab_menu(
 
 impl App {
     pub(super) fn folders_locked(&self, index: usize) -> bool {
-        self.desk.folders_locked(index) || self.session_jobs(index).next().is_some()
+        self.moving(index)
+            || self.desk.folders_locked(index)
+            || self.session_jobs(index).next().is_some()
     }
 
     /// Everything a tab has to say, most urgent first. Its dot shows the first.

@@ -119,6 +119,19 @@ fn a_message_that_cannot_be_sent_leaves_no_folder_behind() -> Result<()> {
 }
 
 #[test]
+fn a_failed_move_does_not_remove_an_existing_empty_folder() -> Result<()> {
+    let (_f, _dir, mut app, ctx) = stand_in()?;
+    let temporary = began(&mut app, &ctx)?;
+    let inside = temporary.join("existing");
+    std::fs::create_dir(&inside)?;
+    app.keep_in(&ctx, inside.clone(), true)?;
+    moved(&mut app, &ctx);
+    assert!(app.notice.contains("outside"), "{}", app.notice);
+    assert!(inside.is_dir());
+    Ok(())
+}
+
+#[test]
 fn files_stay_in_the_temporary_folder_when_they_cannot_move() -> Result<()> {
     let (_f, dir, mut app, ctx) = stand_in()?;
     let temporary = began(&mut app, &ctx)?;
@@ -201,4 +214,93 @@ pub(super) fn shots(
     app.refresh(ctx, 0);
     wait_while(&mut app, ctx, |app| app.explorer[&0].loading);
     draw(&mut app, "loose-refresh", SIZE)
+}
+
+#[test]
+fn saving_waits_for_the_destination_instead_of_writing_to_the_old_folder() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let from = scratch::create(&app.store.dir)?;
+    let path = from.join("draft.txt");
+    std::fs::write(&path, "original")?;
+    app.desk.session_mut().folders = vec![from.clone()];
+    let mut doc = Document::open(path.clone(), &app.desk.session().folders)?;
+    doc.edit(|body| body.push_str(" edit"));
+    let ex = app.explorer.get_mut(&0).unwrap();
+    ex.docs.push(doc);
+    ex.active = Some(0);
+    app.keeping = Some(from.clone());
+    settled(&mut app, &ctx, SIZE, 0.);
+    keys::press(&mut app, &ctx, Key::S, command());
+    assert!(app.explorer[&0].saving.is_empty());
+    assert!(app.explorer[&0].docs[0].dirty());
+    assert_eq!(std::fs::read_to_string(&path)?, "original");
+
+    let to = from.ancestors().nth(3).unwrap().join("shop");
+    std::fs::create_dir(&to)?;
+    scratch::keep(&from, &to)?;
+    app.kept(&ctx, &from, Ok(to.clone()));
+    keys::press(&mut app, &ctx, Key::S, command());
+    wait_while(&mut app, &ctx, |app| !app.explorer[&0].saving.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(to.join("draft.txt"))?,
+        "original edit"
+    );
+    assert!(!path.exists() && !app.explorer[&0].docs[0].dirty());
+    Ok(())
+}
+
+#[test]
+fn quitting_waits_for_the_move_and_its_new_session_paths() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    let temporary = scratch::create(&app.store.dir)?;
+    app.desk.session_mut().folders = vec![temporary.clone()];
+    app.keeping = Some(temporary.clone());
+    let mut input = egui::RawInput::default();
+    let root = egui::ViewportId::ROOT;
+    input
+        .viewports
+        .get_mut(&root)
+        .unwrap()
+        .events
+        .push(egui::ViewportEvent::Close);
+    let out = ctx.run(input, |ctx| app.render(ctx));
+    assert!(
+        out.viewport_output[&root]
+            .commands
+            .contains(&egui::ViewportCommand::CancelClose)
+    );
+    assert!(app.dialog == Dialog::Closing && !app.ready_to_exit() && !app.ready_to_close);
+    app.kept(&ctx, &temporary, Err("Could not move".into()));
+    assert!(app.ready_to_exit());
+    Ok(())
+}
+
+#[test]
+fn edits_made_while_keeping_files_follow_the_chat() -> Result<()> {
+    let (_f, dir, mut app, ctx) = stand_in()?;
+    let temporary = began(&mut app, &ctx)?;
+    let path = temporary.join("notes.md");
+    std::fs::write(&path, "original")?;
+    let doc = Document::open(path.clone(), &[temporary])?;
+    let ex = app.explorer.get_mut(&0).unwrap();
+    ex.pages.insert(path.clone(), Default::default());
+    ex.recent_files.push(path);
+    ex.docs.push(doc);
+    ex.active = Some(0);
+    let shop = model::normalise(dir.path())?.join("shop");
+    app.keep_in(&ctx, shop.clone(), true)?;
+    // The disk operation runs in the background. Type before the UI handles its reply.
+    app.explorer.get_mut(&0).unwrap().docs[0].edit(|text| text.push_str(" edit"));
+    moved(&mut app, &ctx);
+    assert_eq!(app.notice, "");
+    let ex = &app.explorer[&0];
+    assert_eq!(ex.active, Some(0));
+    let doc = &ex.docs[0];
+    assert_eq!(doc.path, shop.join("notes.md"));
+    assert!(ex.pages.contains_key(&doc.path));
+    assert_eq!(ex.recent_files, std::slice::from_ref(&doc.path));
+    assert!(doc.dirty());
+    assert_eq!(doc.text(), "original edit");
+    assert_eq!(std::fs::read_to_string(&doc.path)?, "original");
+    Ok(())
 }

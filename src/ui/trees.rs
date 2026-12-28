@@ -132,6 +132,10 @@ impl App {
 
     /// Whether nothing in this chat depends on its folders right now.
     pub(super) fn can_move(&self, i: usize) -> Result<()> {
+        ensure!(
+            !self.moving(i),
+            "Wait until the files of this chat have moved."
+        );
         let s = &self.desk.sessions[i];
         ensure!(
             self.session_jobs(i).next().is_none()

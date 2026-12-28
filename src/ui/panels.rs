@@ -591,7 +591,9 @@ impl App {
                 }
                 Tab::Agents => switch = self.agents(ui, index),
             });
-        if let Some(folder) = new_in {
+        if new_in.is_some() && self.moving(index) {
+            self.notice = "Wait until the files of this chat have moved.".into();
+        } else if let Some(folder) = new_in {
             self.dialog = Dialog::NewFile {
                 folder,
                 name: String::new(),

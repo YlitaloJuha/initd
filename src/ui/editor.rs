@@ -455,6 +455,7 @@ impl App {
     pub(super) fn editor(&mut self, ui: &mut Ui, keys: bool, mut close: bool) {
         self.request_lines(ui.ctx());
         let free = self.free(ui.ctx());
+        let moving = self.moving(self.desk.active);
         #[cfg(any(windows, target_os = "macos"))]
         let side = self.dock.open;
         #[cfg(not(any(windows, target_os = "macos")))]
@@ -829,7 +830,7 @@ impl App {
                     dots::show(ui, Sign::Work);
                 } else if doc.dirty()
                     && ui
-                        .add(primary("Save"))
+                        .add_enabled(!moving, primary("Save"))
                         .hint("S")
                         .tip(shortcut("S"))
                         .clicked()
@@ -1339,7 +1340,10 @@ impl App {
         let quoted = selected
             .filter(|_| add)
             .map(|range| quote(doc, pages, &range, &self.desk.session().folders));
-        let snapshot = if save && doc.dirty() && ex.saving.insert(doc.path.clone()) {
+        if save && moving && doc.dirty() {
+            self.notice = "Save after the files of this chat have moved.".into();
+        }
+        let snapshot = if save && !moving && doc.dirty() && ex.saving.insert(doc.path.clone()) {
             Some(doc.clone())
         } else {
             None
