@@ -4,20 +4,20 @@ use std::{
     fs::{self, File},
     path::Path,
 };
-use tempfile::{NamedTempFile, PathPersistError, TempPath};
+use tempfile::{PathPersistError, TempPath};
 
-pub(crate) fn existing(tmp: NamedTempFile, path: &Path) -> Result<()> {
-    dress(tmp.as_file(), path)?;
-    place(tmp.into_temp_path(), path)
+pub(super) fn require_single_link(source: &File) -> Result<()> {
+    ensure!(
+        links(source)? == 1,
+        "This file has multiple hard links. Copy your edits to a new file to avoid separating the linked copies."
+    );
+    Ok(())
 }
 
 /// Gives a new file what else belongs to the one that it will replace.
 pub(crate) fn dress(tmp: &File, path: &Path) -> Result<()> {
     let source = File::open(path)?;
-    ensure!(
-        links(&source)? == 1,
-        "This file has multiple hard links. Copy your edits to a new file to avoid separating the linked copies."
-    );
+    require_single_link(&source)?;
     #[cfg(target_os = "macos")]
     {
         use std::os::fd::AsRawFd;
@@ -166,6 +166,7 @@ mod tests {
     use super::*;
     use anyhow::bail;
     use std::io::Write;
+    use tempfile::NamedTempFile;
 
     #[test]
     fn a_rejected_exchange_restores_the_original_and_removes_only_our_file() -> Result<()> {

@@ -4,8 +4,8 @@ use crate::model::normalise;
 use anyhow::{Context, Result, ensure};
 use std::{
     fs,
-    io::Write,
-    path::PathBuf,
+    io::{Read, Write},
+    path::{Path, PathBuf},
     sync::{Arc, Weak},
 };
 
@@ -19,7 +19,12 @@ pub struct Document {
 }
 impl Document {
     pub fn same_revision(&self, other: &Self) -> bool {
-        self.saved == other.saved && self.crlf == other.crlf && self.bom == other.bom
+        if self.saved == other.saved && self.crlf == other.crlf && self.bom == other.bom {
+            return true;
+        }
+        // Text pasted into a Windows document can already contain CRLF. On
+        // reopening it, the same saved bytes have LF in the editor again.
+        self.encoded(&self.saved) == other.encoded(&other.saved)
     }
     pub fn open(path: PathBuf, roots: &[PathBuf]) -> Result<Self> {
         let path = normalise(&path)?;
@@ -31,7 +36,15 @@ impl Document {
             path.is_file() && path.metadata()?.len() <= DOCUMENT_LIMIT,
             "Open text files up to 2 MiB"
         );
-        let text = fs::read_to_string(&path).context("Not a UTF-8 text file")?;
+        let mut text = String::new();
+        fs::File::open(&path)?
+            .take(DOCUMENT_LIMIT + 1)
+            .read_to_string(&mut text)
+            .context("Not a UTF-8 text file")?;
+        ensure!(
+            text.len() as u64 <= DOCUMENT_LIMIT,
+            "Open text files up to 2 MiB"
+        );
         ensure!(!text.contains('\0'), "Binary file");
         let bom = text.starts_with('\u{feff}');
         let body = text.strip_prefix('\u{feff}').unwrap_or(&text);
@@ -104,6 +117,10 @@ impl Document {
     }
     pub fn save(&mut self) -> Result<()> {
         ensure!(
+            !self.text.contains('\0'),
+            "Remove the null character before saving this text file. Your edits are still open."
+        );
+        ensure!(
             normalise(&self.path)? == self.path,
             "The file moved on disk"
         );
@@ -116,20 +133,78 @@ impl Document {
         tmp.write_all(bytes.as_bytes())?;
         tmp.as_file()
             .set_permissions(self.path.metadata()?.permissions())?;
-        ensure!(
-            normalise(&self.path)? == self.path
-                && fs::read_to_string(&self.path)? == self.encoded(&self.saved),
-            "The file changed on disk. Copy your edits before reloading."
-        );
-        replace::existing(tmp, &self.path)?;
+        let saved = self.encoded(&self.saved);
+        let check = |at: &Path| {
+            ensure!(
+                normalise(&self.path)? == self.path && matches_file(at, saved.as_bytes())?,
+                "The file changed on disk. Copy your edits before reloading."
+            );
+            Ok(())
+        };
+        // Avoid exchanging a known-stale version, then check again after
+        // copying metadata and flushing the pending write.
+        check(&self.path)?;
+        replace::dress(tmp.as_file(), &self.path)?;
+        replace::checked(tmp.into_temp_path(), &self.path, check, |at| {
+            matches_file(at, bytes.as_bytes()).unwrap_or(false)
+        })?;
         self.saved.clone_from(&self.text);
         Ok(())
     }
 }
 
+fn matches_file(path: &Path, expected: &[u8]) -> Result<bool> {
+    let meta = path.symlink_metadata()?;
+    if !meta.is_file() || meta.len() != expected.len() as u64 {
+        return Ok(false);
+    }
+    let file = fs::File::open(path)?;
+    replace::require_single_link(&file)?;
+    let mut bytes = Vec::with_capacity(expected.len());
+    file.take(DOCUMENT_LIMIT + 1).read_to_end(&mut bytes)?;
+    Ok(bytes == expected)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pasted_nul_cannot_turn_an_editable_file_into_a_binary_file() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = normalise(dir.path())?;
+        let path = root.join("notes");
+        fs::write(&path, "original")?;
+        let mut doc = Document::open(path.clone(), &[root])?;
+        doc.edit(|text| text.push_str("\0more"));
+        let result = doc.save();
+        assert_eq!(fs::read_to_string(path)?, "original");
+        assert!(result.is_err() && doc.dirty());
+        assert_eq!(doc.text(), "original\0more");
+        Ok(())
+    }
+
+    #[test]
+    fn a_pasted_windows_line_does_not_look_like_a_concurrent_write() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = normalise(dir.path())?;
+        let roots = std::slice::from_ref(&root);
+        let path = root.join("notes");
+        fs::write(&path, "one\r\n")?;
+        let mut doc = Document::open(path.clone(), roots)?;
+        doc.edit(|text| text.push_str("two\r\n"));
+        let mut saving = doc.clone();
+        doc.edit(|text| text.push_str("three\n"));
+        saving.save()?;
+        doc.acknowledge(saving);
+        assert_eq!(fs::read_to_string(&path)?, "one\r\ntwo\r\n");
+        assert!(doc.dirty() && doc.same_revision(&Document::open(path.clone(), roots)?));
+        fs::write(&path, "one\ntwo\n")?;
+        assert!(!doc.same_revision(&Document::open(path.clone(), roots)?));
+        assert!(doc.save().is_err() && doc.dirty());
+        assert_eq!(fs::read_to_string(path)?, "one\ntwo\n");
+        Ok(())
+    }
 
     #[test]
     fn save_preserves_windows_encoding_and_later_edits() -> Result<()> {
