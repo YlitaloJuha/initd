@@ -321,10 +321,7 @@ struct Explorer {
 impl Explorer {
     /// The files of a folder are in another one now. What is open stays open, with its edits.
     fn follow(&mut self, from: &Path, to: &Path) {
-        let there = |path: &Path| match path.strip_prefix(from) {
-            Ok(rest) => to.join(rest),
-            Err(_) => path.to_owned(),
-        };
+        let there = |path: &Path| model::follow(path, from, to);
         for doc in &mut self.docs {
             doc.path = there(&doc.path);
         }
@@ -335,6 +332,7 @@ impl Explorer {
             .map(|(path, pages)| (there(&path), pages))
             .collect();
         self.stale = self.stale.drain().map(|path| there(&path)).collect();
+        self.trail.follow(there);
     }
     /// Close files in folders that left the session, keeping the active one if it stays.
     fn forget_folders(&mut self, gone: impl Fn(&Path) -> bool) {
@@ -702,14 +700,15 @@ impl App {
             self.dock.toggle();
         }
     }
-    /// Remembers what the last reply of a chat changed, to show it in the open file list.
+    /// Remembers what the reply that just ended changed, to show it in the open file list once
+    /// that is read again.
     fn touch(&mut self, i: usize) {
-        let mut replies = self.desk.sessions[i].history.iter().rev();
-        let Some(reply) = replies.find(|e| !e.input && !e.files.is_empty()) else {
-            return;
-        };
+        let files = std::mem::take(&mut self.desk.sessions[i].touched);
+        let folders = &self.desk.session().folders;
+        let here = |file: &PathBuf| folders.iter().any(|dir| file.starts_with(dir));
         if let Some(state) = self.explorer.get_mut(&self.desk.active) {
-            state.touched.clone_from(&reply.files);
+            // Another chat may end its turn before the list is there.
+            state.touched.extend(files.into_iter().filter(here));
         }
     }
     fn refresh(&mut self, ctx: &Context, i: usize) {
@@ -836,6 +835,7 @@ impl App {
             state.loading = false;
             state.pending.clear();
             state.unread.clear();
+            state.touched.clear();
             state.git_lines.clear();
         }
         let state = self.explorer.entry(i).or_default();
@@ -1027,10 +1027,10 @@ impl App {
                             Ok(nodes) => {
                                 state.workspace.children.insert(dir, nodes);
                             }
-                            Err(e) => {
+                            // Its place in the list says so.
+                            Err(_) => {
                                 state.workspace.children.remove(&dir);
                                 state.unread.insert(dir);
-                                self.notice = e;
                             }
                         }
                     }

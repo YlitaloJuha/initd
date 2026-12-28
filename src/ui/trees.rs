@@ -230,7 +230,11 @@ impl App {
                 }
             }
         }
-        s.folders = new;
+        // The chat may have had this folder already.
+        let mut seen = HashSet::new();
+        s.folders = (new.into_iter())
+            .filter(|dir| seen.insert(dir.clone()))
+            .collect();
         for thread in s.threads.iter_mut().chain(&mut s.freehand_threads) {
             s.past_threads.extend(std::mem::take(thread).id);
         }

@@ -62,6 +62,15 @@ impl App {
         Ok(true)
     }
 
+    /// Refuses to start something in a folder that is on its way, and says so.
+    pub(super) fn stays(&mut self) -> bool {
+        let stays = !self.moving(self.desk.active);
+        if !stays {
+            self.notice = "Wait until the files of this chat have moved.".into();
+        }
+        stays
+    }
+
     /// Whether the files of this chat are on their way to another folder right now.
     pub(super) fn moving(&self, i: usize) -> bool {
         let folders = &self.desk.sessions[i].folders;
@@ -295,9 +304,6 @@ impl App {
             let new = old.iter().map(place).collect();
             let reset = self.relocate(ctx, i, &old, new);
             let s = &mut self.desk.sessions[i];
-            // The chat may have had this folder already.
-            let mut seen = HashSet::new();
-            s.folders.retain(|dir| seen.insert(dir.clone()));
             s.moved = Some((from.to_owned(), to.clone()));
             if s.history.is_empty() {
                 continue;
@@ -309,13 +315,30 @@ impl App {
                 note += " Permissions are back to Ask first.";
             }
             s.note(note, false);
+            let said = s.history.len();
+            for thread in s.threads.iter_mut().chain(&mut s.freehand_threads) {
+                thread.before = said;
+            }
         }
+        let there = |path: &Path| model::follow(path, from, &to);
         let desk = &mut self.desk;
+        desk.skills.follow(from, &to);
+        let comments = (desk.sessions.iter_mut().enumerate())
+            .filter(|(i, _)| sharers.contains(i))
+            .flat_map(|(_, s)| s.comments.iter_mut().map(|c| &mut c.subject.root));
         let commands = desk.commands.iter_mut().map(|c| &mut c.folder);
         let templates = desk.session_templates.iter_mut();
         let templates = templates.flat_map(|t| t.folders.iter_mut().chain(&mut t.worktrees));
-        for dir in commands.chain(templates).filter(|dir| *dir == from) {
-            dir.clone_from(&to);
+        for dir in comments.chain(commands).chain(templates) {
+            *dir = there(dir);
+        }
+        // What was written for a commit but not used yet, and the files that were closed.
+        let drafts = self.drafts.drain();
+        self.drafts = drafts.map(|(root, d)| (there(&root), d)).collect();
+        let pushes = self.pushes.drain();
+        self.pushes = pushes.map(|(root, p)| (there(&root), p)).collect();
+        for (_, file) in &mut self.closed {
+            *file = file.as_deref().map(there);
         }
         // Pictures are looked up again, where they are now.
         self.stacks = Default::default();

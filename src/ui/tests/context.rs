@@ -198,3 +198,27 @@ fn typing_closes_the_popover_that_lies_on_the_draft() -> Result<()> {
     );
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn compact_now_gives_the_keyboard_back() -> Result<()> {
+    let f = crate::engine::tests::Fixture::new()?;
+    let (_dir, mut app, ctx) = chat_with_usage()?;
+    app.setup.info = f.providers.clone();
+    app.desk.session_mut().folders = vec![f.root.clone()];
+    by_command(&mut app, &ctx);
+    let on = (0..80).any(|_| {
+        next(&mut app, &ctx, SIZE, stroke(Key::Tab));
+        let out = next(&mut app, &ctx, SIZE, vec![]);
+        let update = out.platform_output.accesskit_update.as_ref().unwrap();
+        let node = update.nodes.iter().find(|(id, _)| *id == update.focus);
+        node.and_then(|(_, n)| n.label()) == Some("Compact now")
+    });
+    assert!(on);
+    next(&mut app, &ctx, SIZE, stroke(Key::Enter));
+    next(&mut app, &ctx, SIZE, vec![]);
+    assert!(!open(&ctx));
+    next(&mut app, &ctx, SIZE, typed("Go on"));
+    assert_eq!(app.desk.session().draft.text, "Go on");
+    Ok(())
+}

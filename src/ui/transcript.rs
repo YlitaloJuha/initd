@@ -715,6 +715,7 @@ fn reply(
                         for (path, mut locations) in references {
                             locations.sort_by_key(|loc| (loc.line, loc.column));
                             ui.horizontal_wrapped(|ui| {
+                                let path = &s.current(path);
                                 let shown = s.folders.iter().find_map(|dir| path.strip_prefix(dir).ok()).unwrap_or(path);
                                 ui.add(egui::Label::new(RichText::new(shown.display().to_string()).monospace().size(12.)).truncate())
                                     .on_hover_text(path.display().to_string());

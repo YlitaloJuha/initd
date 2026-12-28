@@ -1418,9 +1418,7 @@ fn a_file_that_the_reply_changed_again_lights_up() -> Result<()> {
     let root = project(dir.path(), "shop")?;
     app.add_folders(vec![root.clone()], &ctx);
     wait_while(&mut app, &ctx, |app| app.explorer[&0].loading);
-    let mut reply = Entry::output("Claude", "Done");
-    reply.files.push(root.join("main.rs"));
-    app.desk.session_mut().history.push(reply);
+    app.desk.session_mut().touched = vec![root.join("main.rs")];
     // There is no Git here, and the name is an old one.
     app.touch(0);
     app.refresh(&ctx, 0);
@@ -1431,5 +1429,104 @@ fn a_file_that_the_reply_changed_again_lights_up() -> Result<()> {
     app.refresh(&ctx, 0);
     wait_while(&mut app, &ctx, |app| app.explorer[&0].loading);
     assert!(lit(&render(&mut app, &ctx, SIZE, now + 5.)).is_empty());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reply_without_changes_lights_nothing() -> Result<()> {
+    use super::background::{idle, send, stand_in, until};
+    const SIZE: [u32; 2] = [1120, 760];
+    let (_f, dir, mut app, ctx) = stand_in()?;
+    let root = project(dir.path(), "shop")?;
+    app.desk.session_mut().folders = vec![root.clone()];
+    app.refresh(&ctx, 0);
+    wait_while(&mut app, &ctx, |app| app.explorer[&0].loading);
+    let mut reply = Entry::output("Claude", "Done");
+    reply.files.push(root.join("main.rs"));
+    let s = app.desk.session_mut();
+    s.history.push(asked("You", "Change main.rs"));
+    s.history.push(reply);
+    settled(&mut app, &ctx, SIZE, 10.);
+    for text in ["Why?", "And then?"] {
+        send(&mut app, &ctx, Provider::Claude, text)?;
+        until(&mut app, &ctx, idle);
+        assert!(app.desk.session().history.last().unwrap().files.is_empty());
+        wait_while(&mut app, &ctx, |app| app.explorer[&0].loading);
+        let now = ctx.input(|i| i.time);
+        assert_eq!(
+            lit(&render(&mut app, &ctx, SIZE, now + 0.01)).len(),
+            0,
+            "{text}"
+        );
+        settled(&mut app, &ctx, SIZE, now + 10.);
+    }
+    Ok(())
+}
+
+#[test]
+fn two_replies_during_one_scan_both_light_up() -> Result<()> {
+    const SIZE: [u32; 2] = [1120, 760];
+    let mut seen = vec![];
+    for same in [true, false] {
+        let (dir, mut app, ctx) = app()?;
+        let root = project(dir.path(), "shop")?;
+        let web = project(dir.path(), "web")?;
+        fs::write(root.join("total.rs"), "total")?;
+        app.add_folders(vec![root.clone()], &ctx);
+        wait_while(&mut app, &ctx, |app| app.explorer[&0].loading);
+        app.desk.new_session(true);
+        let other = if same { root.clone() } else { web };
+        app.desk.sessions[1].folders = vec![other.clone()];
+        app.desk.show_session(0);
+        settled(&mut app, &ctx, SIZE, 1.);
+        app.desk.sessions[0].touched = vec![root.join("main.rs")];
+        app.touch(0);
+        app.refresh(&ctx, 0);
+        let name = if same { "total.rs" } else { "main.rs" };
+        app.desk.sessions[1].touched = vec![other.join(name)];
+        app.touch(1);
+        app.refresh(&ctx, 1);
+        wait_while(&mut app, &ctx, |app| app.explorer[&0].loading);
+        let now = ctx.input(|i| i.time);
+        seen.push(lit(&render(&mut app, &ctx, SIZE, now + 0.01)).len());
+    }
+    assert_eq!(seen, [2, 1]);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_folder_brings_no_notice_back() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    const SIZE: [u32; 2] = [1120, 760];
+    let (dir, mut app, ctx) = app()?;
+    let root = project(dir.path(), "shop")?;
+    let locked = project(&root, "locked")?;
+    app.add_folders(vec![root.clone()], &ctx);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000))?;
+    let later = |app: &mut App| {
+        for _ in 0..4 {
+            let t = ctx.input(|i| i.time);
+            render(app, &ctx, SIZE, t + 0.1);
+            wait_while(app, &ctx, |app| {
+                let ex = &app.explorer[&0];
+                ex.loading || !ex.pending.is_empty()
+            });
+        }
+    };
+    later(&mut app);
+    let out = settled(&mut app, &ctx, SIZE, 1.);
+    click(&mut app, &ctx, SIZE, label_pos(&out, "locked"));
+    later(&mut app);
+    let mut notes = vec![];
+    for _ in 0..2 {
+        app.notice.clear();
+        app.refresh(&ctx, 0);
+        later(&mut app);
+        notes.push(app.notice.clone());
+    }
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
+    assert!(notes.iter().all(String::is_empty), "{notes:?}");
     Ok(())
 }

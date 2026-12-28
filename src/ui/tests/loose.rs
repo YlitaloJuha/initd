@@ -476,6 +476,7 @@ fn only_the_first_waiting_message_carries_the_old_text() -> Result<()> {
     assert!(first.draft.carried.is_some());
     // Its conversation has begun.
     s.threads[0].id = Some("claude-thread".into());
+    s.threads[0].before = 0;
     s.finish(true);
     let second = s.take_turn().context("Second")?;
     assert!(second.draft.carried.is_none());
@@ -526,6 +527,377 @@ fn nothing_is_saved_into_a_folder_that_is_on_its_way() -> Result<()> {
     app.keeping = None;
     save(&mut app, 3.);
     assert_eq!(std::fs::read_to_string(&notes)?, "Notes more");
+    Ok(())
+}
+
+fn git_turns(app: &mut App, ctx: &Context) -> Result<PathBuf> {
+    app.desk.session_mut().folders.clear();
+    for script in [
+        "sh git init -q . && echo a > old.txt && git add . && git -c user.name=a -c user.email=a@b.c commit -qm x",
+        "sh echo b >> old.txt",
+    ] {
+        send(app, ctx, Provider::Claude, script)?;
+        until(app, ctx, idle);
+    }
+    app.refresh(ctx, 0);
+    wait_while(app, ctx, |app| app.explorer[&0].loading);
+    Ok(app.desk.session().folders[0].clone())
+}
+
+#[test]
+fn comments_on_a_reply_follow_kept_files() -> Result<()> {
+    use super::commit_files::now;
+    use super::commits::{SIZE, wait_for};
+    let (_f, dir, mut app, ctx) = stand_in()?;
+    ctx.enable_accesskit();
+    git_turns(&mut app, &ctx)?;
+    let id = app
+        .desk
+        .session()
+        .history
+        .last()
+        .unwrap()
+        .changes
+        .clone()
+        .unwrap()
+        .id;
+    app.show_reply(&ctx, &id);
+    wait_for(&mut app, &ctx, "+b");
+    super::diff_comments::comment(&mut app, &ctx, "+b", "Why b?");
+    assert!(mentions(&now(&mut app, &ctx, SIZE), "Send 1 comment"));
+    app.dialog = Dialog::None;
+    app.past = None;
+    now(&mut app, &ctx, SIZE);
+    app.keep_in(&ctx, model::normalise(dir.path())?.join("shop"), true)?;
+    moved(&mut app, &ctx);
+    app.show_reply(&ctx, &id);
+    wait_for(&mut app, &ctx, "+b");
+    let out = now(&mut app, &ctx, SIZE);
+    assert!(mentions(&out, "Send 1 comment") && mentions(&out, "Why b?"));
+    Ok(())
+}
+
+#[test]
+fn no_command_starts_in_a_folder_that_is_on_its_way() -> Result<()> {
+    use super::commit_files::{now, press};
+    let (_f, _dir, mut app, ctx) = stand_in()?;
+    ctx.enable_accesskit();
+    let t = began(&mut app, &ctx)?;
+    std::fs::write(t.join("notes.md"), "Notes")?;
+    app.desk.commands.push(crate::store::ProjectCommand {
+        folder: t.clone(),
+        command: "echo late > late.txt".into(),
+        name: "Late".into(),
+        ..Default::default()
+    });
+    app.keeping = Some(t.clone());
+    app.dock.launch(dock::Launch::New);
+    now(&mut app, &ctx, [1400, 900]);
+    press(&mut app, &ctx, [1400, 900], "Late · echo late > late.txt");
+    let end = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < end && !t.join("late.txt").exists() {
+        now(&mut app, &ctx, [1400, 900]);
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        !t.join("late.txt").exists(),
+        "it ran in the folder on its way"
+    );
+    Ok(())
+}
+
+#[test]
+fn project_rules_follow_kept_files() -> Result<()> {
+    let (_f, dir, mut app, ctx) = stand_in()?;
+    let t = began(&mut app, &ctx)?;
+    std::fs::write(t.join("notes.md"), "Notes")?;
+    app.desk.skills.enabled = true;
+    let shared = &mut app.desk.skills.project_mut(std::slice::from_ref(&t)).shared;
+    shared.propose("Use tabs".into(), "You", "");
+    shared.accept();
+    app.keep_in(&ctx, model::normalise(dir.path())?.join("shop"), true)?;
+    moved(&mut app, &ctx);
+    let p = app.desk.skills.project(&app.desk.session().folders);
+    assert_eq!(p.map(|p| p.shared.text.as_str()), Some("Use tabs"));
+    Ok(())
+}
+
+#[test]
+fn a_commit_message_follows_kept_files() -> Result<()> {
+    use super::commit_files::{now, write};
+    use super::commits::{SIZE, wait_for};
+    let (_f, dir, mut app, ctx) = stand_in()?;
+    ctx.enable_accesskit();
+    let t = git_turns(&mut app, &ctx)?;
+    app.commit_file(&t.join("old.txt"));
+    wait_for(&mut app, &ctx, "+b");
+    write(&mut app, &ctx, SIZE, "Add b to old");
+    assert!(mentions(&now(&mut app, &ctx, SIZE), "Add b to old"));
+    app.dialog = Dialog::None;
+    app.review = None;
+    now(&mut app, &ctx, SIZE);
+    let shop = model::normalise(dir.path())?.join("shop");
+    app.keep_in(&ctx, shop.clone(), true)?;
+    moved(&mut app, &ctx);
+    wait_while(&mut app, &ctx, |app| app.explorer[&0].loading);
+    app.review_file(&shop.join("old.txt"));
+    wait_for(&mut app, &ctx, "+b");
+    assert!(mentions(&now(&mut app, &ctx, SIZE), "Add b to old"));
+    Ok(())
+}
+
+#[test]
+fn back_leads_to_kept_files() -> Result<()> {
+    let (_f, dir, mut app, ctx) = stand_in()?;
+    ctx.enable_accesskit();
+    let t = began(&mut app, &ctx)?;
+    let names = ["a.rs", "b.rs", "c.rs"];
+    for n in names {
+        std::fs::write(t.join(n), "let a = 1;\n")?;
+    }
+    app.refresh(&ctx, 0);
+    wait_while(&mut app, &ctx, |app| app.explorer[&0].loading);
+    for n in names {
+        let path = t.join(n);
+        app.open_file(&ctx, path.clone());
+        wait_while(&mut app, &ctx, |app| {
+            let ex = &app.explorer[&0];
+            ex.active.is_none_or(|i| ex.docs[i].path != path)
+        });
+        settled(&mut app, &ctx, SIZE, ctx.input(|i| i.time) + 1.);
+    }
+    app.keep_in(&ctx, model::normalise(dir.path())?.join("shop"), true)?;
+    moved(&mut app, &ctx);
+    app.travel(&ctx, true);
+    let ex = &app.explorer[&0];
+    assert_eq!(file_name(&ex.docs[ex.active.unwrap()].path), "b.rs");
+    Ok(())
+}
+
+#[test]
+fn a_closed_file_opens_again_after_the_move() -> Result<()> {
+    let (_f, dir, mut app, ctx) = stand_in()?;
+    let t = began(&mut app, &ctx)?;
+    std::fs::write(t.join("a.rs"), "let a = 1;\n")?;
+    app.remember_closed(0, Some(t.join("a.rs")));
+    let shop = model::normalise(dir.path())?.join("shop");
+    app.keep_in(&ctx, shop.clone(), true)?;
+    moved(&mut app, &ctx);
+    wait_while(&mut app, &ctx, |app| app.explorer[&0].loading);
+    let m = egui::Modifiers {
+        command: true,
+        mac_cmd: true,
+        shift: true,
+        ..Default::default()
+    };
+    frame_at_scale(
+        &mut app,
+        &ctx,
+        SIZE,
+        5.,
+        vec![key_with(Key::T, true, m)],
+        1.,
+        m,
+    );
+    for n in 0..100 {
+        frame(&mut app, &ctx, SIZE, 6. + f64::from(n), vec![]);
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(app.explorer[&0].docs.len(), 1);
+    assert_eq!(app.explorer[&0].docs[0].path, shop.join("a.rs"));
+    Ok(())
+}
+
+fn kept_chat() -> Result<(
+    crate::engine::tests::Fixture,
+    tempfile::TempDir,
+    App,
+    Context,
+)> {
+    let (f, dir, mut app, ctx) = stand_in()?;
+    let t = began(&mut app, &ctx)?;
+    std::fs::write(t.join("notes.md"), "Notes")?;
+    app.keep_in(&ctx, model::normalise(dir.path())?.join("shop"), true)?;
+    moved(&mut app, &ctx);
+    Ok((f, dir, app, ctx))
+}
+
+#[test]
+fn the_old_text_comes_once_after_a_command() -> Result<()> {
+    let (_f, _dir, mut app, ctx) = kept_chat()?;
+    send(&mut app, &ctx, Provider::Claude, "/review the cart")?;
+    until(&mut app, &ctx, idle);
+    let carried = |app: &App| {
+        let s = app.desk.session();
+        let mut d = s.draft.clone();
+        d.text = "Now do the second point from before".into();
+        s.addressed_draft(d, &app.desk.chat_order(s)).carried
+    };
+    assert!(carried(&app).is_some());
+    send(&mut app, &ctx, Provider::Claude, "Go on")?;
+    until(&mut app, &ctx, idle);
+    assert!(carried(&app).is_none());
+    Ok(())
+}
+
+#[test]
+fn a_path_at_the_start_is_a_message() -> Result<()> {
+    let (_f, _dir, app, _ctx) = kept_chat()?;
+    let s = app.desk.session();
+    let order = app.desk.chat_order(s);
+    let text = "/Users/me/shop/cart.rs still has the bug";
+    assert_eq!(model::command(text, order.route), model::Command::Prompt);
+    assert!(s.carried(&order, text).is_some());
+    Ok(())
+}
+
+#[test]
+fn only_the_reply_that_ended_lights_up() -> Result<()> {
+    let (_f, _dir, mut app, ctx) = stand_in()?;
+    std::fs::write(app.desk.session().folders[0].join("app.txt"), "one")?;
+    app.refresh(&ctx, 0);
+    wait_while(&mut app, &ctx, |app| app.explorer[&0].loading);
+    send(&mut app, &ctx, Provider::Claude, "tools")?; // writes app.txt
+    until(&mut app, &ctx, idle);
+    wait_while(&mut app, &ctx, |app| app.explorer[&0].loading);
+    let s = app.desk.session();
+    let file = s.folders[0].join(&s.history.last().unwrap().files[0]);
+    assert!(app.explorer[&0].flash.light(&ctx, &file, false) > 0.);
+    let t = ctx.input(|i| i.time);
+    render(&mut app, &ctx, SIZE, t + 10.);
+    assert_eq!(app.explorer[&0].flash.light(&ctx, &file, false), 0.);
+    send(&mut app, &ctx, Provider::Claude, "What does it do?")?;
+    until(&mut app, &ctx, idle);
+    wait_while(&mut app, &ctx, |app| app.explorer[&0].loading);
+    assert_eq!(app.explorer[&0].flash.light(&ctx, &file, false), 0.);
+    Ok(())
+}
+
+#[test]
+fn file_links_name_the_file_after_a_move() -> Result<()> {
+    let (_f, dir, mut app, ctx) = stand_in()?;
+    let t = began(&mut app, &ctx)?;
+    std::fs::create_dir_all(t.join("src"))?;
+    std::fs::write(t.join("src/cart.rs"), "a\nb\nc\n")?;
+    let mut reply = Entry::output("Claude", "Fixed.");
+    reply.locations.push(crate::locations::Location {
+        path: t.join("src/cart.rs"),
+        line: 2,
+        column: 1,
+    });
+    app.desk.session_mut().history.push(reply);
+    let out = settled(&mut app, &ctx, SIZE, 1.);
+    let at = texts(&out)
+        .find(|s| s.galley.text().starts_with("File links"))
+        .unwrap()
+        .pos;
+    click(&mut app, &ctx, SIZE, at + egui::vec2(6., 6.));
+    app.keep_in(&ctx, model::normalise(dir.path())?.join("shop"), true)?;
+    moved(&mut app, &ctx);
+    let now = ctx.input(|i| i.time);
+    let out = settled(&mut app, &ctx, SIZE, now + 1.);
+    assert!(texts(&out).any(|s| s.galley.text() == "src/cart.rs"));
+    Ok(())
+}
+
+#[test]
+fn a_check_after_a_move_has_the_text_once() -> Result<()> {
+    let (_f, dir, mut app, ctx) = stand_in()?;
+    let t = began(&mut app, &ctx)?;
+    std::fs::write(t.join("notes.md"), "Notes")?;
+    send(&mut app, &ctx, Provider::Codex, "And you?")?;
+    until(&mut app, &ctx, idle);
+    app.keep_in(&ctx, model::normalise(dir.path())?.join("shop"), true)?;
+    moved(&mut app, &ctx);
+    let s = app.desk.session();
+    let make = |text: &str, p| {
+        let order = app.desk.order_on(s, Route::Single(p));
+        let draft = model::Draft {
+            text: text.into(),
+            ..Default::default()
+        };
+        Pending {
+            draft: s.addressed_draft(draft, &order),
+            order,
+        }
+    };
+    let first = make("Fix it", Provider::Claude);
+    let mut check = make("Check it", Provider::Codex);
+    check.draft.check = true;
+    let s = app.desk.session_mut();
+    s.push_checked(first, check, true)?;
+    s.take_turn().context("first")?;
+    s.threads[0].id = Some("claude-thread".into());
+    s.history.push(Entry::output("Claude", "Fixed."));
+    s.finish(true);
+    let check = s.take_turn().context("check")?;
+    let text = check.for_provider(Provider::Codex).text;
+    assert_eq!(
+        text.matches("Claude · Plan a small shop").count(),
+        1,
+        "{text}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_file_that_a_shell_command_changed_again_lights_up() -> Result<()> {
+    use super::commits::git;
+    let (_f, _dir, mut app, ctx) = stand_in()?;
+    let root = app.desk.session().folders[0].clone();
+    let file = root.join("cart.rs");
+    std::fs::write(&file, "one\n")?;
+    git(&root, 1, &["init", "-q", "-b", "main"])?;
+    git(&root, 1, &["add", "."])?;
+    git(&root, 1, &["commit", "-qm", "Begin"])?;
+    app.refresh(&ctx, 0);
+    wait_while(&mut app, &ctx, |app| app.explorer[&0].loading);
+    for text in ["sh echo two >> cart.rs", "sh echo three >> cart.rs"] {
+        let t = ctx.input(|i| i.time);
+        render(&mut app, &ctx, SIZE, t + 10.);
+        send(&mut app, &ctx, Provider::Claude, text)?;
+        until(&mut app, &ctx, idle);
+        wait_while(&mut app, &ctx, |app| app.explorer[&0].loading);
+        assert!(
+            app.explorer[&0].flash.light(&ctx, &file, false) > 0.,
+            "{text}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn files_kept_in_a_folder_of_the_chat_are_indexed_once() -> Result<()> {
+    let (_f, dir, mut app, ctx) = stand_in()?;
+    let temporary = began(&mut app, &ctx)?;
+    std::fs::write(temporary.join("notes.md"), "Notes")?;
+    let b = model::normalise(dir.path())?.join("project-b");
+    std::fs::create_dir_all(b.join("src"))?;
+    std::fs::write(b.join("src/cart.rs"), "let duty = 1;\n")?;
+    app.new_chat(&ctx, true);
+    app.add_folders(vec![b.clone()], &ctx);
+    wait_while(&mut app, &ctx, |app| app.explorer[&1].loading);
+    app.keep_in(&ctx, b.clone(), false)?;
+    moved(&mut app, &ctx);
+    wait_while(&mut app, &ctx, |app| app.explorer[&1].loading);
+    assert_eq!(app.desk.session().folders, std::slice::from_ref(&b));
+    app.find_in_files();
+    let mut t = ctx.input(|i| i.time) + 1.;
+    render(&mut app, &ctx, SIZE, t);
+    frame(&mut app, &ctx, SIZE, t + 0.1, typed("duty"));
+    let end = Instant::now() + Duration::from_secs(5);
+    let mut out = render(&mut app, &ctx, SIZE, t + 0.2);
+    while Instant::now() < end && mentions(&out, "Searching") {
+        thread::sleep(Duration::from_millis(20));
+        t += 0.05;
+        out = render(&mut app, &ctx, SIZE, t + 0.2);
+    }
+    assert!(!mentions(&out, "Searching"));
+    assert_eq!(app.explorer[&1].workspace.roots, app.desk.session().folders);
+    assert_eq!(
+        app.session_file(PathBuf::from("cart.rs"))?,
+        b.join("src/cart.rs")
+    );
     Ok(())
 }
 

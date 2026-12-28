@@ -78,6 +78,14 @@ impl Trail {
         self.run = None;
     }
 
+    /// The files are in another folder now.
+    pub fn follow(&mut self, there: impl Fn(&Path) -> PathBuf) {
+        self.settle();
+        for place in self.back.iter_mut().chain(&mut self.forward) {
+            place.at.path = there(&place.at.path);
+        }
+    }
+
     /// Keep the place that a jump starts from. Small moves in a row are one
     /// jump, and so are the letters typed in a search.
     pub fn jumped(&mut self, from: Place, path: &Path, line: Option<usize>, typed: bool) {

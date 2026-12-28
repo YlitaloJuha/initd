@@ -1,13 +1,12 @@
 //! The folder of a chat that was started without one. It is kept with the data of initd, so that
 //! its files outlast a restart, until the person gives them a place of their own.
 use crate::model::normalise;
-#[cfg(not(unix))]
-use anyhow::bail;
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::{
     ffi::{OsStr, OsString},
     fs, io,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 const PARENT: &str = "initd-scratch";
@@ -101,6 +100,7 @@ fn back(names: &[OsString], from: &Path, to: &Path) -> Result<()> {
 /// To another disk. Everything is copied into a folder of its own there first, so that a copy
 /// that fails touches nothing else, and the originals go only once all of it has its place.
 fn across(from: &Path, to: &Path, names: &[OsString]) -> Result<()> {
+    let before = stamps(from)?;
     let id = uuid::Uuid::new_v4().simple().to_string();
     let copies = to.join(format!(".initd-{}", &id[..12]));
     fs::create_dir(&copies)?;
@@ -118,12 +118,20 @@ fn across(from: &Path, to: &Path, names: &[OsString]) -> Result<()> {
                 return Err(refused(name, e));
             }
         }
+        // A program that nobody knows of may have written there meanwhile.
+        if stamps(from)? != before {
+            back(names, to, &copies)?;
+            bail!("Something still writes in the temporary folder. Nothing was moved.");
+        }
         Ok(())
     };
     let placed = place();
     // Only copies are left in it, if anything.
     let _ = fs::remove_dir_all(&copies);
     placed?;
+    // Once for all of it, before the originals go.
+    #[cfg(target_os = "macos")]
+    let _ = fs::File::open(to).and_then(|dir| dir.sync_all());
     for name in names {
         remove(&from.join(name));
     }
@@ -170,6 +178,33 @@ fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// Every file with its size and the time of its last change.
+fn stamps(dir: &Path) -> Result<Vec<(PathBuf, u64, SystemTime)>> {
+    let all = walkdir::WalkDir::new(dir).sort_by_file_name().into_iter();
+    all.map(|entry| {
+        let entry = entry?;
+        let meta = entry.metadata()?;
+        Ok((entry.into_path(), meta.len(), meta.modified()?))
+    })
+    .collect()
+}
+
+/// Hands the file to the disk. On a Mac, waiting for the disk itself takes far longer, so that
+/// is done once at the end.
+fn flush(file: &fs::File) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: The file is open for the whole call.
+        match unsafe { libc::fsync(file.as_raw_fd()) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    file.sync_all()
+}
+
 fn remove(path: &Path) {
     let _ = match fs::symlink_metadata(path) {
         Ok(kind) if kind.is_dir() => fs::remove_dir_all(path),
@@ -196,7 +231,7 @@ fn copy(from: &Path, to: &Path) -> Result<()> {
         let mut copy = fs::File::create_new(to)?;
         io::copy(&mut fs::File::open(from)?, &mut copy)?;
         copy.set_modified(kind.modified()?)?;
-        copy.sync_all()?;
+        flush(&copy)?;
         fs::set_permissions(to, kind.permissions())?;
     }
     Ok(())
@@ -310,6 +345,54 @@ mod tests {
         fs::remove_file(&b)?;
         rename_new(&a, &b)?;
         assert_eq!(fs::read_to_string(&b)?, "a");
+        Ok(())
+    }
+
+    #[test]
+    fn what_is_written_during_a_copy_is_not_lost() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let dir = filled(home.path())?;
+        fs::create_dir(dir.join("big"))?;
+        for n in 0..400 {
+            fs::write(dir.join(format!("big/{n}")), "x")?;
+        }
+        let to = home.path().join("disk");
+        fs::create_dir(&to)?;
+        let all = names(&dir)?;
+        let (from, target) = (dir.clone(), to.clone());
+        let writer = std::thread::spawn(move || {
+            let copied = || {
+                let mut inner = fs::read_dir(&target).into_iter().flatten().flatten();
+                inner.any(|e| e.path().join("notes.md").exists() && e.path().join("big/1").exists())
+            };
+            while !copied() {
+                std::hint::spin_loop();
+            }
+            fs::write(from.join("notes.md"), "Newer").unwrap();
+            fs::write(from.join("late.txt"), "late").unwrap();
+        });
+        let moved = across(&dir, &to, &all);
+        writer.join().unwrap();
+        let place = if moved.is_ok() { &to } else { &dir };
+        assert_eq!(fs::read_to_string(place.join("notes.md"))?, "Newer");
+        assert!(place.join("late.txt").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn many_small_files_move_quickly() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let dir = filled(home.path())?;
+        fs::create_dir(dir.join("node_modules"))?;
+        for n in 0..600 {
+            fs::write(dir.join(format!("node_modules/{n}")), "x".repeat(2000))?;
+        }
+        let to = home.path().join("disk");
+        fs::create_dir(&to)?;
+        let t = std::time::Instant::now();
+        across(&dir, &to, &names(&dir)?)?;
+        // Waiting for the disk after every file took over ten times as long.
+        assert!(t.elapsed().as_secs() < 8, "{:?}", t.elapsed());
         Ok(())
     }
 }
