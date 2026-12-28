@@ -121,7 +121,7 @@ impl App {
                 self.stacks.reading = entries::History {
                     session,
                     lost,
-                    dir: &self.store.dir,
+                    store: &self.store,
                     images: &mut self.paint,
                     tx: &self.tx,
                     prefs,

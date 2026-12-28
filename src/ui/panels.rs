@@ -1120,7 +1120,7 @@ impl Tree<'_> {
                 if let Some(repo) = repo.filter(|r| r.root == *path && !r.branch.is_empty()) {
                     format!("{name}  ·  {}", repo.branch)
                 } else {
-                    name.clone()
+                    name
                 };
             // Reserve the add-file target even before hover so long names
             // keep their ellipsis in place as the pointer crosses the tree.

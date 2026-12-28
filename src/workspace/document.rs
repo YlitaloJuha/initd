@@ -141,7 +141,7 @@ impl Document {
         let saved = self.encoded(&self.saved);
         let check = |at: &Path| {
             ensure!(
-                normalise(&self.path)? == self.path && matches_file(at, saved.as_bytes())?,
+                normalise(&self.path)? == self.path && replace::matches(at, saved.as_bytes())?,
                 "The file changed on disk. Copy your edits before reloading."
             );
             Ok(())
@@ -151,23 +151,11 @@ impl Document {
         check(&self.path)?;
         replace::dress(tmp.as_file(), &self.path)?;
         replace::checked(tmp.into_temp_path(), &self.path, check, |at| {
-            matches_file(at, bytes.as_bytes()).unwrap_or(false)
+            replace::matches(at, bytes.as_bytes()).unwrap_or(false)
         })?;
         self.saved.clone_from(&self.text);
         Ok(())
     }
-}
-
-fn matches_file(path: &Path, expected: &[u8]) -> Result<bool> {
-    let meta = path.symlink_metadata()?;
-    if !meta.is_file() || meta.len() != expected.len() as u64 {
-        return Ok(false);
-    }
-    let file = fs::File::open(path)?;
-    replace::require_single_link(&file)?;
-    let mut bytes = Vec::with_capacity(expected.len());
-    file.take(DOCUMENT_LIMIT + 1).read_to_end(&mut bytes)?;
-    Ok(bytes == expected)
 }
 
 #[cfg(test)]

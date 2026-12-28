@@ -2,6 +2,7 @@
 use anyhow::{Context, Error, Result, ensure};
 use std::{
     fs::{self, File},
+    io::Read,
     path::Path,
 };
 use tempfile::{PathPersistError, TempPath};
@@ -12,6 +13,26 @@ pub(super) fn require_single_link(source: &File) -> Result<()> {
         "This file has multiple hard links. Copy your edits to a new file to avoid separating the linked copies."
     );
     Ok(())
+}
+
+/// Check the exact contents of a regular file with one name. Bound the read
+/// even if another writer is appending while we compare.
+pub(crate) fn matches(path: &Path, expected: &[u8]) -> Result<bool> {
+    let meta = path.symlink_metadata()?;
+    if !meta.is_file() || meta.len() != expected.len() as u64 {
+        return Ok(false);
+    }
+    let mut file = File::open(path)?;
+    require_single_link(&file)?;
+    let mut buf = [0; 8192];
+    for chunk in expected.chunks(buf.len()) {
+        let part = &mut buf[..chunk.len()];
+        file.read_exact(part)?;
+        if part != chunk {
+            return Ok(false);
+        }
+    }
+    Ok(file.read(&mut buf[..1])? == 0)
 }
 
 /// Gives a new file what else belongs to the one that it will replace.

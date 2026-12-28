@@ -256,6 +256,30 @@ fn annotation_does_not_consume_an_import_slot_or_restore_a_removed_tile() {
 }
 
 #[test]
+fn a_project_image_keeps_its_name_even_if_it_matches_an_attachment() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let size = [1440, 900];
+    let attachment = media::store(&app.store.media, image::RgbaImage::new(2, 2))?;
+    let name = file_name(&attachment);
+    let project = model::normalise(dir.path())?;
+    let file = project.join(&name);
+    std::fs::copy(&attachment, &file)?;
+    let mut entry = Entry::output("Codex", "Saved both pictures.");
+    entry.files = vec![attachment, file];
+    let s = app.desk.session_mut();
+    s.folders = vec![project];
+    s.history.push(entry);
+    let out = settled(&mut app, &ctx, size, 0.);
+    let (area, caption) = text_rect(&out, "Files and media");
+    assert!(caption.contains(&name[..8]), "{caption}");
+    click(&mut app, &ctx, size, area.center());
+    let out = settled(&mut app, &ctx, size, 1.);
+    assert_eq!(count(&out, &name), 1);
+    assert_eq!(count(&out, &format!("Image · {}", &name[..8])), 1);
+    Ok(())
+}
+
+#[test]
 fn hover_and_drafting_keep_positions_and_reply_preserves_the_draft() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
     example(&mut app, dir.path());

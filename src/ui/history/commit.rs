@@ -256,7 +256,7 @@ impl Draft {
         if let Some(Err(text)) = &self.said {
             let ink = colors().fg;
             let text = RichText::new(text).monospace().size(12.).color(ink);
-            let galley = egui::WidgetText::from(text.clone()).into_galley(
+            let galley = egui::WidgetText::from(text).into_galley(
                 ui,
                 Some(egui::TextWrapMode::Wrap),
                 row.x - 40.,
