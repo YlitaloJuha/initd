@@ -15,6 +15,7 @@ SITE = ROOT / "website"
 class Page(HTMLParser):
     def __init__(self, path):
         super().__init__()
+        self.path = path
         self.ids = set()
         self.links = []
         self.feed(path.read_text(encoding="utf-8"))
@@ -24,6 +25,8 @@ class Page(HTMLParser):
         attributes = dict(attrs)
         for key, value in attrs:
             if key == "id":
+                if value in self.ids:
+                    raise SystemExit(f"Duplicate anchor in {self.path}: {value}")
                 self.ids.add(value)
             if key in ("src", "href") and value:
                 self.links.append(value)
@@ -39,10 +42,13 @@ class Page(HTMLParser):
             self.links.append(image.removesuffix("-dark.png") + "-light.png")
 
 
-def check_site():
-    pages = {path: Page(path) for path in SITE.rglob("*.html")}
+def check_site(site=SITE):
+    site = site.resolve()
+    if not (site / "index.html").is_file():
+        raise SystemExit(f"Missing landing page: {site / 'index.html'}")
+    pages = {path: Page(path) for path in site.rglob("*.html")}
     sources = {path: page.links for path, page in pages.items()}
-    for path in SITE.rglob("*.css"):
+    for path in site.rglob("*.css"):
         css = path.read_text(encoding="utf-8")
         sources[path] = re.findall(r"""url\(\s*['"]?([^'")\s]+)['"]?\s*\)""", css)
     for path, links in sources.items():
@@ -53,7 +59,7 @@ def check_site():
             target = (path.parent / url.path).resolve() if url.path else path
             if target.is_dir():
                 target /= "index.html"
-            if url.scheme or url.netloc or SITE not in target.parents or not target.is_file():
+            if url.scheme or url.netloc or site not in target.parents or not target.is_file():
                 raise SystemExit(f"Invalid local link in {path}: {link}")
             if url.fragment and (target not in pages or url.fragment not in pages[target].ids):
                 raise SystemExit(f"Missing anchor in {path}: {link}")
