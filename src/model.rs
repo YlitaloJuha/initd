@@ -816,6 +816,9 @@ pub struct Session {
     #[serde(default)]
     pub ledger: crate::usage::Ledger,
     pub folders: Vec<PathBuf>,
+    /// The temporary folder that this chat began in, once its files have another place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved: Option<PathBuf>,
     pub title: String,
     #[serde(default)]
     pub custom_title: bool,
@@ -892,11 +895,43 @@ impl Session {
             draft.peer = Some((peer, crate::coordination::excerpt(self, peer, false)));
         }
         if draft.peer.is_none() && addressed(&draft.text).is_none() {
-            draft.group = None;
+            draft.group = self.carried(order);
         } else if !draft.group.as_ref().is_some_and(|(p, _)| *p == to) {
             draft.group = Some((to, crate::coordination::excerpt(self, to, order.freehand())));
         }
         draft
+    }
+
+    /// A provider ties its conversation to the folder it began in. When the files of the chat
+    /// moved, the new one starts from the recent text of the old one.
+    fn carried(&self, order: &Order) -> Option<(Provider, String)> {
+        let (p, free) = (order.primary(), order.freehand());
+        let own = |e: &Entry| e.author == p.name() && e.freehand == free;
+        if self.moved.is_none()
+            || order.compact
+            || order.clear
+            || self.thread(p, free).id.is_some()
+            || !self.history.iter().any(own)
+        {
+            return None;
+        }
+        let text = crate::coordination::excerpt(self, p, free);
+        (!text.is_empty()).then_some((p, text))
+    }
+
+    /// Whether this chat works in a temporary folder.
+    pub fn loose(&self) -> bool {
+        self.folders
+            .iter()
+            .any(|dir| crate::workspace::loose::is(dir))
+    }
+
+    /// Where a file from before a move is now.
+    pub fn current(&self, path: &Path) -> PathBuf {
+        let moved = self.moved.as_deref().zip(self.folders.first());
+        moved
+            .and_then(|(old, new)| Some(new.join(path.strip_prefix(old).ok()?)))
+            .unwrap_or_else(|| path.to_owned())
     }
 
     pub fn new(folders: Vec<PathBuf>, route: Route) -> Self {
@@ -904,6 +939,7 @@ impl Session {
             id: uuid::Uuid::new_v4().to_string(),
             ledger: Default::default(),
             folders,
+            moved: None,
             title: String::new(),
             custom_title: false,
             label_color: None,

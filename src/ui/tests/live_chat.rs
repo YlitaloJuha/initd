@@ -58,7 +58,7 @@ fn signed_in_codex_chat() -> Result<()> {
     check(Provider::Codex)
 }
 
-fn setup(app: &mut App, p: Provider) -> Result<()> {
+pub(super) fn setup(app: &mut App, p: Provider) -> Result<()> {
     let info = provider::inspect(p, process::locate(p.cli()).context("CLI not found")?)?;
     ensure!(info.signed_in, "{} is not signed in", p.name());
     ensure!(

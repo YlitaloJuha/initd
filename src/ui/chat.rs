@@ -843,7 +843,7 @@ impl App {
         let summary = if first {
             "Open a folder or connect a provider.".to_owned()
         } else if empty {
-            "Start in the Files sidebar.".to_string()
+            "Ask anything, or choose a folder in the Files sidebar.".to_string()
         } else if ex.loading {
             "Reading folders…".into()
         } else if s.folders.len() > 1 {
@@ -1160,6 +1160,7 @@ impl App {
         let dropping = self.takes_drop(ctx) && ctx.input(|i| !i.raw.hovered_files.is_empty());
         let mut compact = self.compact_first(ui);
         let unsent = self.unsent(ui);
+        let keep = self.loose_offer(ui);
         let route = self.desk.session().order.route;
         if let Some(job) = active_job {
             turn_status(ui, idx, job, route, self.desk.appearance);
@@ -1509,9 +1510,9 @@ impl App {
                             }
                         });
                         let code = &self.explorer[&idx].code;
-                        explore = Icon::CodeIndex
-                            .button(ui, 30., code.service.is_some(), code.index_hint())
-                            .clicked();
+                        let (on, busy) = (code.service.is_some(), code.starting().is_some());
+                        let hint = code.index_hint();
+                        explore = dots::button(ui, Icon::CodeIndex, 30., on, busy, hint).clicked();
                         // Ctrl+Enter is the only way to queue. Say so only
                         // when Enter cannot send right away.
                         if clear_now && width >= 375. {
@@ -1563,8 +1564,7 @@ impl App {
                     );
                     let wait = queue.editing || (must_wait && !local)
                         || (command == Command::Clear && (s.paused || s.staged) && !clear_now);
-                    let enabled = (!s.folders.is_empty() || local)
-                        && !wait
+                    let enabled = !wait
                         && !self.paint.saving(idx)
                         && !self.documents.pending(s)
                         && (!s.draft.text.trim().is_empty() || !s.draft.images.is_empty());
@@ -1682,6 +1682,9 @@ impl App {
         }
         if let Some(go) = unsent {
             self.comments(ctx, go);
+        }
+        if let Some(place) = keep {
+            self.keep_files(ctx, place);
         }
         if compact && let Err(e) = self.compact(ctx) {
             self.notice = e.to_string();

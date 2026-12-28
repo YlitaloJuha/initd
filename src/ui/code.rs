@@ -102,7 +102,15 @@ pub(super) struct View {
 }
 
 impl View {
+    /// The files read so far while the first index is on its way.
+    pub fn starting(&self) -> Option<usize> {
+        self.service.as_ref()?.starting()
+    }
+
     pub fn index_hint(&self) -> &'static str {
+        if self.starting().is_some() {
+            return "Code index · Indexing saved files…";
+        }
         #[cfg(any(windows, target_os = "macos"))]
         if self.service.as_ref().is_some_and(|s| s.sharing.is_some()) {
             return "Code index · Shared with agents";
@@ -358,7 +366,11 @@ impl View {
                     dots::show(ui, Sign::Load);
                 }
             } else {
-                dots::line(ui, Sign::Load, "Indexing saved files…");
+                let text = match service.starting().filter(|n| *n > 0) {
+                    Some(n) => format!("Indexing saved files… {}", stats::number(n as u64)),
+                    None => "Indexing saved files…".into(),
+                };
+                dots::line(ui, Sign::Load, text);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 stop = ui

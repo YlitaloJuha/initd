@@ -22,6 +22,7 @@ mod find;
 mod hints;
 mod history;
 mod info;
+mod loose;
 mod mascot;
 mod motion;
 mod notices;
@@ -123,6 +124,8 @@ enum Message {
         Reply<workspace::host::Done>,
     ),
     Restored(String, bool, Reply<workspace::turns::Outcome>),
+    /// The files of a temporary folder have a place of their own, or stayed.
+    Kept(PathBuf, Reply<PathBuf>),
     Plugins(Provider, plugins::Event),
     /// How the folders and files of a chat look now, and when to look again.
     Glanced(
@@ -294,6 +297,9 @@ struct Explorer {
     repo: usize,
     loading: bool,
     pending: HashSet<PathBuf>,
+    /// Folders whose list is from before the last refresh. It stays until the new one is there.
+    relist: HashSet<PathBuf>,
+    flash: motion::Flash,
     generation: u64,
     docs: Vec<Document>,
     active: Option<usize>,
@@ -387,6 +393,8 @@ pub struct App {
     /// What the sheet shows, unless it is a plugin.
     page: Option<settings::Page>,
     info: info::Info,
+    /// The temporary folder whose files are on their way out.
+    keeping: Option<PathBuf>,
     session_editor: session_labels::Editor,
     dialog: Dialog,
     documents: documents::Documents,
@@ -491,6 +499,7 @@ impl App {
             plugins: Default::default(),
             sheet: Default::default(),
             page: None,
+            keeping: None,
             info: Default::default(),
             schedule: ScheduleForm::default(),
             session_editor: Default::default(),
@@ -817,6 +826,7 @@ impl App {
         while let Ok(m) = self.rx.try_recv() {
             match m {
                 Message::Trees(result) => self.tree_result(ctx, result),
+                Message::Kept(from, result) => self.kept(ctx, &from, result),
                 Message::Plugins(p, event) => {
                     if matches!(event, plugins::Event::SignedIn(Ok(()))) {
                         self.forget_connectors(p);
@@ -934,7 +944,21 @@ impl App {
                         && state.generation == g
                     {
                         let previous = state.workspace.tabs().get(state.repo).cloned();
-                        state.workspace = w;
+                        let old = std::mem::replace(&mut state.workspace, w);
+                        let new = &mut state.workspace;
+                        let paths = new.fresh(&old, motion::Flash::MOST);
+                        if !paths.is_empty() {
+                            state.flash = motion::Flash::new(ctx, paths);
+                        }
+                        state.relist.clear();
+                        if old.roots == new.roots {
+                            for (dir, nodes) in old.children {
+                                new.children.entry(dir).or_insert_with_key(|dir| {
+                                    state.relist.insert(dir.clone());
+                                    nodes
+                                });
+                            }
+                        }
                         state.loading = false;
                         state.pending.clear();
                         let tabs = state.workspace.tabs();
@@ -959,9 +983,14 @@ impl App {
                         && state.generation == g
                     {
                         state.pending.remove(&dir);
+                        let had = state.relist.remove(&dir);
                         match result {
                             Ok(nodes) => {
                                 state.workspace.children.insert(dir, nodes);
+                            }
+                            // It was open and is gone now.
+                            Err(_) if had && !dir.exists() => {
+                                state.workspace.children.remove(&dir);
                             }
                             Err(e) => self.notice = e,
                         }
@@ -1313,7 +1342,15 @@ impl App {
             draft: s.chat_draft(&order),
             order,
         };
-        self.send(self.desk.active, pending, None, enqueue)?;
+        let begun = self.begin_loose()?;
+        let sent = self.send(self.desk.active, pending, None, enqueue);
+        if sent.is_err() && begun {
+            self.drop_loose();
+        }
+        sent?;
+        if begun {
+            self.refresh(ctx, self.desk.active);
+        }
         self.desk.session_mut().draft = Draft::default();
         self.focus_prompt = true;
         self.notice.clear();
@@ -1332,6 +1369,10 @@ impl App {
         check: Option<Pending>,
         enqueue: bool,
     ) -> Result<()> {
+        ensure!(
+            !self.moving(i),
+            "Wait until the files of this chat have moved."
+        );
         let s = &self.desk.sessions[i];
         if let Some(check) = &check {
             Prepared::from(check, s, &self.setup.info)?;
@@ -1603,7 +1644,12 @@ impl App {
                 }
                 continue;
             }
-            if closing || self.trees.busy || !s.continues() || self.waiting_for_background(i) {
+            if closing
+                || self.trees.busy
+                || !s.continues()
+                || self.moving(i)
+                || self.waiting_for_background(i)
+            {
                 continue;
             }
             let s = &mut self.desk.sessions[i];

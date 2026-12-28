@@ -434,9 +434,24 @@ impl Icon {
         );
     }
     pub fn button(self, ui: &mut Ui, size: f32, active: bool, hint: &str) -> Response {
+        self.button_or(ui, size, active, hint, |_, _| false)
+    }
+
+    /// The same, unless `other` draws something in the place of the icon.
+    pub fn button_or(
+        self,
+        ui: &mut Ui,
+        size: f32,
+        active: bool,
+        hint: &str,
+        other: impl FnOnce(&Painter, Pos2) -> bool,
+    ) -> Response {
         let (r, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
         let hot = resp.hovered() || resp.has_focus();
         choice_background(ui, r, &resp, active, Color32::TRANSPARENT);
+        if other(ui.painter(), r.center()) {
+            return named(resp, hint);
+        }
         self.draw(
             ui.painter(),
             r.center(),

@@ -16,7 +16,7 @@ pub(super) fn tab_preview(s: &model::Session, title: &str) -> String {
     } else {
         !title.is_empty()
     };
-    if custom || s.folders.is_empty() {
+    if custom || s.folders.is_empty() || s.loose() {
         return if title.is_empty() {
             "New session".into()
         } else {
@@ -353,7 +353,7 @@ impl App {
                                                 Color32::TRANSPARENT,
                                             );
                                         }
-                                        let icon = if s.folders.is_empty() {
+                                        let icon = if s.folders.is_empty() || s.loose() {
                                             Icon::Home
                                         } else {
                                             Icon::Folder

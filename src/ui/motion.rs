@@ -44,6 +44,38 @@ pub(super) fn rested(ctx: &Context, id: Id, seconds: f64) -> bool {
     now - since >= seconds
 }
 
+/// Files that just changed on disk. Their lines light up and fade.
+#[derive(Default)]
+pub(super) struct Flash {
+    paths: Vec<PathBuf>,
+    since: f64,
+}
+
+impl Flash {
+    const SECONDS: f64 = 1.6;
+    /// More than this is another branch or a new folder, and not worth a show.
+    pub const MOST: usize = 200;
+
+    pub fn new(ctx: &Context, paths: Vec<PathBuf>) -> Self {
+        let since = ctx.input(|i| i.time);
+        Self { paths, since }
+    }
+
+    /// How bright this line is, from 1 to 0. A closed folder stands for what is in it.
+    pub fn light(&self, ctx: &Context, path: &Path, closed: bool) -> f32 {
+        if self.paths.is_empty() || !on(ctx) {
+            return 0.;
+        }
+        let part = (ctx.input(|i| i.time) - self.since) / Self::SECONDS;
+        let here = |p: &PathBuf| p == path || closed && p.starts_with(path);
+        if !(0. ..1.).contains(&part) || !self.paths.iter().any(here) {
+            return 0.;
+        }
+        ctx.request_repaint_after(Duration::from_millis(30));
+        (1. - part as f32).powi(2)
+    }
+}
+
 /// Starts fast and lands softly. `t` is the part of the time that has passed.
 pub(super) fn ease_out(t: f32) -> f32 {
     1. - (1. - t.clamp(0., 1.)).powi(3)

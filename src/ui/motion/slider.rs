@@ -102,7 +102,7 @@ impl<'a> Slider<'a> {
         }
     }
     /// For a choice that costs more the further it goes: its color warms up on the way, and
-    /// near the end it sparkles.
+    /// near the end it glows.
     pub fn lively(mut self) -> Self {
         self.lively = true;
         self

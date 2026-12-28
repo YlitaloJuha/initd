@@ -1,21 +1,25 @@
-//! The lively look of a slider: a fill that goes from a quiet slate over blue to violet, and
-//! small stars that drift through it once the level is high. All of it follows the handle, so it
-//! changes while that is dragged. Under Reduce motion the stars stand still.
+//! The lively look of a slider: it heats up. The fill goes from a quiet slate over gold to a red
+//! glow, and once the level is high, light runs through it and sparks rise from it. All of it
+//! follows the handle, so it changes while that is dragged. Under Reduce motion it stands still.
 use super::*;
 
 pub(super) const RAIL: f32 = 16.;
 pub(super) const HANDLE: f32 = 10.;
 
-const STARS: usize = 16;
+const SPARKS: usize = 18;
+/// How far a spark gets above the rail.
+const RISE: f32 = 13.;
 /// About thirty pictures a second are enough for something that drifts.
 const FRAME: f64 = 1. / 30.;
 const COLORS: [Color32; 5] = [
-    Color32::from_rgb(124, 138, 160),
-    Color32::from_rgb(82, 145, 248),
-    Color32::from_rgb(96, 112, 252),
-    Color32::from_rgb(140, 92, 250),
-    Color32::from_rgb(190, 78, 246),
+    Color32::from_rgb(128, 134, 146),
+    Color32::from_rgb(214, 170, 92),
+    Color32::from_rgb(246, 172, 48),
+    Color32::from_rgb(250, 118, 40),
+    Color32::from_rgb(240, 62, 56),
 ];
+/// The light in the fill, and a spark that has just left it.
+const HOT: Color32 = Color32::from_rgb(255, 232, 170);
 
 fn tone(part: f32) -> Color32 {
     let at = part.clamp(0., 1.) * (COLORS.len() - 1) as f32;
@@ -31,7 +35,7 @@ fn strength(part: f32) -> f32 {
 /// The same color for the name of the level, readable on a panel.
 pub(in crate::ui) fn ink(part: f32) -> Color32 {
     let c = colors();
-    let bright = mix(tone(part), c.fg, if c.light { 0.25 } else { 0.35 });
+    let bright = mix(tone(part), c.fg, if c.light { 0.45 } else { 0.25 });
     // Without a color of its own until there is something to say.
     mix(c.fg, bright, (part * 2.).clamp(0., 1.))
 }
@@ -69,11 +73,16 @@ pub(super) fn fill(p: &egui::Painter, rail: Rect, part: f32) {
         return;
     }
     let mut mesh = egui::Mesh::default();
-    let steps = COLORS.len() as u32 * 2;
+    let time = if show > 0. { clock(p) } else { 0. };
+    let steps = if show > 0. { 48 } else { 8 };
     for n in 0..=steps {
         let at = n as f32 / steps as f32;
         let x = egui::lerp(body.x_range(), at);
-        let color = tone(part * egui::lerp(0.3..=1., at));
+        // Two waves of different length never look the same twice.
+        let long = swing(f64::from(at) * 1.6 - time * 0.55);
+        let short = swing(f64::from(at) * 3.7 - time * 0.9);
+        let light = show * at.sqrt() * (0.4 * long * long + 0.2 * long * short);
+        let color = mix(tone(part * egui::lerp(0.3..=1., at)), HOT, light);
         mesh.colored_vertex(pos2(x, body.top()), color);
         mesh.colored_vertex(pos2(x, body.bottom()), color);
         if n > 0 {
@@ -84,41 +93,41 @@ pub(super) fn fill(p: &egui::Painter, rail: Rect, part: f32) {
     }
     p.add(mesh);
     if show > 0. {
-        stars(p, rail.shrink2(vec2(4., 3.)), show);
+        sparks(p, rail, part, show, time);
     }
 }
 
-fn stars(p: &egui::Painter, area: Rect, show: f32) {
-    let time = clock(p);
-    for n in 0..STARS {
-        // They come one after another as the level goes up.
-        let there = (show * STARS as f32 - n as f32).clamp(0., 1.);
+/// They leave the hot end of the fill, sway and burn out on their way up.
+fn sparks(p: &egui::Painter, rail: Rect, part: f32, show: f32, time: f64) {
+    for n in 0..SPARKS {
+        // One after another joins in as the level goes up.
+        let there = (show * SPARKS as f32 - n as f32).clamp(0., 1.);
         if there <= 0. {
             break;
         }
         // Spread evenly, but without a pattern to see.
         let own = |step: f64| (n as f64 * step).fract();
         let (a, b, c) = (own(0.618_034), own(0.754_878), own(0.569_84));
-        // Three layers, each with its own speed. Within a layer they keep their distance.
-        let speed = 0.05 + 0.03 * (n % 3) as f64;
-        let x = (a + time * speed).fract() as f32;
+        let life = (a + time * (0.45 + 0.35 * b)).fract() as f32;
+        let start = 0.25 + 0.75 * (c as f32).sqrt();
+        let sway = 5. * (swing(b + time * 0.4) - 0.5) * life;
         let center = pos2(
-            area.left() + x * area.width(),
-            area.top() + b as f32 * area.height(),
+            rail.left() + start * rail.width() + sway,
+            rail.top() + 3. - (RISE + 3.) * life,
         );
-        // They fade in at the start and out before the handle.
-        let edge = (8. * x.min(1. - x)).min(1.);
-        let light = 0.3 + 0.7 * swing(c + time * (0.35 + 0.4 * b));
-        let alpha = 255. * there * edge * light;
-        let size = 0.6 + 0.9 * c as f32;
-        p.circle_filled(center, size, Color32::from_white_alpha(alpha as u8));
+        // They glow up while still in front of the fill.
+        let light = there * (life * 8.).min(1.) * (1. - life);
+        let color = mix(HOT, tone(part), life).gamma_multiply(light);
+        p.circle_filled(center, 0.7 + 1.1 * (1. - life), color);
     }
 }
 
 pub(super) fn handle(p: &egui::Painter, center: egui::Pos2, radius: f32, part: f32, light: bool) {
     let (show, tone) = (strength(part), tone(part));
     if show > 0. {
-        let pulse = swing(clock(p) * 0.6);
+        let time = clock(p);
+        // It flickers a little, as a fire does.
+        let pulse = 0.65 * swing(time * 0.7) + 0.35 * swing(time * 1.9);
         let halo = radius + 3. + 2. * pulse;
         p.circle_filled(center, halo, tone.gamma_multiply(0.3 * show));
     }
@@ -150,7 +159,7 @@ mod tests {
             let p = ctx.layer_painter(egui::LayerId::background());
             fill(
                 &p,
-                Rect::from_min_size(pos2(20., 20.), vec2(150., RAIL)),
+                Rect::from_min_size(pos2(20., 30.), vec2(150., RAIL)),
                 part,
             );
         });
@@ -164,7 +173,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_high_level_sparkles_and_asks_for_frames() {
+    fn only_a_high_level_has_sparks_and_asks_for_frames() {
         let ctx = Context::default();
         for n in 0..3 {
             run(&ctx, f64::from(n) * 0.01, 0.);
@@ -177,17 +186,18 @@ mod tests {
             (0.75, true),
             (1., true),
         ] {
-            let (stars, _, wait) = run(&ctx, 1., part);
-            assert_eq!(stars > before, some, "{part}");
+            let (sparks, _, wait) = run(&ctx, 1., part);
+            assert_eq!(sparks > before, some, "{part}");
             assert_eq!(wait < Duration::from_millis(100), some, "{part}");
-            before = stars;
+            before = sparks;
         }
         let (_, one, _) = run(&ctx, 2., 1.);
         let (_, two, _) = run(&ctx, 3., 1.);
         assert_ne!(one, two);
-        // Every star stays inside of the rail.
-        let rail = Rect::from_min_size(pos2(20., 20.), vec2(150., RAIL));
-        assert!(one.iter().chain(&two).all(|at| rail.contains(*at)));
+        // They stay close to the rail.
+        let rail = Rect::from_min_size(pos2(20., 30.), vec2(150., RAIL));
+        let near = rail.expand2(vec2(3., 0.)).with_min_y(rail.top() - RISE);
+        assert!(one.iter().chain(&two).all(|at| near.contains(*at)));
 
         ctx.style_mut(|style| style.animation_time = 0.);
         run(&ctx, 4., 1.);

@@ -1155,3 +1155,74 @@ fn github_clone_returns_to_new_session_without_editing_current_folders() -> Resu
     assert_eq!(app.desk.session().folders, [cloned]);
     Ok(())
 }
+
+/// The rows that light up, by the color of their edge.
+fn lit(out: &egui::FullOutput) -> Vec<Color32> {
+    let edges = out.shapes.iter().filter_map(|s| match &s.shape {
+        egui::Shape::Rect(r) if r.rect.width() == 2.5 && r.rect.height() == 25. => Some(r.fill),
+        _ => None,
+    });
+    edges.collect()
+}
+
+#[test]
+fn a_refresh_keeps_open_folders_and_lights_up_what_is_new() -> Result<()> {
+    const SIZE: [u32; 2] = [1120, 760];
+    let (dir, mut app, ctx) = app()?;
+    ctx.enable_accesskit();
+    let root = project(dir.path(), "shop")?;
+    let src = project(&root, "src")?;
+    fs::write(src.join("cart.rs"), "cart")?;
+    app.add_folders(vec![root.clone()], &ctx);
+    let ready = |app: &mut App| {
+        wait_while(app, &ctx, |app| {
+            let ex = &app.explorer[&0];
+            ex.loading || !ex.pending.is_empty()
+        });
+    };
+    ready(&mut app);
+    let out = settled(&mut app, &ctx, SIZE, 0.);
+    click(&mut app, &ctx, SIZE, label_pos(&out, "src"));
+    ready(&mut app);
+    let out = settled(&mut app, &ctx, SIZE, 1.);
+    label_pos(&out, "cart.rs");
+    assert!(lit(&out).is_empty());
+
+    fs::write(src.join("total.rs"), "total")?;
+    let out = click(
+        &mut app,
+        &ctx,
+        SIZE,
+        button_pos(&out, "Refresh folders and changes"),
+    );
+    // Neither the list nor the lines below the button move while it reads.
+    assert!(shows(&out, "cart.rs") && !shows(&out, "Reading folders…"));
+    ready(&mut app);
+    let now = ctx.input(|i| i.time);
+    let out = render(&mut app, &ctx, SIZE, now + 0.01);
+    assert!(shows(&out, "cart.rs") && !shows(&out, "Loading…"));
+    ready(&mut app);
+    let out = render(&mut app, &ctx, SIZE, now + 0.02);
+    label_pos(&out, "total.rs");
+    assert_eq!(lit(&out).len(), 1);
+    // The folder stands for the file once it is closed.
+    let out = click(&mut app, &ctx, SIZE, label_pos(&out, "src"));
+    assert!(!shows(&out, "total.rs") && lit(&out).len() == 1);
+    let out = settled(&mut app, &ctx, SIZE, now + 3.);
+    assert!(lit(&out).is_empty());
+
+    // A folder that is gone goes without a word.
+    click(&mut app, &ctx, SIZE, label_pos(&out, "src"));
+    fs::remove_dir_all(&src)?;
+    app.refresh(&ctx, 0);
+    ready(&mut app);
+    settled(&mut app, &ctx, SIZE, now + 5.);
+    ready(&mut app);
+    let out = settled(&mut app, &ctx, SIZE, now + 6.);
+    assert!(
+        !shows(&out, "src") && app.notice.is_empty(),
+        "{}",
+        app.notice
+    );
+    Ok(())
+}

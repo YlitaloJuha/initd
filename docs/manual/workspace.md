@@ -29,13 +29,15 @@ If more than one applies, the dot shows the most urgent and the tooltip lists th
 
 Choose **+** in the top bar or press **⌘N** on Mac or **Ctrl+N** on Windows. Select **+ Add folders**, **Clone from GitHub…**, [**Find Git projects…**](#find-git-projects), **Use current folders** or a saved template. The tab name and color are optional. **Start session** opens the tab. Leave the fields empty to start blank.
 
+**A chat needs no folder.** Ask right away, and it works in a temporary folder that initd keeps with its own data, so the files are there after a restart too. **Keep these files…** above the file list, or **Keep files…** above the message box, moves them into a new folder or one you have. Nothing there is replaced: if a name is taken, no file moves. Claude and Codex tie a conversation to its folder, so the next message starts a new one with the recent text of the chat. Full access and similar modes go back to **Ask first**.
+
 A warning names other sessions using the same files. Turn on **Use worktree** beside each Git root you want to isolate. Hover over **Git worktrees** or its info icon for an explanation. **Save template** remembers the source folders and isolation choices. Each start creates a fresh checkout for each selected repository.
 
 Saved templates appear at the top of **New session**. Select one to fill in the name, color and folders, or choose **+ New template** to begin with the active tab’s folders. Use **−** to remove a folder and **+ Add folders** to browse. **Start session** uses your changes without updating the saved template.
 
 Switching tabs keeps the original terminal running in its own project. An agent can still read its browser tabs there, but it clicks and types only in a page that you see. Closing a tab hides the session. Reopen it using the **Sessions** history icon on the left, or press **⇧⌘T** on Mac or **Ctrl+Shift+T** on Windows for the last one. The speech bubble on the right focuses the active chat or toggles it alongside the editor. The tab list, project folders and drafts survive an app restart. Live terminals, editor buffers, browser tabs and temporary notes belong to the running app.
 
-Files and Git open on the left. Use **Add file** in the Files header to create a file at the selected project’s root, or hover over a folder and click its document-plus button to create one there. Selecting a file puts the editor in the centre and the conversation on the right.
+Files and Git open on the left. Use **Add file** in the Files header to create a file at the selected project’s root, or hover over a folder and click its document-plus button to create one there. Selecting a file puts the editor in the centre and the conversation on the right. After a reply or a refresh, new and changed files light up for a moment in the colors of a diff.
 
 Open **Agents** to see background work across sessions. Use the chevron to collapse a session or select its name to switch to it. Each running agent shows elapsed time. The stop icon beside a task stops that agent when supported. **Stop all Codex work in this session** or **Stop all Claude work in this session** stops all background work for that provider in that session.
 
@@ -119,7 +121,7 @@ Matches use names and syntax. Different modules, languages or worktrees can use 
 
 ### Index scope and sharing
 
-Each tab starts with indexing and sharing off. initd reads saved Rust, JavaScript, TypeScript, TSX, Python and Go files, skips ignored and hidden entries, common build and dependency directories and symlinks, and holds the index in memory. It checks for changes every 30 seconds and on workspace refresh. Choose **Refresh** after an external edit to force a content check. Unsaved edits are excluded. The scan limits include 1 MiB per file, 8,000 files, 64 MiB total, 500,000 entries and one minute. A partial index can omit matches.
+While the first index is on its way, the database icon moves and the page counts the files. Each tab starts with indexing and sharing off. initd reads saved Rust, JavaScript, TypeScript, TSX, Python and Go files, skips ignored and hidden entries, common build and dependency directories and symlinks, and holds the index in memory. It checks for changes every 30 seconds and on workspace refresh. Choose **Refresh** after an external edit to force a content check. Unsaved edits are excluded. The scan limits include 1 MiB per file, 8,000 files, 64 MiB total, 500,000 entries and one minute. A partial index can omit matches.
 
 Open **Lifetime usage** or **Usage → Code index** for totals across sessions, including closed tabs. **All time** covers activity since tracking started in this profile. Choose a caller and period to compare daily counts and operations. Hover over the chart for exact counts. Index updates include new builds and changed scans, even when no searches were run. Unchanged refreshes add no activity. This report works with indexing off.
 

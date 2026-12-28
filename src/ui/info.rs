@@ -730,7 +730,7 @@ impl App {
         }
         let named = |e: &Entry| -> Named {
             let changes = e.changes.as_ref().map(|c| c.id.clone());
-            (e.files.clone(), changes)
+            (e.files.iter().map(|f| s.current(f)).collect(), changes)
         };
         // A prompt has files too, but those are the person's own.
         let replies = s.history.iter().rev().filter(|e| !e.input);

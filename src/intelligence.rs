@@ -19,7 +19,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
     time::{Duration, Instant, SystemTime},
@@ -150,11 +150,23 @@ impl Index {
         self.files.len()
     }
 
+    #[cfg(test)]
     fn scan(
         folders: &[PathBuf],
         previous: Option<&Self>,
         quick: bool,
         stop: &AtomicBool,
+    ) -> Option<Self> {
+        Self::counted(folders, previous, quick, stop, &AtomicUsize::default())
+    }
+
+    /// `done` is the number of files so far, for those who watch.
+    fn counted(
+        folders: &[PathBuf],
+        previous: Option<&Self>,
+        quick: bool,
+        stop: &AtomicBool,
+        done: &AtomicUsize,
     ) -> Option<Self> {
         let start = Instant::now();
         let old: HashMap<_, _> = previous
@@ -244,6 +256,7 @@ impl Index {
                 index.parsed += usize::from(fresh);
                 index.partial += usize::from(source.parsed.partial);
                 index.files.push(source);
+                done.store(index.files.len(), Ordering::Relaxed);
             }
         }
         for (f, src) in index.files.iter().enumerate() {
@@ -285,6 +298,7 @@ pub(crate) struct Service {
     state: Shared,
     refresh: mpsc::SyncSender<()>,
     stop: Arc<AtomicBool>,
+    done: Arc<AtomicUsize>,
     #[cfg(any(windows, target_os = "macos"))]
     pub sharing: Option<Sharing>,
 }
@@ -309,12 +323,14 @@ impl Service {
             })),
             refresh,
             stop: Arc::default(),
+            done: Arc::default(),
             #[cfg(any(windows, target_os = "macos"))]
             sharing: None,
         };
         let state = service.state.clone();
         let roots = service.folders.clone();
         let stop = service.stop.clone();
+        let done = service.done.clone();
         std::thread::Builder::new()
             .name("code index".into())
             .stack_size(4 * 1024 * 1024)
@@ -326,7 +342,8 @@ impl Service {
                         state.busy = true;
                         state.index.clone()
                     };
-                    let Some(index) = Index::scan(&roots, previous.as_deref(), quick, &stop) else {
+                    let old = previous.as_deref();
+                    let Some(index) = Index::counted(&roots, old, quick, &stop, &done) else {
                         break;
                     };
                     let changed = previous.as_ref().is_none_or(|old| {
@@ -362,6 +379,12 @@ impl Service {
 
     pub fn refresh(&self) {
         let _ = self.refresh.try_send(());
+    }
+
+    /// The files read so far, while there is no index yet.
+    pub fn starting(&self) -> Option<usize> {
+        let first = self.state.lock().unwrap().index.is_none();
+        first.then(|| self.done.load(Ordering::Relaxed))
     }
 
     pub fn snapshot(&self) -> (Option<Arc<Index>>, bool) {

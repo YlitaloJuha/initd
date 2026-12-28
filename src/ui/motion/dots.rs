@@ -21,6 +21,8 @@ const STEP: f64 = 0.12;
 const LOOP: u8 = 120;
 /// Seconds before the sign shows. What is ready sooner never flashes it.
 const DELAY: f64 = 0.3;
+/// How long a button shows it after a click, however fast the work is.
+const PRESSED: f64 = 0.6;
 /// How much of its color a dot has that is not lit.
 const DIM: f32 = 0.22;
 
@@ -133,6 +135,11 @@ pub(in crate::ui) fn paint(p: &Painter, center: Pos2, size: f32, sign: Sign) {
 /// Like [`paint`], for something that may be ready at once. `id` names what is
 /// waited for, and the time starts over once it was gone for a frame.
 pub(in crate::ui) fn late(p: &Painter, id: Id, center: Pos2, size: f32, sign: Sign) {
+    waited(p, id, center, size, sign);
+}
+
+/// The same. Returns whether it shows already.
+fn waited(p: &Painter, id: Id, center: Pos2, size: f32, sign: Sign) -> bool {
     let ctx = p.ctx();
     let (now, pass) = (ctx.input(|i| i.time), ctx.cumulative_pass_nr());
     let id = id.with("running since");
@@ -149,10 +156,47 @@ pub(in crate::ui) fn late(p: &Painter, id: Id, center: Pos2, size: f32, sign: Si
     // The rest of a rounded sum is not worth a frame.
     if left <= 0.001 {
         paint(p, center, size, sign);
-    } else if p.is_visible() && p.clip_rect().intersects(slot) {
+        return true;
+    }
+    if p.is_visible() && p.clip_rect().intersects(slot) {
         let early = f64::from(ctx.input(|i| i.predicted_dt));
         ctx.request_repaint_after(Duration::from_secs_f64(left + early));
     }
+    false
+}
+
+/// An icon button whose icon becomes the sign while its work runs. After a click it does so for
+/// a moment at least, or one could not tell that anything happened.
+pub(in crate::ui) fn button(
+    ui: &mut Ui,
+    icon: Icon,
+    size: f32,
+    active: bool,
+    busy: bool,
+    hint: &str,
+) -> egui::Response {
+    let id = ui.next_auto_id().with("pressed");
+    let now = ui.input(|i| i.time);
+    let pressed = ui.data(|d| d.get_temp::<f64>(id));
+    let recent = pressed.is_some_and(|at| now - at < PRESSED);
+    let sign = Sign::Load;
+    // Under Reduce motion a click has nothing to add.
+    let hide = busy || (recent && on(ui.ctx()));
+    let response = icon.button_or(ui, size, active, hint, |p, center| {
+        if !hide {
+            return false;
+        }
+        if recent {
+            paint(p, center, SIZE, sign);
+            return true;
+        }
+        waited(p, id, center, SIZE, sign)
+    });
+    if response.clicked() {
+        ui.data_mut(|d| d.insert_temp(id, now));
+        ui.ctx().request_repaint();
+    }
+    response
 }
 
 /// The sign in a place of its own, before the text that says what runs. The
@@ -408,5 +452,42 @@ mod tests {
                 assert!(contrast(lit, dim) > 3., "lit beside dim on {under:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_button_shows_the_sign_after_a_click_and_while_it_works() {
+        let ctx = ready();
+        crate::ui::configure(&ctx);
+        let at = std::cell::Cell::new(Pos2::ZERO);
+        let frame = |time: f64, busy: bool, events: Vec<egui::Event>| {
+            let mut input = input(time, 1.);
+            input.events = events;
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let r = button(ui, Icon::Refresh, 26., false, busy, "Refresh");
+                    at.set(r.rect.center());
+                });
+            });
+            out.shapes.iter().any(|s| matches!(s.shape, Shape::Mesh(_)))
+        };
+        assert!(!frame(1., false, vec![]));
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at.get(),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(
+            1.1,
+            false,
+            vec![egui::Event::PointerMoved(at.get()), press(true)],
+        );
+        frame(1.2, false, vec![press(false)]);
+        // Longer than the work itself, which was done at once.
+        assert!(frame(1.25, false, vec![]) && frame(1.7, false, vec![]));
+        assert!(!frame(1.9, false, vec![]));
+        // Work that nobody asked for shows only when it takes long.
+        assert!(!frame(3., true, vec![]) && !frame(3.2, true, vec![]));
+        assert!(frame(3.4, true, vec![]) && !frame(3.5, false, vec![]));
     }
 }

@@ -29,6 +29,8 @@ mod layout;
 mod leaks;
 mod live_chat;
 #[cfg(unix)]
+mod loose;
+#[cfg(unix)]
 mod notifications;
 mod onboarding;
 mod page_dialogs;
@@ -2378,7 +2380,14 @@ fn previews() -> Result<()> {
             written.insert(name.to_owned()),
             "Duplicate preview name {name}"
         );
+        // These do not build on each other.
+        if name.starts_with("slider-")
+            && std::env::var("INITD_SHOTS").is_ok_and(|v| !v.split(',').any(|s| s == name))
+        {
+            return Ok(());
+        }
         let scale = if name.starts_with("plugins")
+            || name.starts_with("loose-")
             || name.starts_with("slider")
             || name.starts_with("tooltip")
             || name.starts_with("emoji")
@@ -2865,6 +2874,10 @@ export function total(cart: Cart) {
     }
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("slider-")) {
         return slider::shots(&ctx, &mut draw);
+    }
+    #[cfg(unix)]
+    if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("loose-")) {
+        return loose::shots(&ctx, &mut draw);
     }
     if std::env::var("INITD_SHOTS").is_ok_and(|v| v.starts_with("tooltip-")) {
         return tooltips::shots(&ctx, &mut draw);

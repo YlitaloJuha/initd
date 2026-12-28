@@ -3,6 +3,7 @@ pub(crate) mod glance;
 pub mod history;
 pub(crate) mod host;
 pub(crate) mod leaks;
+pub(crate) mod loose;
 mod own_git;
 pub(crate) mod projects;
 pub(crate) mod push;
@@ -101,6 +102,44 @@ impl Workspace {
             }
         }
         roots
+    }
+    /// Files that are new since `old`, or that Git says something else about, and no more than
+    /// `most`. The walk keeps its order, so all but the new part can be skipped.
+    pub fn fresh(&self, old: &Self, most: usize) -> Vec<PathBuf> {
+        if old.roots != self.roots {
+            return vec![];
+        }
+        let same = |(a, b): &(&PathBuf, &PathBuf)| a.as_os_str() == b.as_os_str();
+        let start = self.files.iter().zip(&old.files);
+        let start = start.take_while(same).count();
+        let (new, before) = (&self.files[start..], &old.files[start..]);
+        let end = new.iter().rev().zip(before.iter().rev());
+        let end = end.take_while(same).count();
+        let (new, before) = (&new[..new.len() - end], &before[..before.len() - end]);
+        if new.len().max(before.len()) > 20 * most {
+            return vec![];
+        }
+        let before: BTreeSet<_> = before.iter().map(|p| p.as_os_str()).collect();
+        let new = new.iter().filter(|p| !before.contains(p.as_os_str()));
+        let mut fresh: BTreeSet<_> = new.cloned().collect();
+        for repo in &self.repos {
+            let Some(was) = old.repos.iter().find(|r| r.root == repo.root) else {
+                continue;
+            };
+            if repo.changes.count > 20 * most {
+                continue;
+            }
+            for (status, path) in repo.changes.list() {
+                let path = Path::new(&path);
+                if was.changes.status(path) != Some(&status) {
+                    fresh.insert(repo.root.join(path));
+                }
+            }
+        }
+        if fresh.len() > most {
+            return vec![];
+        }
+        fresh.into_iter().collect()
     }
     pub fn repo_for(&self, path: &Path) -> Option<&Repo> {
         self.repos
@@ -846,6 +885,46 @@ else:
             );
         }
         Ok(())
+    }
+    #[test]
+    fn only_new_files_and_other_git_states_are_fresh() {
+        let files = |names: &[&str]| names.iter().map(|n| format!("/a/{n}").into()).collect();
+        let look = |names: &[&str], changes: &[(&str, &str)]| {
+            let mut tree = ChangeTree::default();
+            for (status, path) in changes {
+                tree.add((*status).into(), (*path).into());
+            }
+            Workspace {
+                roots: vec!["/a".into()],
+                files: files(names),
+                repos: vec![Repo {
+                    root: "/a".into(),
+                    branch: String::new(),
+                    tracking: Tracking::default(),
+                    changes: tree,
+                    error: None,
+                }],
+                ..Default::default()
+            }
+        };
+        let old = look(&["x", "src/b", "src/c", "z"], &[("M", "x"), ("??", "z")]);
+        let fresh = |names: &[&str], changes: &[(&str, &str)], most| -> Vec<PathBuf> {
+            look(names, changes).fresh(&old, most)
+        };
+        let same = [("M", "x"), ("??", "z")];
+        assert!(fresh(&["x", "src/b", "src/c", "z"], &same, 9).is_empty());
+        // One came and one went, in the middle.
+        let now = ["x", "src/b", "src/n", "z"];
+        assert_eq!(fresh(&now, &same, 9), files(&["src/n"]) as Vec<PathBuf>);
+        let other = [("M", "src/b"), ("M", "x"), ("A", "z")];
+        let expected: Vec<PathBuf> = files(&["src/b", "src/n", "z"]);
+        assert_eq!(fresh(&now, &other, 9), expected);
+        assert!(fresh(&now, &other, 2).is_empty(), "too many to show");
+        let elsewhere = Workspace {
+            roots: vec!["/b".into()],
+            ..look(&["new"], &[])
+        };
+        assert!(elsewhere.fresh(&old, 9).is_empty());
     }
     #[test]
     fn git_header_and_diffs_keep_changes_in_file_coordinates() {

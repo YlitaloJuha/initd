@@ -127,8 +127,12 @@ impl App {
     }
 
     pub(super) fn can_switch_checkout(&self) -> Result<()> {
-        let i = self.desk.active;
-        let s = self.desk.session();
+        self.can_move(self.desk.active)
+    }
+
+    /// Whether nothing in this chat depends on its folders right now.
+    pub(super) fn can_move(&self, i: usize) -> Result<()> {
+        let s = &self.desk.sessions[i];
         ensure!(
             self.session_jobs(i).next().is_none()
                 && !s.interrupted
@@ -157,7 +161,12 @@ impl App {
         }
         #[cfg(any(windows, target_os = "macos"))]
         ensure!(
-            !self.dock.has_shell(),
+            !if i == self.desk.active {
+                self.dock.has_shell()
+            } else {
+                let parked = self.explorer.get(&i).and_then(|ex| ex.parked.as_ref());
+                parked.is_some_and(dock::Dock::has_shell)
+            },
             "Close this session’s terminals before switching."
         );
         Ok(())
@@ -175,8 +184,22 @@ impl App {
             "The session changed while creating the checkout."
         );
         self.can_switch_checkout()?;
-        let i = self.desk.active;
-        let s = self.desk.session_mut();
+        self.relocate(ctx, self.desk.active, &old, new);
+        self.desk.session_mut().note("Switched to a Git worktree. The next message starts a fresh provider conversation in the new checkout.",false);
+        self.save_now();
+        Ok(())
+    }
+
+    /// Gives a chat other folders in the place of its old ones. Returns whether that took back a
+    /// mode without limits, which was given for the old ones.
+    pub(super) fn relocate(
+        &mut self,
+        ctx: &Context,
+        i: usize,
+        old: &[PathBuf],
+        new: Vec<PathBuf>,
+    ) -> bool {
+        let s = &mut self.desk.sessions[i];
         let changed = |path: &Path| {
             old.iter()
                 .zip(&new)
@@ -210,22 +233,24 @@ impl App {
             s.past_threads.extend(std::mem::take(thread).id);
         }
         s.suggestion = None;
+        let mut reset = false;
         for p in BOTH {
             let profile = &mut s.order.profiles[p as usize];
             profile.project_rules.clear();
             if profile.unrestricted() {
                 profile.mode = p.modes()[0].0.into();
+                reset = true;
             }
         }
-        s.note("Switched to a Git worktree. The next message starts a fresh provider conversation in the new checkout.",false);
-        self.dialog = Dialog::None;
-        self.hide_chat = false;
-        #[cfg(any(windows, target_os = "macos"))]
-        self.close_inline_html(ctx);
+        if i == self.desk.active {
+            self.dialog = Dialog::None;
+            self.hide_chat = false;
+            #[cfg(any(windows, target_os = "macos"))]
+            self.close_inline_html(ctx);
+        }
         self.refresh(ctx, i);
-        self.save_now();
         ctx.request_repaint();
-        Ok(())
+        reset
     }
     pub(super) fn tree_badge(&mut self, ui: &mut Ui) {
         let folders = &self.desk.session().folders;

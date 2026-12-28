@@ -310,10 +310,9 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 1.;
                 if project_view && !empty {
-                    if Icon::Refresh
-                        .button(ui, 26., false, "Refresh folders and changes")
-                        .clicked()
-                    {
+                    let busy = self.explorer[&index].loading;
+                    let hint = "Refresh folders and changes";
+                    if dots::button(ui, Icon::Refresh, 26., false, busy, hint).clicked() {
                         self.refresh(ctx, index);
                     }
                     let add = if locked {
@@ -346,7 +345,11 @@ impl App {
         }
         if project_view && !empty {
             ui.add_space(4.);
-            self.tree_badge(ui);
+            if self.desk.session().loose() {
+                self.loose_card(ui, ctx);
+            } else {
+                self.tree_badge(ui);
+            }
             ui.add_space(6.);
         }
         if project_view && empty {
@@ -360,6 +363,9 @@ impl App {
                 .clicked()
             {
                 self.pick(ctx);
+            }
+            if self.tab == Tab::Files {
+                loose::hint(ui);
             }
             return;
         }
@@ -435,6 +441,7 @@ impl App {
                         };
                         let names = match s.folders.as_slice() {
                             [] => "No folders".into(),
+                            [_] if s.loose() => "Temporary folder".into(),
                             [one] => project(one),
                             [first, second, ..] => {
                                 format!("{} · {}", project(first), project(second))
@@ -548,6 +555,8 @@ impl App {
                         impact: &mut impact,
                         review: &mut review,
                         list: &mut list,
+                        relist: &state.relist,
+                        flash: &state.flash,
                     };
                     if self.tab == Tab::Files {
                         tree.folder(ui, dir, 0);
@@ -634,6 +643,7 @@ impl App {
     }
     pub(super) fn session_file(&self, mut path: PathBuf) -> Result<PathBuf> {
         let i = self.desk.active;
+        path = self.desk.session().current(&path);
         let roots = &self.desk.session().folders;
         // Prefer the working folder. For plain names and paths relative to
         // another project, allow only a unique indexed match. Preserve ./ and ../.
@@ -803,7 +813,8 @@ fn workspace_root(
 ) -> Option<PathBuf> {
     use egui::{Align2, FontId, Rect, Sense, vec2};
     let ws = &state.workspace;
-    if state.loading {
+    // Later the button above says it, and the files stay where they are.
+    if state.loading && ws.children.is_empty() {
         dots::line(ui, Sign::Load, label("Reading folders…"));
     }
     if ws.truncated {
@@ -981,6 +992,8 @@ struct Tree<'a> {
     review: &'a mut Option<PathBuf>,
     new_in: Option<&'a mut Option<PathBuf>>,
     list: &'a mut Vec<PathBuf>,
+    relist: &'a HashSet<PathBuf>,
+    flash: &'a motion::Flash,
 }
 impl Tree<'_> {
     fn folder(&mut self, ui: &mut Ui, dir: &Path, depth: usize) {
@@ -989,6 +1002,9 @@ impl Tree<'_> {
             dots::line(ui, Sign::Load, label("Loading…"));
             return;
         };
+        if self.relist.contains(dir) {
+            self.list.push(dir.to_owned());
+        }
         if nodes.is_empty() {
             ui.label(label("Empty folder"));
         }
@@ -1100,6 +1116,17 @@ impl Tree<'_> {
             );
             let base = r.left_center() + vec2(x, 0.);
             let repo = self.ws.repo_for(path);
+            let light = self.flash.light(ui.ctx(), path, folder && !expanded);
+            if light > 0. {
+                // The colors of a diff, also for what Git does not know.
+                let ink = match state {
+                    Some(state) if !folder => history::status_ink(state),
+                    _ => colors().good,
+                };
+                p.rect_filled(r, 5., ink.gamma_multiply(0.24 * light));
+                let edge = egui::Rect::from_min_size(r.min, vec2(2.5, r.height()));
+                p.rect_filled(edge, 1., ink.gamma_multiply(light));
+            }
 
             let ink = match state {
                 Some(state) if !folder && state != "•" => history::status_ink(state),
