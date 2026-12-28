@@ -70,6 +70,38 @@ mod tests {
         output = self.prove("example", 2)
         self.assertIn("different tests", output)
 
+    def test_changing_only_the_expectation_is_not_a_production_fix(self):
+        source = self.src / "lib.rs"
+        source.write_text("pub fn total() -> u32 { 4 }\n"
+                          "#[test] fn example() { assert_eq!(total(), 5); }\n")
+        self.commit()
+        source.write_text(source.read_text().replace("total(), 5", "total(), 4"))
+        self.assertIn("Passes on", self.prove("example", 1))
+
+    def test_an_embedded_test_cannot_silently_run_the_old_assertion(self):
+        source = self.src / "lib.rs"
+        source.write_text("pub mod nested {\n"
+                          "    #[test]\n"
+                          "    fn example() { assert_eq!(2 + 2, 5); }\n}\n")
+        self.commit()
+        source.write_text(source.read_text().replace("2 + 2, 5", "2 + 2, 4"))
+        self.assertIn("Could not run", self.prove("example", 2))
+
+    def test_a_filter_with_a_passing_control_is_not_proved(self):
+        self.commit()
+        (self.src / "lib.rs").write_text("""
+pub fn total() -> u32 { 5 }
+#[cfg(test)]
+mod tests {
+    #[test] fn corrected() { assert_eq!(super::total(), 5); }
+    #[test] fn control() { assert!(super::total() > 0); }
+}
+""")
+        output = self.prove("tests::", 1)
+        self.assertIn("Passes on", output)
+        self.assertIn("tests::control", output)
+        self.assertIn("Only these fail there:\n  tests::corrected", output)
+
     def test_a_passing_summary_cannot_mask_an_aborted_command(self):
         self.commit()
         cargo = self.root / "cargo"

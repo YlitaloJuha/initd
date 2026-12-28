@@ -574,15 +574,14 @@ mod trail {
         link(&mut app, &ctx, "a.rs", 40);
         // Two links open at the same time, and only the second is seen.
         for (n, line) in [(1, 60), (0, 200)] {
-            let doc = app.explorer[&0].docs[n].clone();
+            let path = app.explorer[&0].docs[n].path.clone();
             let loc = crate::locations::Location {
-                path: doc.path.clone(),
+                path: path.clone(),
                 line,
                 column: 1,
             };
-            let request = app.explorer.get_mut(&0).unwrap().opens.read(&doc.path);
-            app.tx
-                .send(Message::Loaded(0, request, Ok(doc), Some(loc)))?;
+            let read = file_io::hold_open(&mut app, &ctx, path, Some(loc))?;
+            app.tx.send(read)?;
         }
         quick(&mut app, &ctx, vec![egui::Event::PointerGone; 2]);
         assert_eq!(place(&app), at("a.rs", 200));

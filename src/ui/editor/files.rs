@@ -14,7 +14,7 @@ impl Opens {
         self.latest += 1;
     }
 
-    pub(in crate::ui) fn read(&mut self, path: &Path) -> u64 {
+    fn read(&mut self, path: &Path) -> u64 {
         self.start();
         // Do not install an earlier revision as an already-open tab when a
         // second read of that same file is on the way.

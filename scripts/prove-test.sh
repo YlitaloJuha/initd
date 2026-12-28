@@ -77,9 +77,12 @@ items() {
     awk -v want="$1" '
         inside { if (want) print; if (/^(}|[])]+;$)/) inside = 0; next }
         /^(#!?\[|\/\/)/ {
-            head = head $0 "\n"
             if (/^#\[(test\]|cfg\((all\()?test[,)])/) test = 1
-            next
+            # A test and its attribute can share a line.
+            if (!test || /^\/\// || /\][[:space:]]*(\/\/.*)?$/) {
+                head = head $0 "\n"
+                next
+            }
         }
         { if (test == want) printf "%s%s\n", head, $0; inside = test && !/[;}]$/; head = ""; test = 0 }
         END { if (!want) printf "%s", head }
@@ -118,6 +121,12 @@ sources src scripts/fixtures | while IFS= read -r file; do
         cp "$file" "$old"
     else
         items 0 "$old" >"$tmp/file"
+        items 0 "$file" >"$tmp/current-code"
+        # A test nested inside production code is outside the top-level
+        # splitter. Running its old assertion could prove a test-only edit.
+        if grep -Eq '#[[:space:]]*\[[[:space:]]*test[[:space:]]*\]' "$tmp/file" "$tmp/current-code"; then
+            could_not_run "Cannot separate tests from the code in $file."
+        fi
         items 1 "$file" >>"$tmp/file"
         cp "$tmp/file" "$old"
     fi
