@@ -627,7 +627,7 @@ fn the_picture_behind_a_page_comes_in_softly_or_not_at_all() -> Result<()> {
 
 /// Six moments of each way, beside each other. Each way has a window of its own, so that they are
 /// painted at the same time.
-pub(super) fn pictures() -> Result<()> {
+pub(super) fn pictures(files: &shots::Files<'_>) -> Result<()> {
     use crate::store::Scheme;
     let ways = [
         ("opens", [1, 3, 5, 7, 9, 13]),
@@ -643,8 +643,11 @@ pub(super) fn pictures() -> Result<()> {
         let work: Vec<_> = all
             .map(|((scheme, end), (way, times))| {
                 scope.spawn(move || {
-                    let sheet = shoot(scheme, way, times)?;
-                    Ok(sheet.save(format!("build/page-{way}{end}.png"))?)
+                    let name = format!("page-{way}{end}");
+                    if files.selected(&name) {
+                        files.save(&name, &shoot(scheme, way, times)?)?;
+                    }
+                    Ok(())
                 })
             })
             .collect();
@@ -661,7 +664,7 @@ fn shoot(scheme: crate::store::Scheme, way: &str, times: [usize; 6]) -> Result<i
     let mut sheet = image::RgbImage::new(wide * 3 + 40, high * 2 + 20);
     let picture = |film: &Film| {
         let shapes = film.ctx.tessellate(film.out.shapes.clone(), 2.);
-        paint(SMALL, &film.textures, shapes, 2.)
+        shots::paint(SMALL, &film.textures, shapes, 2.)
     };
     // A frame of a screen with 60 of them, and the picture of the window when the app asks for it.
     let mut given = vec![];

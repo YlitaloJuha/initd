@@ -95,6 +95,32 @@ mod tests {
         source.write_text(source.read_text().replace("total(), 5", "total(), 4"))
         self.assertIn("Passes on", self.prove("example", 1))
 
+    def test_test_only_helpers_travel_with_the_assertions(self):
+        source = self.src / "lib.rs"
+        source.write_text("pub fn total() -> u32 { 4 }\n"
+                          "#[cfg(test)] pub(crate) mod test_support;\n"
+                          "#[test] fn example() { test_support::check(total()); }\n")
+        helper = self.src / "test_support.rs"
+        helper.write_text("pub fn check(n: u32) { assert_eq!(n, 5); }\n")
+        self.commit()
+        helper.write_text(helper.read_text().replace("n, 5", "n, 4"))
+        self.assertIn("Passes on", self.prove("example", 1))
+
+    def test_only_the_test_module_uses_the_new_helper(self):
+        (self.src / "lib.rs").write_text("mod pieces;\n")
+        module = self.src / "pieces.rs"
+        module.write_text("mod data;\n#[cfg(test)]\nmod checks;\n"
+                          "#[test] fn example() { checks::check(data::total()); }\n")
+        folder = self.src / "pieces"
+        folder.mkdir()
+        (folder / "data.rs").write_text("pub fn total() -> u32 { 4 }\n")
+        checks = folder / "checks.rs"
+        checks.write_text("pub fn check(n: u32) { assert_eq!(n, 4); }\n")
+        self.commit()
+        checks.write_text("pub fn check(n: u32) { assert_eq!(n, 5); }\n")
+        (folder / "data.rs").write_text("pub fn total() -> u32 { 5 }\n")
+        self.assertIn("Proved", self.prove("example", 0))
+
     def test_an_embedded_test_cannot_silently_run_the_old_assertion(self):
         source = self.src / "lib.rs"
         source.write_text("pub mod nested {\n"

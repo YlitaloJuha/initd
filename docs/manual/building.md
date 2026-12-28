@@ -94,6 +94,8 @@ The regular suite checks the contents of all 600 files in a temporary chat move.
 
 Run `cargo test --locked --lib -- skillopt sleep` for the offline consent, scope, prompt and engine fixtures. To render the Macro, review and suggestion panels at desktop and small-window sizes, use `INITD_SKILLOPT_PREVIEW=1 cargo test --locked --lib -- --ignored --exact ui::tests::previews`. `INITD_SHOTS=settings-learning,settings-about` renders only the pictures with these names. `INITD_SHOTS=page-opens` renders how a page in Settings opens, changes and closes, six moments in each picture.
 
+To render a selection, run `INITD_SHOTS=code-stats,code-stats-small sh scripts/run-ignored.sh ui::tests::previews`. Choose names from one set of previews at a time. Every named image must be written by this run, even if a PNG with that name already exists in `build/`.
+
 Run `cargo test --locked --lib -- onboarding provider::setup setup_does_not_wait` for the setup tests alone. They run the [welcome screen and settings](../../src/ui/tests/onboarding.rs) offscreen and compile a [local stand-in](../../scripts/fixtures/provider-setup.rs) into temporary storage. No provider download, browser session, user account or model usage is needed.
 
 To check that a test covers a change, run it on the code from before the change as well.
@@ -105,7 +107,7 @@ sh scripts/prove-test.sh a_bare_at_sign HEAD~1
 
 The first argument selects tests by name. The second is the commit to compare with, or the last commit if you leave it out. The script runs the current tests on the current code and on the code of that commit. **Proved** means that the same set of tests passed now and all failed before. Check the failure reason it prints, because a test can also fail over something else. A filter that runs different tests in the two revisions, an interrupted run or a build failure gives no proof. The script works in a temporary copy and leaves your files and Git alone.
 
-Keep regression tests in a test file, a top-level `#[cfg(test)]` module or a top-level `#[test]` function. The script stops when it finds a test it cannot separate from changed production code.
+Keep regression tests under `tests/`, in `tests.rs`, in a top-level `#[cfg(test)]` module or in a top-level `#[test]` function. A separate module declared with `#[cfg(test)] mod test_support;` also brings its helpers into the comparison. The script stops when it finds a test it cannot separate from changed production code.
 
 With a local T3 Code checkout, run `INITD_T3_SOURCE=/path/to/t3code sh scripts/check-rust.sh --t3` to replay the [selected public recordings](../provider-compatibility.md#replay-the-recordings). This test reads JSON and runs the Rust adapters offline.
 

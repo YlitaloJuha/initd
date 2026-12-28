@@ -395,7 +395,7 @@ fn a_browser_that_starts_moves_at_the_shared_pace_and_is_read_out() -> Result<()
 type Draw<'a> = dyn FnMut(&mut App, &str, [u32; 2]) -> Result<()> + 'a;
 
 // Rendered by `previews` with INITD_SHOTS=dots-….
-pub(super) fn previews(draw: &mut Draw) -> Result<()> {
+pub(super) fn previews(draw: &mut Draw, files: &shots::Files<'_>) -> Result<()> {
     use crate::store::Scheme;
     for (scheme, theme) in [(Scheme::Dark, "dark"), (Scheme::Light, "light")] {
         for (name, command) in [("thinking", false), ("command", true)] {
@@ -454,13 +454,16 @@ pub(super) fn previews(draw: &mut Draw) -> Result<()> {
         draw(&mut app, &format!("dots-start-{theme}"), SIZE)?;
         providers_at_work(&mut app);
         draw(&mut app, &format!("dots-providers-{theme}"), SIZE)?;
-        sheet(scheme, &format!("dots-sheet-{theme}"))?;
+        let name = format!("dots-sheet-{theme}");
+        if files.selected(&name) {
+            files.save(&name, &sheet(scheme)?)?;
+        }
     }
     Ok(())
 }
 
 // Every pattern large, picture by picture, and at its real sizes.
-fn sheet(scheme: crate::store::Scheme, name: &str) -> Result<()> {
+fn sheet(scheme: crate::store::Scheme) -> Result<image::RgbImage> {
     let ctx = Context::default();
     configure(&ctx);
     let prefs = crate::store::Appearance {
@@ -535,6 +538,5 @@ fn sheet(scheme: crate::store::Scheme, name: &str) -> Result<()> {
         });
     }
     let shapes = ctx.tessellate(shapes, 1.);
-    paint(size, &textures, shapes, 1.).save(format!("build/{name}.png"))?;
-    Ok(())
+    Ok(shots::paint(size, &textures, shapes, 1.))
 }

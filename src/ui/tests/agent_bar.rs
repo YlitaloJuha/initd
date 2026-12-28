@@ -322,7 +322,7 @@ type Draw<'a> = dyn FnMut(&mut App, &str, [u32; 2]) -> Result<()> + 'a;
 
 /// Offscreen pictures. The page comes from the check of the hidden web view,
 /// which writes it with `INITD_SHOTS=pointer:666x634 cargo test --test webview`.
-pub(super) fn previews(draw: &mut Draw) -> Result<()> {
+pub(super) fn previews(draw: &mut Draw, files: &shots::Files<'_>) -> Result<()> {
     const ADDRESS: &str = "https://shop.example/checkout";
     let (dir, mut app, ctx) = app()?;
     ctx.enable_accesskit();
@@ -335,10 +335,10 @@ pub(super) fn previews(draw: &mut Draw) -> Result<()> {
     running(&mut app, &ctx, Claude, vec![], 0);
     let mut shot = |app: &mut App, name: &str, size: [u32; 2], pages: &[&str]| -> Result<()> {
         draw(app, name, size)?;
-        let path = format!("build/{name}.png");
-        if !std::fs::exists(&path)? {
+        if !files.selected(name) {
             return Ok(());
         }
+        let path = format!("build/{name}.png");
         let mut window = image::open(&path)?.into_rgb8();
         let scale = window.width() as f32 / size[0] as f32;
         for (pane, page) in pages.iter().enumerate() {
