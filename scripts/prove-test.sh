@@ -96,9 +96,11 @@ sources() {
 }
 
 # A top-level #[cfg(test)] mod name; makes the whole file test code, including
-# helpers with no attributes of their own. Follow Rust's two module layouts.
+# helpers with no attributes of their own. Check each ancestor, since only
+# the outermost module needs the attribute. Follow Rust's two module layouts.
 test_module() (
     case "$1" in
+        src/lib.rs) exit 1 ;;
         */mod.rs) module=${1%/mod.rs} ;;
         *.rs) module=${1%.rs} ;;
         *) exit 1 ;;
@@ -112,10 +114,12 @@ test_module() (
         set -- "$folder.rs" "$folder/mod.rs"
     fi
     for parent do
-        if [ -f "$parent" ] && items 1 "$parent" |
+        [ -f "$parent" ] || continue
+        if items 1 "$parent" |
             grep -Eq "^(#\[[^]]+\][[:space:]]*)*(pub(\([^)]+\))?[[:space:]]+)?mod[[:space:]]+$name;"; then
             exit 0
         fi
+        if test_module "$parent"; then exit 0; fi
     done
     exit 1
 )

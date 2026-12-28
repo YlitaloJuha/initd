@@ -106,6 +106,23 @@ mod tests {
         helper.write_text(helper.read_text().replace("n, 5", "n, 4"))
         self.assertIn("Passes on", self.prove("example", 1))
 
+    def test_child_modules_inherit_the_test_only_boundary(self):
+        (self.src / "lib.rs").write_text(
+            "pub fn total() -> u32 { 4 }\n"
+            "#[cfg(test)]\nmod helpers;\n"
+            "#[test] fn example() { helpers::nested::check(total()); }\n")
+        folder = self.src / "helpers"
+        folder.mkdir()
+        (folder / "mod.rs").write_text("pub mod nested;\n")
+        (folder / "nested.rs").write_text("mod expected;\npub use expected::check;\n")
+        child = folder / "nested"
+        child.mkdir()
+        helper = child / "expected.rs"
+        helper.write_text("pub fn check(n: u32) { assert_eq!(n, 5); }\n")
+        self.commit()
+        helper.write_text(helper.read_text().replace("n, 5", "n, 4"))
+        self.assertIn("Passes on", self.prove("example", 1))
+
     def test_only_the_test_module_uses_the_new_helper(self):
         (self.src / "lib.rs").write_text("mod pieces;\n")
         module = self.src / "pieces.rs"
