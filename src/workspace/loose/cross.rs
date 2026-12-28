@@ -214,6 +214,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_failed_second_look_leaves_no_copies() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let base = normalise(home.path())?;
+        let from = base.join("chat");
+        let to = base.join("project");
+        fs::create_dir_all(from.join("src"))?;
+        fs::create_dir(&to)?;
+        fs::write(from.join("notes.md"), "Notes")?;
+        fs::write(from.join("src/app.py"), "print()")?;
+        let mut stage = Staging::new(&to)?;
+        let copies =
+            ["notes.md", "src"].map(|name| Tree::stage(&from, &mut stage, OsStr::new(name)));
+        let copies = copies.into_iter().collect::<Result<_>>()?;
+        // The number of top-level names is unchanged, but the second look
+        // at src/app.py must fail before even notes.md becomes visible.
+        fs::rename(from.join("src"), from.join("renamed"))?;
+        let error = publish(&from, &to, stage, copies).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<io::Error>().unwrap().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert!(names(&to)?.is_empty());
+        assert_eq!(fs::read_to_string(from.join("renamed/app.py"))?, "print()");
+        assert_eq!(fs::read_to_string(from.join("notes.md"))?, "Notes");
+        Ok(())
+    }
+
+    #[test]
     fn what_is_written_during_a_copy_is_not_lost() -> Result<()> {
         let home = tempfile::tempdir()?;
         let base = normalise(home.path())?;

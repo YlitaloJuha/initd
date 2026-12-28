@@ -87,12 +87,16 @@ pub fn excerpt(s: &Session, p: Provider, free: bool) -> String {
     let mut rows = Vec::new();
     let mut notes = Vec::new();
     let mut remaining = 6600;
+    let own_prompt = format!("You  ·  {}", p.name());
     for (i, e) in s.history.iter().enumerate().skip(seen).rev() {
         if e.cleared_providers().is_some() {
             break;
         }
         let Some(who) = author(e, free) else { continue };
-        if known && who == p.name() {
+        let own = who == p.name() || e.author == own_prompt;
+        // Since a move it knows its own part, and that would push the old text out.
+        let since = thread.id.is_some() && !known && i >= thread.before;
+        if known && who == p.name() || since && own {
             continue;
         }
         if rows.len() < 4 && remaining > 0 {

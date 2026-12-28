@@ -908,6 +908,51 @@ fn files_kept_in_a_folder_of_the_chat_are_indexed_once() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn long_replies_and_more_commands_leave_room_for_the_old_text() -> Result<()> {
+    let mut bad = vec![];
+    for (name, commands, long) in [
+        ("short", vec!["/review the cart"], 0),
+        ("long", vec!["/review the cart"], 7000),
+        ("two", vec!["/review the cart", "/fix the first one"], 0),
+        (
+            "two medium",
+            vec!["/review the cart", "/fix the first one"],
+            2500,
+        ),
+    ] {
+        let (_f, _dir, mut app, ctx) = kept_chat()?;
+        for c in &commands {
+            send(&mut app, &ctx, Provider::Claude, c)?;
+            until(&mut app, &ctx, idle);
+            if long > 0 {
+                let e = app.desk.session_mut().history.last_mut().unwrap();
+                assert_eq!(e.author, "Claude");
+                e.body = "Finding in the cart. ".repeat(long / 21 + 1);
+            }
+        }
+        let s = app.desk.session();
+        let order = app.desk.chat_order(s);
+        let mut d = s.draft.clone();
+        d.text = "Now do the second point from before".into();
+        let draft = s.addressed_draft(d, &order);
+        let sent = Pending { draft, order }.for_provider(Provider::Claude).text;
+        if !sent.contains("Plan a small shop") {
+            bad.push(name);
+        }
+        send(
+            &mut app,
+            &ctx,
+            Provider::Claude,
+            "Now do the second point from before",
+        )?;
+        until(&mut app, &ctx, idle);
+        assert_eq!(app.desk.session().threads[0].before, 0);
+    }
+    assert!(bad.is_empty(), "no old text after: {bad:?}");
+    Ok(())
+}
+
 /// What was said before the move is known after it, with the real CLIs.
 #[test]
 #[ignore = "Uses two real turns of the CLI in INITD_LIVE_CHAT and a signed-in subscription"]
