@@ -295,7 +295,9 @@ impl App {
         } else {
             pages.text_paste = false;
         }
-        if paste_image && pages.paste.is_none() {
+        if paste_image && moving {
+            self.notice = "Paste the image after the files of this chat have moved.".into();
+        } else if paste_image && pages.paste.is_none() {
             pages.paste = Some(markdown::Paste::start(
                 ui.ctx(),
                 edit_id,

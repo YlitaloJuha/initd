@@ -990,6 +990,21 @@ mod tests {
     }
 
     #[test]
+    fn a_move_in_progress_cannot_start_a_new_image_write_in_the_old_folder() -> Result<()> {
+        let (_dir, path, mut app, ctx) = setup("Picture")?;
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, find(&out, "Write"));
+        app.keeping = path.parent().map(Path::to_owned);
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, find(&out, "Paste image"));
+        assert!(app.notice.contains("moved"), "{}", app.notice);
+        assert!(app.explorer[&0].pages[&path].paste.is_none());
+        assert_eq!(app.explorer[&0].docs[0].text(), "Picture");
+        Ok(())
+    }
+
+    #[test]
     fn a_paste_in_progress_belongs_to_the_open_file_even_before_its_text_changes() -> Result<()> {
         let (_dir, path, mut app, ctx) = setup("Picture")?;
         frame(&ctx, &mut app, vec![]);
