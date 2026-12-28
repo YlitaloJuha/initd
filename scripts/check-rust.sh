@@ -23,6 +23,9 @@ python3 scripts/test-prove-test.py
 if command -v zsh >/dev/null; then
     python3 scripts/test-fixture.py
 fi
+if [ "$(uname -s)" = Darwin ]; then
+    python3 scripts/test-notices.py
+fi
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked

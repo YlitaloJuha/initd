@@ -34,9 +34,31 @@ own_identifier() {
     }
 }
 
+check_folders() {
+    for folder in "$project" "$data"; do
+        if [ -e "$folder" ] || [ -L "$folder" ]; then
+            marker="$folder/.initd-notices-test"
+            if [ -L "$folder" ] || [ -L "$marker" ] || [ ! -f "$marker" ] ||
+                [ "$(cat "$marker")" != "$id" ]; then
+                echo "This folder was not created by this test. Leaving it alone: $folder" >&2
+                exit 1
+            fi
+        fi
+    done
+}
+
+check_bundle() {
+    if [ -L "$dest" ] || [ -L "$app" ]; then
+        echo 'The test app or its folder has been replaced by a link.' >&2
+        exit 1
+    fi
+    if [ -e "$app" ]; then own_identifier "$app"; fi
+}
+
 case "${1:-}" in
   build)
     not_running
+    check_bundle
     rm -rf "$app"
     mkdir -p "$dest"
     # The app gets its place only when all of it is right.
@@ -76,19 +98,28 @@ case "${1:-}" in
   start)
     [ -d "$app" ] || { echo 'Run it with build first.' >&2; exit 1; }
     not_running
-    own_identifier "$app"
+    check_bundle
+    check_folders
     # Once is enough, and each time macOS may ask for the certificate.
     codesign -dvv "$app" 2>&1 | grep -q '^Authority=Developer ID Application:' ||
         codesign --force --options runtime --timestamp=none \
             --sign "${INITD_MAC_IDENTITY:-Developer ID Application}" "$app"
     codesign --verify --strict "$app"
-    mkdir -p "$project"
+    mkdir -p "$(dirname "$data")"
+    for folder in "$project" "$data"; do
+        if [ ! -d "$folder" ]; then
+            mkdir "$folder"
+            printf '%s\n' "$id" > "$folder/.initd-notices-test"
+        fi
+    done
     open "$app" --args "$project"
     ;;
   remove)
     not_running
+    check_bundle
+    check_folders
     library="$HOME/Library"
-    rm -rf "$dest" "$data" "$project" \
+    rm -rf "$app" "$data" "$project" \
         "$library/WebKit/$id" "$library/Caches/$id" "$library/HTTPStorages/$id" \
         "$library/Saved Application State/$id.savedState" \
         "$library/Preferences/$id.plist"
