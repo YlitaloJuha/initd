@@ -2,16 +2,33 @@
 # Creates a small, repeatable workspace for trying the app without touching real repos:
 #   <dir>/demo   a project on a feature branch, behind main, with uncommitted changes and a local "remote"
 #                that also holds two colleagues' branches
-#   scripts/fixture.sh <dir>     (the folder is replaced if it exists)
+#   scripts/fixture.sh <dir>     (use an empty directory or refresh a previous sample)
 #   scripts/fixture.sh <dir> merge   (or INITD_FIXTURE=merge): the same, plus a branch, fix/cart-tax, that conflicts
 #                with the current one in src/cart.ts, ready to merge (the usual uncommitted
 #                edit to src/cart.ts is left out, so git can merge)
 set -e
 [ -n "$1" ] || { echo "usage: scripts/fixture.sh <dir> [merge]"; exit 2; }
-ws=$1
+ws=${1:a}
 variant=${2:-$INITD_FIXTURE}
-case "$ws" in /|"$HOME"|"$HOME/") echo "refusing to use $ws"; exit 2 ;; esac
-rm -rf "$ws"; mkdir -p "$ws"; ws=$(cd "$ws" && pwd)
+refuse_workspace() {
+  echo "Use an empty folder or a workspace created by this script: $ws" >&2
+  exit 2
+}
+[[ ! -L "$ws" ]] || refuse_workspace
+mkdir -p -- "$ws"
+ws=$(cd -- "$ws" && pwd -P)
+[[ "$ws" != / && "$ws" != "${HOME:A}" && ! -L "$ws/.worktrees" ]] || refuse_workspace
+marker="$ws/.initd-fixture"
+if [[ -f "$marker" && ! -L "$marker" && "$(<"$marker")" == "initd sample workspace" ]]; then
+  # Never clear the parent folder. Someone may have added their own files.
+  for item in "$ws"/{demo,demo-remote.git,demo-fork.git,plc-line,.worktrees/demo-spike,.worktrees/demo-hotfix}; do
+    if [[ -e "$item" || -L "$item" ]]; then rm -r -- "$item"; fi
+  done
+else
+  entries=("$ws"/*(DN))
+  (( ${#entries} == 0 )) || refuse_workspace
+  print -r -- 'initd sample workspace' > "$marker"
+fi
 
 chart="${0:a:h}/fixtures/chart.png"
 
