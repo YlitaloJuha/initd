@@ -241,6 +241,9 @@ fn dragging_a_size_shows_it_at_once_and_saves_it_after_the_release() -> Result<(
     app.dialog = Dialog::Appearance;
     let out = settled(&mut app, &ctx, size, 0.);
     assert_eq!(node(&out, "Chat text").unwrap().value(), Some("15 px"));
+    // A second layout pass can collect a fast save in the very frame that
+    // started it. Keep publication observable until we check the release.
+    let (started, resume) = app.store.hold_publication();
     let at = |n| step(&out, "Chat text", n, 14);
     let due = |app: &mut App| app.save_at = Some(Instant::now());
     frame(
@@ -253,6 +256,7 @@ fn dragging_a_size_shows_it_at_once_and_saves_it_after_the_release() -> Result<(
     for n in 5..9 {
         frame(&mut app, &ctx, size, 0.3 + n as f64 * 0.02, hover(at(n)));
         assert_eq!(app.desk.appearance.chat_size, 11 + n as u8);
+        assert!(app.save_at.is_some(), "the edit must schedule a save");
         due(&mut app);
         app.save_due(&ctx);
         assert!(
@@ -270,6 +274,12 @@ fn dragging_a_size_shows_it_at_once_and_saves_it_after_the_release() -> Result<(
     );
     render(&mut app, &ctx, size, 0.62);
     assert!(app.save_at.is_none() && app.store.saving());
+    started.recv_timeout(Duration::from_secs(10))?;
+    resume.send(())?;
+    app.store.finish(&mut app.desk)?;
+    let index = std::fs::read(app.store.dir.join("sessions.json"))?;
+    let saved: serde_json::Value = serde_json::from_slice(&index)?;
+    assert_eq!(saved["appearance"]["chat_size"], 20);
     Ok(())
 }
 
