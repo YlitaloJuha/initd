@@ -1,4 +1,4 @@
-//! Convert saved two-provider work before it can reach the single-provider dispatcher.
+//! Upgrade saved session data before deserializing the current format.
 use super::{Desk, Snapshot};
 use crate::model::{BOTH, Pending, Provider, Route, Session};
 use anyhow::{Context, Result};
@@ -51,6 +51,15 @@ pub(super) fn read(reader: impl Read) -> Result<Snapshot<Desk>> {
     if let Some(sessions) = raw.get_mut("sessions").and_then(Value::as_array_mut) {
         for (index, s) in sessions.iter_mut().enumerate() {
             restore_provider(s.get_mut("order").context("Missing session order")?)?;
+            // Earlier temporary chats kept only the old path. Their links
+            // resolved against the first folder, if the chat still had one.
+            if s["moved"].is_string() {
+                let old = s["moved"].take();
+                s["moved"] = match s["folders"].as_array().and_then(|dirs| dirs.first()) {
+                    Some(current) => Value::Array(vec![old, current.clone()]),
+                    None => Value::Null,
+                };
+            }
             if let Some(note) = s["decision"].as_str().filter(|n| !n.trim().is_empty()) {
                 notes.push((index, note.to_owned()));
             }
@@ -106,6 +115,39 @@ mod tests {
     use crate::store::Store;
     use serde_json::json;
     use std::fs;
+
+    #[test]
+    fn a_chat_saved_before_the_destination_was_stored_still_opens() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = crate::model::normalise(dir.path())?;
+        let profile = root.join("profile");
+        let old = profile.join("initd-scratch/0123456789ab/temporary");
+        let current = root.join("shop");
+        let other = root.join("other");
+        fs::create_dir(&current)?;
+        fs::create_dir(&other)?;
+        let (mut store, mut desk) = Store::open(profile.clone())?;
+        desk.session_mut().folders = vec![current.clone(), other.clone()];
+        desk.session_mut().draft.text = "unsent draft".into();
+        store.save(&mut desk)?;
+        drop(store);
+
+        let index = profile.join("sessions.json");
+        let mut raw: Value = serde_json::from_slice(&fs::read(&index)?)?;
+        raw["sessions"][0]["moved"] = json!(old);
+        fs::write(&index, serde_json::to_vec(&raw)?)?;
+        let (mut store, mut desk) = Store::open(profile.clone())?;
+        assert_eq!(desk.session().current(&old.join("a")), current.join("a"));
+        // After migration, changing the first folder must not retarget a link.
+        desk.session_mut().folders.swap(0, 1);
+        store.save(&mut desk)?;
+        drop(store);
+        let (_store, desk) = Store::open(profile)?;
+        assert_eq!(desk.session().draft.text, "unsent draft");
+        assert_eq!(desk.session().folders[0], other);
+        assert_eq!(desk.session().current(&old.join("a")), current.join("a"));
+        Ok(())
+    }
 
     #[test]
     fn previous_interface_scale_is_rebased_only_once() -> Result<()> {
