@@ -216,23 +216,12 @@ impl App {
             ex.jump = None;
             ex.code = Default::default();
         }
-        for (reference, path) in &mut s.draft.references {
-            if !changed(path) {
-                continue;
-            }
-            if let Some((n, suffix)) = old.iter().enumerate().find_map(|(n, r)| {
-                path.strip_prefix(r)
-                    .ok()
-                    .map(|suffix| (n, suffix.to_owned()))
-            }) {
-                *path = new[n].join(&suffix);
-                if n > 0 {
-                    let updated = reference.replacen(&file_name(&old[n]), &file_name(&new[n]), 1);
-                    s.draft.text = s.draft.text.replace(reference.as_str(), &updated);
-                    *reference = updated;
-                }
-            }
-        }
+        s.draft.remap_references(&new, |path| {
+            old.iter().zip(&new).find_map(|(from, to)| {
+                let relative = path.strip_prefix(from).ok()?;
+                (from != to).then(|| to.join(relative))
+            })
+        });
         // The chat may have had this folder already.
         let mut seen = HashSet::new();
         s.folders = (new.into_iter())

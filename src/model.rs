@@ -292,7 +292,7 @@ pub fn addressed(text: &str) -> Option<(Provider, &str)> {
 
 mod references;
 use references::named;
-pub(crate) use references::{code_path, name_in};
+pub(crate) use references::{at_name, at_reference, code_path, display_path, name_in};
 
 impl Draft {
     pub fn address(&mut self, p: Provider, context: Option<String>) {

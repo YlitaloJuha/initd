@@ -1,19 +1,9 @@
 //! One order for everything that searches files: the closest name first, then the shortest path.
 use super::*;
-use std::borrow::Cow;
+pub(super) use crate::model::display_path as shown;
 
 /// The last tier in which a word of the name itself starts with the query.
 pub(super) const WORD: u8 = 2;
-
-/// A path as people see and type it, with the same separator on every system.
-pub(super) fn shown(path: &Path) -> Cow<'_, str> {
-    let text = path.to_string_lossy();
-    if cfg!(windows) {
-        text.replace('\\', "/").into()
-    } else {
-        text
-    }
-}
 
 /// The path of a file from the session folder that holds it, with the name of that folder.
 pub(super) fn listed<'a>(roots: &[PathBuf], path: &'a Path) -> &'a Path {

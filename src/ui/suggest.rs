@@ -1,6 +1,7 @@
 use super::*;
 use egui::text_selection::text_cursor_state::byte_index_from_char_index;
-use std::{borrow::Cow, ops::Range};
+use model::{at_name as display, at_reference as reference};
+use std::ops::Range;
 
 const COMMON: &[(&str, &str)] = &[
     ("/clear", "Clear provider context"),
@@ -147,33 +148,6 @@ fn claude_names(roots: &[PathBuf]) -> Vec<String> {
         }
     }
     names
-}
-
-fn display<'a>(path: &'a Path, roots: &[PathBuf]) -> Option<Cow<'a, str>> {
-    let (n, relative) = roots
-        .iter()
-        .enumerate()
-        .find_map(|(i, r)| path.strip_prefix(r).ok().map(|p| (i, p)))?;
-    let display = rank::shown(if n == 0 { relative } else { path });
-    (!display.contains(['\n', '\r', '"'])).then_some(display)
-}
-
-fn reference(path: &Path, roots: &[PathBuf]) -> Option<String> {
-    let display = display(path, roots)?;
-    let word = format!("@{display}");
-    Some(
-        if display.contains(char::is_whitespace)
-            || display.contains('`')
-            || model::addressed(&word).is_some()
-            || BOTH
-                .into_iter()
-                .any(|p| crate::coordination::mentions(&word, p))
-        {
-            format!("@\"{display}\"")
-        } else {
-            word
-        },
-    )
 }
 
 impl Suggestions {
@@ -474,10 +448,7 @@ impl Suggestions {
             let item = &self.rows[self.selected];
             let mut insertion = item.value.clone();
             if let Some(path) = &item.file {
-                let pair = (insertion.clone(), path.clone());
-                if !draft.references.contains(&pair) {
-                    draft.references.push(pair);
-                }
+                draft.track_reference(insertion.clone(), path.clone());
             }
             if draft.text[t.range.end..].is_empty() {
                 insertion.push(' ');
