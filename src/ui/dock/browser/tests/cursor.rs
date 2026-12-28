@@ -210,6 +210,23 @@ fn what_happens_on_the_way_stops_the_click() {
 }
 
 #[test]
+fn read_only_during_the_final_check_cancels_even_an_approved_action() {
+    for action in [click(), fill()] {
+        let mut aiming = Aiming::on("https://cursor-recheck.test/", Provider::Claude, "manual");
+        let asked = aiming.tab.allow(action);
+        aiming.tab.check("0");
+        aiming.aim([0.5, 0.5]);
+        aiming.frame(0.3);
+        assert_eq!(aiming.tab.step(), "check");
+        aiming.tab.modes[1] = "plan";
+        aiming.frame(0.01);
+        aiming.tab.check("0");
+        assert_eq!((aiming.tab.step(), aiming.tab.browser.taken), ("none", 0));
+        assert!(asked.answer().unwrap_err().contains("only reads"));
+    }
+}
+
+#[test]
 fn a_question_comes_before_the_way() {
     let mut aiming = Aiming::on("https://cursor-asks.test/", Provider::Claude, "manual");
     let asked = aiming.tab.ask(click());

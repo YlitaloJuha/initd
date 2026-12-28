@@ -1361,7 +1361,13 @@ impl Browser {
         match run.step {
             Step::Check(_) => {
                 run.frames = self.framed.clone();
-                let allowed = match self.need(&run.request.action).0 {
+                // The user can restrict the session while the page is answering,
+                // even after approving this action or watching the pointer arrive.
+                let (need, address) = self.need(&run.request.action);
+                if let Verdict::Refuse(reason) = run.agent.decide(need, &address, true) {
+                    return run.request.reply(Err(reason));
+                }
+                let allowed = match need {
                     Need::Use => run.agent.rights.uses_freely(cfg!(windows)),
                     _ => run.agent.rights.free,
                 };
