@@ -88,9 +88,14 @@ enum Message {
     Github(Reply<Page>),
     Cloned(Reply<PathBuf>),
     ImageSaved(usize, usize, Reply<PathBuf>),
-    Loaded(usize, Reply<Document>, Option<crate::locations::Location>),
+    Loaded(
+        usize,
+        u64,
+        Reply<Document>,
+        Option<crate::locations::Location>,
+    ),
     Saved(usize, PathBuf, Reply<Document>),
-    UpdatedDocs(usize, u64, Vec<(PathBuf, Reply<Document>)>),
+    UpdatedDocs(usize, u64, Vec<editor::files::Reload>),
     Texture(PathBuf, bool, Reply<image::RgbaImage>),
     Committed(workspace::commit::Order, Reply<Option<String>>),
     Restored(String, bool, Reply<workspace::turns::Outcome>),
@@ -230,6 +235,7 @@ struct Explorer {
     pending: HashSet<PathBuf>,
     generation: u64,
     docs: Vec<Document>,
+    opens: editor::files::Opens,
     active: Option<usize>,
     jump: Option<crate::locations::Location>,
     close_dirty: Option<usize>,
@@ -259,6 +265,9 @@ impl Explorer {
             .position(|d| Some(&d.path) == active.as_ref())
             .or_else(|| self.docs.len().checked_sub(1));
         self.close_dirty = None;
+        self.opens.cancel();
+        self.recent_files.retain(|path| !gone(path));
+        self.jump = self.jump.take().filter(|to| !gone(&to.path));
         self.stale.retain(|path| !gone(path));
         self.pages.retain(|path, _| !gone(path));
         self.workspace = Workspace::default();
@@ -605,32 +614,6 @@ impl App {
             Message::Workspace(i, version, ws.unwrap_or_else(|| workspace::scan(dirs)))
         });
     }
-    fn refresh_documents(&self, ctx: &Context, i: usize) {
-        let state = &self.explorer[&i];
-        let version = state.generation;
-        if !state.docs.is_empty() {
-            let paths = state
-                .docs
-                .iter()
-                .map(|d| d.path.clone())
-                .collect::<Vec<_>>();
-            let roots = self.desk.sessions[i].folders.clone();
-            self.background(ctx, move || {
-                Message::UpdatedDocs(
-                    i,
-                    version,
-                    paths
-                        .into_iter()
-                        .map(|p| {
-                            let result =
-                                Document::open(p.clone(), &roots).map_err(|e| e.to_string());
-                            (p, result)
-                        })
-                        .collect(),
-                )
-            });
-        }
-    }
     fn add_folders(&mut self, mut new: Vec<PathBuf>, ctx: &Context) {
         if new.is_empty() {
             return;
@@ -878,104 +861,17 @@ impl App {
                 Message::Texture(path, full, res) => {
                     self.paint.loaded(ctx, path, full, res, &mut self.notice)
                 }
-                Message::Saved(i, path, result) => {
-                    if let Some(ex) = self.explorer.get_mut(&i) {
-                        ex.saving.remove(&path);
-                        match result {
-                            Ok(saved) => {
-                                if let Some(doc) = ex.docs.iter_mut().find(|d| d.path == path) {
-                                    doc.acknowledge(saved);
-                                    ex.stale.remove(&path);
-                                }
-                                self.refresh(ctx, i);
-                            }
-                            Err(e) => {
-                                let message = format!("Could not save {} · {e}", file_name(&path));
-                                // Every queue sharing this file waited for the
-                                // save. Let the owner resolve it before a CLI
-                                // can start on the old revision.
-                                for s in &mut self.desk.sessions {
-                                    if !s.queue.is_empty()
-                                        && (!s.paused || s.armed)
-                                        && s.folders.iter().any(|r| path.starts_with(r))
-                                    {
-                                        s.hold();
-                                        s.note(format!("Queue paused · {message}"), true);
-                                    }
-                                }
-                                self.notice = message;
-                                self.changed(ctx);
-                            }
-                        }
-                    }
-                }
+                Message::Saved(i, path, result) => self.file_saved(ctx, i, path, result),
                 Message::UpdatedDocs(i, g, docs) => {
                     if let Some(ex) = self.explorer.get_mut(&i)
                         && ex.generation == g
                     {
-                        for (path, loaded) in docs {
-                            if ex.saving.contains(&path) {
-                                continue;
-                            }
-                            if let Some(doc) = ex.docs.iter_mut().find(|d| d.path == path) {
-                                match loaded {
-                                    Ok(updated) if !doc.dirty() => {
-                                        if !doc.same_revision(&updated) {
-                                            *doc = updated;
-                                            ex.pages.remove(&path);
-                                        }
-                                        ex.stale.remove(&path);
-                                    }
-                                    Ok(updated) if doc.same_revision(&updated) => {
-                                        ex.stale.remove(&path);
-                                    }
-                                    _ => {
-                                        ex.stale.insert(path);
-                                    }
-                                }
-                            }
-                        }
+                        ex.updated_docs(docs);
                     }
                 }
-                Message::Loaded(i, res, jump) => match res {
-                    Ok(doc) => {
-                        if !self.desk.sessions[i]
-                            .folders
-                            .iter()
-                            .any(|d| doc.path.starts_with(d))
-                        {
-                            continue;
-                        }
-                        let explorer = self.explorer.entry(i).or_default();
-                        let index = explorer
-                            .docs
-                            .iter()
-                            .position(|d| d.path == doc.path)
-                            .unwrap_or_else(|| {
-                                explorer.docs.push(doc);
-                                explorer.docs.len() - 1
-                            });
-                        explorer.leave(ctx, i, index, jump.as_ref().map(|loc| loc.line));
-                        explorer.active = Some(index);
-                        remember_file(&mut explorer.recent_files, &explorer.docs[index].path);
-                        explorer.jump = jump;
-                        if i == self.desk.active {
-                            let path = &explorer.docs[index].path;
-                            if let Some((n, _)) = explorer
-                                .workspace
-                                .tabs()
-                                .iter()
-                                .enumerate()
-                                .filter(|(_, r)| path.starts_with(r))
-                                .max_by_key(|(_, p)| p.as_os_str().len())
-                            {
-                                explorer.repo = n;
-                            }
-                            self.show_editor();
-                        }
-                    }
-                    Err(e) => self.notice = e,
-                },
+                Message::Loaded(i, request, result, jump) => {
+                    self.file_loaded(ctx, i, request, result, jump)
+                }
             }
         }
     }

@@ -79,6 +79,11 @@ impl Document {
         Arc::downgrade(&self.text)
     }
 
+    /// Belongs to this tab until it saves or reloads, even while the user types.
+    pub fn saved_revision(&self) -> Weak<String> {
+        Arc::downgrade(&self.saved)
+    }
+
     // Sharing an unchanged revision keeps open tabs and in-flight saves
     // cheap. Compare text only on edits, including undo, never on a frame.
     pub fn edit(&mut self, f: impl FnOnce(&mut String)) {

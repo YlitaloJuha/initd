@@ -7,6 +7,7 @@ use egui::{
 };
 use std::borrow::Cow;
 mod controls;
+pub(super) mod files;
 mod find;
 mod gutter;
 mod highlight;
@@ -545,8 +546,10 @@ impl App {
             ex.close_dirty = Some(i);
             ui.ctx().request_repaint();
         } else if close || discard {
+            ex.opens.cancel();
             ex.pages.remove(&doc.path);
             ex.git_lines.remove(&doc.path);
+            ex.stale.remove(&doc.path);
             let path = ex.docs.remove(i).path;
             ex.find = None;
             ex.close_dirty = None;

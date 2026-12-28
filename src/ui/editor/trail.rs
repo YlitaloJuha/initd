@@ -114,13 +114,7 @@ impl Explorer {
     }
 
     /// Note the place before file `n` comes to the front, at a line if one is known.
-    pub(in crate::ui) fn leave(
-        &mut self,
-        ctx: &Context,
-        session: usize,
-        n: usize,
-        line: Option<usize>,
-    ) {
+    pub(super) fn leave(&mut self, ctx: &Context, session: usize, n: usize, line: Option<usize>) {
         // A place still on its way to the screen is nowhere to return to.
         if self.jump.is_some() {
             return;
@@ -175,6 +169,7 @@ impl App {
             }
             // At the end of this frame.
             self.dialog_return_focus = Some(pages.edit_id(session, path));
+            ex.opens.start();
             remember_file(&mut ex.recent_files, path);
             ex.active = Some(n);
             ex.jump = None;

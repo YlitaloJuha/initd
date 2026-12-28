@@ -691,47 +691,6 @@ impl App {
         }
         Ok(())
     }
-
-    pub(super) fn open_at(
-        &mut self,
-        ctx: &Context,
-        path: PathBuf,
-        jump: Option<crate::locations::Location>,
-    ) {
-        let i = self.desk.active;
-        let roots = self.desk.session().folders.clone();
-        let path = match self.session_file(path) {
-            Ok(path) => path,
-            Err(error) => {
-                self.notice = error.to_string();
-                return;
-            }
-        };
-        if paint::is_image(&path) {
-            if let Ok(p) = model::normalise(&path)
-                && (p.starts_with(&self.store.media) || roots.iter().any(|r| p.starts_with(r)))
-            {
-                self.preview(ctx, p, None);
-            } else {
-                self.notice = "Image is outside the session folders.".into();
-            }
-            return;
-        }
-        self.background(ctx, move || {
-            let mut jump = jump;
-            let doc = Document::open(path.clone(), &roots).map_err(|error| {
-                if error.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
-                    anyhow::anyhow!("Could not find {} in the session folders. The file may have moved or the reference may be incomplete.", path.display())
-                } else {
-                    error.context(format!("Could not open {}", path.display()))
-                }
-            });
-            if let (Ok(doc), Some(loc)) = (&doc, &mut jump) {
-                loc.path.clone_from(&doc.path);
-            }
-            Message::Loaded(i, doc.map_err(|e| format!("{e:#}")), jump)
-        });
-    }
 }
 const ROOT_ROW: f32 = 30.;
 const DIVIDER: f32 = 12.;

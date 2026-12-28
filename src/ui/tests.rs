@@ -14,6 +14,7 @@ mod code;
 mod commit_files;
 mod commits;
 mod compose;
+mod file_io;
 mod find;
 mod find_text;
 mod jump;
