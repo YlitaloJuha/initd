@@ -133,19 +133,20 @@ impl Environment {
         };
         report(Event::Progress(Step::Checking));
         let mut info = probe(p, exe, dir.path(), cancel)?;
-        report(Event::Installed(info.clone()));
-        let unchanged = || {
+        let unchanged = |info: &Installation| {
             ensure!(
-                info.fingerprint == process::fingerprint(&info.exe),
+                info.unchanged(),
                 "The CLI changed during setup. Check again in Providers."
             );
             ensure!(!cancel.load(Ordering::Acquire), "Cancelled");
             Ok::<_, anyhow::Error>(())
         };
+        unchanged(&info)?;
+        report(Event::Installed(info.clone()));
         // Codex can clear an existing login when starting OAuth. Proceed
         // only on a definite signed-out response, including after install.
         if !signed_in(p, &info.exe, dir.path(), cancel)? {
-            unchanged()?;
+            unchanged(&info)?;
             report(Event::Progress(Step::SignIn(None)));
             let mut login = cli(&info.exe);
             login.current_dir(dir.path());
@@ -166,20 +167,20 @@ impl Environment {
                 "Sign-in did not finish. Retry and complete the browser prompts, or sign in from your terminal."
             );
             report(Event::Progress(Step::Verifying));
-            unchanged()?;
+            unchanged(&info)?;
             ensure!(
                 signed_in(p, &info.exe, dir.path(), cancel)?,
                 "{} still reports that you’re signed out. Retry sign-in.",
                 p.name()
             );
         }
-        unchanged()?;
+        unchanged(&info)?;
         report(Event::Progress(Step::Models));
         info.models = discover(p, &info.exe, &mut info.commands, || {
             cancel.load(Ordering::Acquire)
         })
         .context("Signed in, but the model list could not be loaded. Retry to refresh it.")?;
-        unchanged()?;
+        unchanged(&info)?;
         info.signed_in = true;
         Ok(info)
     }

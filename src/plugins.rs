@@ -328,11 +328,7 @@ struct Cli {
 }
 impl Cli {
     fn new(p: Provider, info: &Installation) -> Result<Self> {
-        ensure!(
-            info.fingerprint.is_some() && info.fingerprint == process::fingerprint(&info.exe),
-            "Check {} again in Providers",
-            p.name()
-        );
+        ensure!(info.unchanged(), "Check {} again in Providers", p.name());
         Ok(Self {
             exe: info.exe.clone(),
             dir: tempfile::tempdir()?,

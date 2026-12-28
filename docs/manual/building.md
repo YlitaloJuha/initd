@@ -68,7 +68,7 @@ cargo build --locked --release --target aarch64-pc-windows-msvc
 The Windows MSVC build links the WebView2 loader into `initd.exe`. Install the current [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) if missing. The native browser and terminal checks use a temporary profile, a loopback page and a local PowerShell child. They do not call a model.
 
 ```sh
-cargo test --locked --release --target aarch64-pc-windows-msvc --lib -- --ignored native_webview_loopback powershell_round_trip
+cargo test --locked --release --target aarch64-pc-windows-msvc --lib -- --ignored native_webview_loopback native_html_preview_renders_css powershell_round_trip
 ```
 
 On macOS, install the Xcode command line tools. To cross-build Windows ARM64, put the [LLVM-MinGW](https://github.com/mstorsjo/llvm-mingw/releases) `bin` directory and Python 3 on PATH. Keep the cross-built `WebView2Loader.dll` beside `initd.exe` after extraction. The packaging scripts write to `build/rust/` and leave installed copies alone.
@@ -87,6 +87,8 @@ rustup component add clippy rustfmt
 sh scripts/check-rust.sh
 sh scripts/check-rust.sh --windows --previews --benchmark --providers --feeds
 ```
+
+The verification scripts select opt-in tests by their full names. If you move or rename one, update the matching call to `scripts/run-ignored.sh` too. A missing test fails the check even when the other tests pass.
 
 The regular suite checks the contents of all 600 files in a temporary chat move. Both desktop jobs time the same move separately to avoid contention with other tests. To repeat the timing on a quiet disk, run `cargo test --locked --lib many_small_files_move_quickly -- --ignored --nocapture`.
 
