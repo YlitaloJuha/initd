@@ -521,6 +521,12 @@ fn stack_scroll_cost() -> Result<()> {
                 2.,
                 egui::Modifiers::NONE,
             );
+            if i == 9 {
+                // Check the last warm-up frame without timing the assertions.
+                visible_row(&out);
+                assert_eq!(app.stack_counts(), if visible { (1, 200) } else { (0, 0) });
+                assert_eq!(!card_tops(&out).is_empty(), visible);
+            }
             let shapes = ctx.tessellate(out.shapes, out.pixels_per_point);
             if i >= 10 {
                 times.push(t.elapsed());
