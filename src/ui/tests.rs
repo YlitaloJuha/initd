@@ -2313,7 +2313,10 @@ fn long_session() -> Result<()> {
     assert!(app.save_now());
     let size = [1240, 800];
     for i in 0..6 {
-        render(&mut app, &ctx, size, i as f64);
+        let out = render(&mut app, &ctx, size, i as f64);
+        if i == 5 {
+            assert!(mentions(&out, "Answer 4999"));
+        }
     }
     let mut measurements = vec![];
     for i in 0..80 {
@@ -2327,12 +2330,12 @@ fn long_session() -> Result<()> {
     measurements.sort();
     let start = Instant::now();
     assert!(app.save_now());
-    let saved = start.elapsed();
+    let save_time = start.elapsed();
     println!(
         "5,000 turns · CPU layout + tessellation · median {:?} · p95 {:?} · draft save {:?} · {} bytes",
         measurements[40],
         measurements[75],
-        saved,
+        save_time,
         app.store.dir.join("sessions.json").metadata()?.len()
     );
     assert!(app.store.dir.join("sessions.json").metadata()?.len() < 4096);
@@ -2350,6 +2353,12 @@ fn long_session() -> Result<()> {
         app.desk.session_mut().draft.text.push('a');
         let start = Instant::now();
         let out = render(&mut app, &ctx, size, 10. + i as f64 / 60.);
+        if i == 3 {
+            // Both the editor and the transcript must be drawn before sampling.
+            label_pos(&out, "sample.rs");
+            assert!(mentions(&out, "pub fn cost("));
+            assert!(mentions(&out, "Answer 4999"));
+        }
         let shapes = ctx.tessellate(out.shapes, out.pixels_per_point);
         if i >= 4 {
             measurements.push(start.elapsed());
@@ -2363,6 +2372,11 @@ fn long_session() -> Result<()> {
         measurements[20],
         measurements[37]
     );
+    // Read back the timed save without letting Drop save the later draft.
+    app.ready_to_close = true;
+    let desk = saved(app)?;
+    assert_eq!(desk.session().history.len(), 10_000);
+    assert_eq!(desk.session().draft.text, "a".repeat(80));
     Ok(())
 }
 #[test]
