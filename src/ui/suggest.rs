@@ -160,13 +160,18 @@ fn display<'a>(path: &'a Path, roots: &[PathBuf]) -> Option<Cow<'a, str>> {
 
 fn reference(path: &Path, roots: &[PathBuf]) -> Option<String> {
     let display = display(path, roots)?;
+    let word = format!("@{display}");
     Some(
         if display.contains(char::is_whitespace)
-            || model::addressed(&format!("@{display}")).is_some()
+            || display.contains('`')
+            || model::addressed(&word).is_some()
+            || BOTH
+                .into_iter()
+                .any(|p| crate::coordination::mentions(&word, p))
         {
             format!("@\"{display}\"")
         } else {
-            format!("@{display}")
+            word
         },
     )
 }
@@ -520,6 +525,28 @@ mod tests {
             Some("@\"new file.rs\"")
         );
         assert!(reference(Path::new("elsewhere/file.rs"), &roots).is_none());
+    }
+
+    #[test]
+    fn a_suggested_path_cannot_invite_another_account() {
+        let roots = vec![PathBuf::from("src")];
+        for name in [
+            "notes @Codex draft.md",
+            "read ` @Codex ` here.txt",
+            "Codex!",
+            "Codex,",
+            "Codex",
+        ] {
+            let path = reference(&roots[0].join(name), &roots).unwrap();
+            assert!(model::addressed(&path).is_none(), "{path}");
+            let ask = |text| crate::coordination::invited(text, Provider::Claude);
+            assert_eq!(ask(&path), None, "{path}");
+            assert_eq!(
+                ask(&format!("Read {path} with @Codex.")),
+                Some(Provider::Codex),
+                "{path}"
+            );
+        }
     }
     #[test]
     fn a_long_non_english_skill_can_opt_out_of_the_menu() -> Result<()> {

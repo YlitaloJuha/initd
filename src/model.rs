@@ -290,74 +290,15 @@ pub fn addressed(text: &str) -> Option<(Provider, &str)> {
     Some((p, start[end..].trim_start_matches([',', ':']).trim_start()))
 }
 
-/// What a prompt calls a file or folder in the working folders.
-pub fn name_in(path: &Path, roots: &[PathBuf]) -> Result<String> {
-    let Some((index, dir)) = roots.iter().enumerate().find(|(_, d)| path.starts_with(d)) else {
-        bail!("Choose a file inside the working folders")
-    };
-    let relative = path.strip_prefix(dir)?;
-    let display = if index == 0 && relative.as_os_str().is_empty() {
-        PathBuf::from(".")
-    } else if index == 0 {
-        relative.to_owned()
-    } else {
-        PathBuf::from(dir.file_name().unwrap()).join(relative)
-    };
-    let suffix = if path != dir && path.is_dir() {
-        "/"
-    } else {
-        ""
-    };
-    Ok(format!("{}{suffix}", display.display()))
-}
-
-// How a sent prompt names one of its files: `a.pdf`, @a.pdf or @"my a.pdf".
-fn named(text: &str, file: &Path) -> Option<String> {
-    let name = file.file_name()?.to_str()?;
-    let path = file.to_str()?.replace('\\', "/");
-    text.match_indices(name).find_map(|(at, _)| {
-        let start = text[..at].rfind(['`', '@'])?;
-        let end = at + name.len();
-        let end = end + usize::from(text[end..].starts_with(['`', '"']));
-        let reference = &text[start..end];
-        let shown = reference.trim_matches(['`', '@', '"']).replace('\\', "/");
-        path.ends_with(&shown).then(|| reference.into())
-    })
-}
+mod references;
+use references::named;
+pub(crate) use references::{code_path, name_in};
 
 impl Draft {
     pub fn address(&mut self, p: Provider, context: Option<String>) {
         let question = addressed(&self.text).map_or(self.text.as_str(), |(_, text)| text);
         self.text = format!("@{} {question}", p.name());
         self.group = context.map(|text| (p, text));
-    }
-
-    // Visible, editable references. The CLI sees exactly the text the user
-    // approves, with no hidden file contents or routing instructions.
-    pub fn mention(&mut self, path: &Path, roots: &[PathBuf]) -> Result<()> {
-        let path = normalise(path)?;
-        let name = name_in(&path, roots)?;
-        self.add_reference(format!("\x60{name}\x60"), path);
-        Ok(())
-    }
-
-    pub(crate) fn add_reference(&mut self, reference: String, path: PathBuf) {
-        if !self.text.is_empty() && !self.text.ends_with(char::is_whitespace) {
-            self.text.push(' ');
-        }
-        self.text.push_str(&reference);
-        self.text.push(' ');
-        self.references.push((reference, path));
-    }
-
-    pub fn inputs(&self) -> Vec<PathBuf> {
-        let mut files = self.images.clone();
-        for (reference, path) in &self.references {
-            if self.text.contains(reference) && !files.contains(path) {
-                files.push(path.clone());
-            }
-        }
-        files
     }
 }
 
@@ -1529,32 +1470,6 @@ mod tests {
         })
         .unwrap();
     }
-    #[test]
-    fn referencing_the_working_folder_inserts_a_visible_path() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let roots = folders(&[dir.path().to_owned()])?;
-        let mut draft = Draft {
-            text: "Review".into(),
-            ..Draft::default()
-        };
-        draft.mention(dir.path(), &roots)?;
-        assert_eq!(draft.text, "Review `.` ");
-        assert_eq!(draft.inputs(), roots);
-        draft.text = "Review".into();
-        assert!(draft.inputs().is_empty());
-        // A file in another folder is named with that folder.
-        let other = tempfile::tempdir()?;
-        let file = other.path().join("cart.rs");
-        std::fs::write(&file, "")?;
-        let roots = folders(&[dir.path().to_owned(), other.path().to_owned()])?;
-        draft.mention(&file, &roots)?;
-        let name = roots[1].file_name().unwrap().to_str().unwrap();
-        let path = Path::new(name).join("cart.rs");
-        assert_eq!(draft.text, format!("Review `{}` ", path.display()));
-        assert!(draft.mention(&file, &roots[..1]).is_err());
-        Ok(())
-    }
-
     #[test]
     fn working_folders_cannot_contain_one_another() -> Result<()> {
         let dir = tempfile::tempdir()?;
