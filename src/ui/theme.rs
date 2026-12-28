@@ -244,11 +244,12 @@ fn fonts(ctx: &Context) {
     }
     defs.families
         .insert(bold(), defs.families[&Proportional].clone());
-    // Keep local fallbacks for symbols missing from the primary fonts.
+    // Let bundled fallbacks draw combining marks consistently. In particular
+    // Segoe UI places a keycap beside its digit instead of around it.
     for (name, family, font) in system_fonts() {
         defs.font_data.insert((*name).into(), font.clone().into());
         let names = defs.families.entry(family.clone()).or_default();
-        names.insert(0, (*name).into());
+        names.push((*name).into());
     }
     // Keep platform fallback glyphs for names, paths and non-Latin scripts.
     // Inter is bundled so Windows and macOS measure each control consistently.
