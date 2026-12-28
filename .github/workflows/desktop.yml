@@ -26,6 +26,7 @@ jobs:
           persist-credentials: false
       - run: |
           python3 scripts/check-publication.py
+          python3 scripts/test-publication.py
           node --test scripts/test-theme.mjs
           rustup component add clippy rustfmt
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
