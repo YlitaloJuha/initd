@@ -136,6 +136,11 @@ pub(super) mod links {
             .collect()
     }
 
+    // The terminal keeps the printed slashes. The tooltip names the local file.
+    fn local(root: &Path, printed: &str) -> PathBuf {
+        root.join(printed.replace('/', std::path::MAIN_SEPARATOR_STR))
+    }
+
     #[test]
     fn a_file_and_line_open_only_with_the_key() -> Result<()> {
         let (_dir, root, mut app, ctx) = shell()?;
@@ -162,7 +167,7 @@ pub(super) mod links {
         for word in ["error", "src/app.rs, gone", "gone.rs", "), see"] {
             assert_eq!(link(&mut app, &ctx, word), None, "{word}");
         }
-        let file = root.join("src/app.rs");
+        let file = local(&root, "src/app.rs");
         let tip = format!("{}:42:7", file.display());
         assert_eq!(
             link(&mut app, &ctx, "app.rs:42"),
@@ -171,6 +176,7 @@ pub(super) mod links {
         tap(&mut app, &ctx, pos, true);
         wait_while(&mut app, &ctx, |app| open(app).len() < 2);
         settled(&mut app, &ctx, SIZE, ctx.input(|i| i.time) + 0.1);
+        assert_eq!(app.explorer[&0].docs[1].path, file);
         assert_eq!(app.explorer[&0].line, (42, 7));
         trail::step(&mut app, &ctx, true);
         assert_eq!(trail::place(&app).0, "readme.txt");
@@ -186,7 +192,7 @@ pub(super) mod links {
         // The row is full after the first wide letter.
         app.dock.print(&format!("see: {name}:2"));
         let full = format!("{name}:2");
-        let tip = Some(format!("{}:2:1", root.join(&name).display()));
+        let tip = Some(format!("{}:2:1", local(&root, &name).display()));
         let shown = link(&mut app, &ctx, "tailtail").unwrap();
         assert_eq!(
             (shown.0.as_str(), Some(shown.1)),
@@ -385,7 +391,7 @@ pub(super) mod links {
         assert_eq!(link(&mut app, &ctx, "src/only"), None);
         visit(&app, &root.join("crate"));
         let tip = |app: &mut App, word| link(app, &ctx, word).map(|(_, tip)| tip);
-        let found = |name: &str| Some(format!("{}:3:1", root.join(name).display()));
+        let found = |name: &str| Some(format!("{}:3:1", local(&root, name).display()));
         assert_eq!(tip(&mut app, "src/only"), found("crate/src/only.rs"));
         assert_eq!(tip(&mut app, "src/app"), found("crate/src/app.rs"));
         // It may now mean either of two files.

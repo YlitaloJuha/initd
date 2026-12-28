@@ -1141,11 +1141,7 @@ mod tests {
         }
         for stage in ["before", "after"] {
             let base = tempfile::tempdir()?;
-            let status = std::process::Command::new(std::env::current_exe()?)
-                .args([
-                    "--exact",
-                    "store::tests::autosave_exit_before_publication_preserves_last_durable_draft",
-                ])
+            let status = crate::test_support::this_test()?
                 .env(CHILD, base.path())
                 .env("INITD_TEST_STAGE", stage)
                 .status()?;
@@ -1327,11 +1323,7 @@ mod tests {
             std::process::exit(77);
         }
         let base = tempfile::tempdir()?;
-        let status = std::process::Command::new(std::env::current_exe()?)
-            .args([
-                "--exact",
-                "store::tests::process_exit_after_log_sync_keeps_acknowledged_checkpoint",
-            ])
+        let status = crate::test_support::this_test()?
             .env(CHILD, base.path())
             .status()?;
         assert_eq!(status.code(), Some(77));

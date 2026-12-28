@@ -471,6 +471,26 @@ fn find_in_files_opens_one_line_after_the_other() -> Result<()> {
 }
 
 #[test]
+fn find_in_files_does_not_offer_results_from_a_removed_folder() -> Result<()> {
+    let (_dir, mut app, ctx, root) = project(&[("notes.txt", "a parcel for you")])?;
+    let out = lines(&mut app, &ctx, "parcel");
+    assert_eq!(found(&out), ["    1a parcel for you"]);
+    press(&mut app, &ctx, Key::Escape, egui::Modifiers::NONE);
+    app.remove_folder(&ctx, &root);
+    assert!(app.desk.session().folders.is_empty());
+    let out = find_in_files(&mut app, &ctx);
+    assert!(found(&out).is_empty());
+    label_pos(&out, "Choose folders for this session first.");
+    press(&mut app, &ctx, Key::Enter, egui::Modifiers::NONE);
+    assert!(app.dialog == Dialog::Palette && app.explorer[&0].docs.is_empty());
+    let next = root.with_file_name("new");
+    fill(&mut app, &next, &[("file.txt", "the new parcel")])?;
+    let out = until(&mut app, &ctx, |out| !found(out).is_empty());
+    assert_eq!(found(&out), ["    1the new parcel"]);
+    Ok(())
+}
+
+#[test]
 fn find_in_files_drops_what_is_no_longer_asked_for() -> Result<()> {
     let line = "the parcel goes by sea, and then it waits for the next boat to the island\n";
     let files: Vec<_> = (0..12).map(|n| format!("{n}.txt")).collect();
@@ -485,30 +505,45 @@ fn find_in_files_drops_what_is_no_longer_asked_for() -> Result<()> {
     let started = |app: &mut App, text: &str| {
         find_in_files(app, &ctx);
         step(app, typed(text));
-        std::thread::sleep(Duration::from_millis(200));
-        step(app, vec![]);
-        let search = app.palette.files.as_ref().unwrap().search.as_ref();
-        let cancel = search.unwrap().cancel.clone();
-        move || cancel.load(std::sync::atomic::Ordering::Acquire)
+        // Control when a reply arrives instead of racing the Git process.
+        let (cancel, reply) = app.palette.files.as_mut().unwrap().begin();
+        (
+            move || cancel.load(std::sync::atomic::Ordering::Acquire),
+            reply,
+        )
     };
-    let stopped = started(&mut app, "parcel");
+    let (stopped, reply) = started(&mut app, "parcel");
     assert!(!stopped());
     // Its lines are ready, but the text is another by now.
-    std::thread::sleep(Duration::from_millis(400));
+    reply
+        .send(workspace::search::Found {
+            more: true,
+            ..Default::default()
+        })
+        .unwrap();
     let out = step(&mut app, typed("s"));
     assert!(stopped() && found(&out).is_empty() && mentions(&out, "Searching…"));
+    assert!(!mentions(&out, "More lines match"));
     let out = until(&mut app, &ctx, |out| !mentions(out, "Searching"));
     label_pos(&out, "No matches");
 
-    let stopped = started(&mut app, "parcel");
+    let (stopped, reply) = started(&mut app, "parcel");
     step(&mut app, vec![key(Key::Escape)]);
     step(&mut app, vec![]);
     assert!(stopped() && app.dialog == Dialog::None);
+    assert!(reply.send(Default::default()).is_err());
+
+    let (_, reply) = started(&mut app, "parcel");
+    drop(reply);
+    let out = step(&mut app, vec![]);
+    assert!(!mentions(&out, "Searching…"));
+    label_pos(&out, "Not all files were searched.");
 
     // Too many lines have it, and the list says so.
     let out = lines(&mut app, &ctx, "PARCEL");
     label_pos(&out, "More lines match. Type more to narrow them down.");
     let all = found(&out);
+    assert!(!all.is_empty());
     assert!(all.iter().all(|row| row.contains("the parcel goes by sea")));
     // Up goes to the last line. Other lines start from the top again.
     let out = press(&mut app, &ctx, Key::ArrowUp, egui::Modifiers::NONE);

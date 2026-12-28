@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 
-export const tabs = ['home', 'main', 'sessions', 'team', 'wiki']
+const tabs = ['home', 'main', 'sessions', 'team', 'wiki']
 
 export type Tone = {
   ink: string // primary text + hard rules

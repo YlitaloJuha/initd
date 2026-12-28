@@ -25,7 +25,7 @@ pub struct Found {
     /// The lines that match by their number, for each file.
     pub files: BTreeMap<PathBuf, BTreeMap<usize, Line>>,
     pub more: bool,
-    /// The time or the number of files ran out.
+    /// The search ran out of time, files or space for a matching line.
     pub partial: bool,
 }
 
@@ -39,6 +39,9 @@ struct Search<'a> {
 
 /// Ignores case. Files with unsaved edits are read as they are on disk.
 pub fn search(dirs: &[PathBuf], query: &str, until: Instant, cancel: &AtomicBool) -> Found {
+    if query.is_empty() || query.contains('\n') {
+        return Found::default();
+    }
     let mut search = Search {
         query,
         cancel,
@@ -47,6 +50,9 @@ pub fn search(dirs: &[PathBuf], query: &str, until: Instant, cancel: &AtomicBool
         found: Found::default(),
     };
     for dir in dirs {
+        if search.over() {
+            break;
+        }
         if !search.grep(dir).unwrap_or_default() {
             search.read(dir, dirs);
         }
@@ -57,10 +63,9 @@ pub fn search(dirs: &[PathBuf], query: &str, until: Instant, cancel: &AtomicBool
 
 impl Search<'_> {
     fn over(&mut self) -> bool {
-        self.found.partial |= Instant::now() >= self.until;
-        self.found.partial
-            || self.found.more && self.lines == LINES
-            || self.cancel.load(Ordering::Acquire)
+        let expired = Instant::now() >= self.until;
+        self.found.partial |= expired;
+        expired || self.found.more && self.lines == LINES || self.cancel.load(Ordering::Acquire)
     }
 
     fn run<T: Send + 'static>(
@@ -127,7 +132,10 @@ impl Search<'_> {
         let lower = text::lower(self.query);
         let other = |path: &Path| dirs.iter().any(|dir| dir == path);
         for (n, e) in walk(dir, other).enumerate() {
-            self.found.partial |= n == ENTRIES;
+            if n == ENTRIES {
+                self.found.partial = true;
+                return;
+            }
             if self.over() {
                 return;
             }
@@ -155,20 +163,25 @@ impl Search<'_> {
 
     /// Whether there is room for more.
     fn add(&mut self, path: PathBuf, number: usize, text: &str) -> bool {
-        let lines = self.found.files.entry(path).or_default();
-        if lines.contains_key(&number) {
+        let lines = self.found.files.get(&path);
+        if lines.is_some_and(|lines| lines.contains_key(&number)) {
             return true;
         }
-        if self.lines == LINES || lines.len() == LINES_IN_FILE {
+        if self.lines == LINES || lines.is_some_and(|lines| lines.len() == LINES_IN_FILE) {
             self.found.more = true;
             return self.lines < LINES;
         }
-        self.lines += 1;
         let text = text.trim_start_matches('\u{feff}');
-        let hit = text::matches(text, self.query).into_iter().next();
-        let hit = hit.unwrap_or_default();
+        // Git may have matched beyond the part of a long line that we kept.
+        // Keep reading later lines without making up a location for this one.
+        let Some(hit) = text::first(text, self.query) else {
+            self.found.partial = true;
+            return true;
+        };
+        self.lines += 1;
         let column = text[..hit.start].chars().count() + 1;
         let (text, hit) = text::around(text, hit, 24);
+        let lines = self.found.files.entry(path).or_default();
         lines.insert(number, Line { column, text, hit });
         true
     }
@@ -350,6 +363,52 @@ mod tests {
         );
         Ok(())
     }
+    #[test]
+    fn a_truncated_git_line_never_invents_a_match_at_column_one() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = normalise(dir.path())?;
+        run(&root, &["init", "-q"])?;
+        let text = format!(
+            "{}needle\nÅland needle\n",
+            "a".repeat(DOCUMENT_LIMIT as usize)
+        );
+        write(&root, &[("long.txt", &text), ("other.txt", "a needle\n")])?;
+        let found = search(
+            std::slice::from_ref(&root),
+            "needle",
+            soon(),
+            &AtomicBool::new(false),
+        );
+        let lines = &found.files[&root.join("long.txt")];
+        assert_eq!(lines.keys().copied().collect::<Vec<_>>(), [2]);
+        let second = &lines[&2];
+        assert_eq!(second.column, 7);
+        assert_eq!(&second.text[second.hit.clone()], "needle");
+        assert_eq!(found.files[&root.join("other.txt")][&1].column, 3);
+        assert!(found.partial && !found.more);
+        Ok(())
+    }
+
+    #[test]
+    fn the_first_line_past_the_limit_does_not_add_an_empty_file() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = normalise(dir.path())?;
+        let full = "hit\n".repeat(LINES_IN_FILE);
+        for n in 0..=LINES / LINES_IN_FILE {
+            write(&root, &[(&format!("{n}.txt"), &full)])?;
+        }
+        let found = search(&[root], "hit", soon(), &AtomicBool::new(false));
+        assert!(found.more && !found.partial);
+        assert_eq!(found.files.len(), LINES / LINES_IN_FILE);
+        assert!(
+            found
+                .files
+                .values()
+                .all(|lines| lines.len() == LINES_IN_FILE)
+        );
+        Ok(())
+    }
+
     #[test]
     fn a_plain_folder_is_read_like_it_is_listed_and_says_what_is_missing() -> Result<()> {
         let dir = tempfile::tempdir()?;

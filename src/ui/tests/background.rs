@@ -425,14 +425,17 @@ fn recovery_probe_restart(p: Provider, extra_save: bool) -> Result<()> {
         a.desk.session().thread(p, false).id.is_some()
     });
     let expected = app.desk.session().thread(p, false).id.clone();
-    for _ in 0..90 {
-        app.dispatch(&ctx);
-        app.save_due(&ctx);
-        thread::sleep(Duration::from_millis(10));
-    }
     assert!(app.desk.session().interrupted);
     if extra_save {
         assert!(app.save_now());
+    } else {
+        // A newly reported conversation ID must schedule an immediate
+        // checkpoint, even if a save of the earlier state is still running.
+        assert!(app.save_at.is_some_and(|due| due <= Instant::now()));
+        app.store.finish(&mut app.desk)?;
+        app.save_due(&ctx);
+        assert!(app.store.saving(), "No checkpoint started for {p:?}");
+        app.store.finish(&mut app.desk)?;
     }
     // Suppress the graceful Drop save so we read the last on-disk checkpoint.
     // The test still drops the provider job, cancelling the fixture process.

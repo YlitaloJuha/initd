@@ -13,6 +13,15 @@ pub fn contains(text: &str, query: &str) -> bool {
 
 /// Every match as bytes in the text, ignoring case.
 pub fn matches(text: &str, query: &str) -> Vec<Range<usize>> {
+    matches_up_to(text, query, usize::MAX)
+}
+
+/// Project results only show one match per line. A generated line can have millions.
+pub fn first(text: &str, query: &str) -> Option<Range<usize>> {
+    matches_up_to(text, query, 1).pop()
+}
+
+fn matches_up_to(text: &str, query: &str, limit: usize) -> Vec<Range<usize>> {
     if query.is_empty() {
         return vec![];
     }
@@ -39,6 +48,7 @@ pub fn matches(text: &str, query: &str) -> Vec<Range<usize>> {
     };
     let mut hits: Vec<_> = lower
         .match_indices(&needle)
+        .take(limit)
         .map(|(i, _)| source(i).start..source(i + needle.len() - 1).end)
         .collect();
     // Two matches can share a letter that becomes several in lowercase.

@@ -21,17 +21,32 @@ class Page(HTMLParser):
         self.close()
 
     def handle_starttag(self, tag, attrs):
+        attributes = dict(attrs)
         for key, value in attrs:
             if key == "id":
                 self.ids.add(value)
             if key in ("src", "href") and value:
                 self.links.append(value)
+            if key == "srcset" and value:
+                # The site uses local assets, with optional density or width descriptors.
+                self.links.extend(item.split()[0] for item in value.split(",") if item.strip())
+        if tag == "meta" and attributes.get("property") == "og:image":
+            self.links.append(attributes["content"])
+        if tag == "img" and ("data-editor" in attributes or "data-group" in attributes):
+            image = attributes["src"]
+            if not image.endswith("-dark.png"):
+                raise SystemExit(f"Expected a dark screenshot for the theme switch: {image}")
+            self.links.append(image.removesuffix("-dark.png") + "-light.png")
 
 
 def check_site():
     pages = {path: Page(path) for path in SITE.rglob("*.html")}
-    for path, page in pages.items():
-        for link in page.links:
+    sources = {path: page.links for path, page in pages.items()}
+    for path in SITE.rglob("*.css"):
+        css = path.read_text(encoding="utf-8")
+        sources[path] = re.findall(r"""url\(\s*['"]?([^'")\s]+)['"]?\s*\)""", css)
+    for path, links in sources.items():
+        for link in links:
             url = urlsplit(link)
             if url.scheme in ("https", "mailto"):
                 continue

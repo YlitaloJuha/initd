@@ -6,7 +6,7 @@ mod images;
 mod sync;
 pub(in crate::ui) use images::Images;
 pub(super) use images::Paste;
-pub(super) use sync::{Pane, ScrollSync};
+pub(super) use sync::{Pane, ScrollSync, anchors, split};
 mod outline;
 mod table;
 mod write;
@@ -928,7 +928,7 @@ mod tests {
         );
         let log = "é a log line\n".repeat(12_000);
         frame(&ctx, &mut app, vec![egui::Event::Paste(log.clone())]);
-        assert!(app.explorer[&0].pages[&path].edges.len() > 2);
+        assert!(app.explorer[&0].pages[&path].multiple());
         frame(&ctx, &mut app, vec![]);
         frame(&ctx, &mut app, vec![egui::Event::Text("Next: ".into())]);
         let text = app.explorer[&0].docs[0].text().replacen(&log, "<log>", 1);

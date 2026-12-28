@@ -1898,25 +1898,22 @@ mod tests {
             let day = (Local::now() - 10.days()).day_of_year().min(365);
             let other = (day + 180) % 365 + 1;
             for (start, end) in [(day, other), (other, day)] {
-                let run = std::process::Command::new(std::env::current_exe()?)
-                    .args([
-                        "--exact",
-                        "ui::stats::tests::a_clock_change_keeps_every_turn_on_its_own_day",
-                    ])
-                    .env(CHILD, "1")
-                    .env("TZ", format!("EET-2EEST,J{start},J{end}"))
-                    .output()?;
-                let report = String::from_utf8_lossy(&run.stdout);
-                assert!(report.contains(" 1 passed;"), "{report}");
+                crate::test_support::check(
+                    crate::test_support::this_test()?
+                        .env(CHILD, "1")
+                        .env("TZ", format!("EET-2EEST,J{start},J{end}")),
+                )?;
             }
             return Ok(());
         }
         let mut desk = Desk::default();
         let mut expected = vec![];
+        let mut offsets = std::collections::BTreeSet::new();
         for ago in 0..20 {
             let at = (Local::now().date() - ago.days())
                 .at(0, 30, 0, 0)
                 .to_zoned_datetime(jiff::tz::TimeZone::system())?;
+            offsets.insert(at.offset().seconds());
             desk.session_mut().ledger.records.push(usage::Record {
                 at: at.timestamp().as_second(),
                 provider: Provider::Claude,
@@ -1929,6 +1926,11 @@ mod tests {
             });
             expected.push((at.strftime("%-d %b").to_string(), 1));
         }
+        assert_eq!(
+            offsets,
+            [2 * 3600, 3 * 3600].into(),
+            "fixture must cross a clock change"
+        );
         let mut view = View::default();
         view.filter.days = 30;
         let listed = view

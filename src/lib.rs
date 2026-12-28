@@ -19,6 +19,8 @@ mod secrets;
 mod shared;
 pub mod sleep;
 mod store;
+#[cfg(test)]
+mod test_support;
 mod text;
 mod ui;
 mod usage;
@@ -40,12 +42,17 @@ fn load_graphics() {
     #[link(name = "OpenGL", kind = "framework")]
     unsafe extern "C" {
         fn CGLChoosePixelFormat(wanted: *const i32, format: *mut *mut c_void, n: *mut i32) -> i32;
+        fn CGLReleasePixelFormat(format: *mut c_void);
     }
     const ACCELERATED: i32 = 73;
     let (mut format, mut n) = (std::ptr::null_mut(), 0);
     // SAFETY: the list ends with zero and both results are writable. CGL takes
     // calls on any thread, and a failure here is met again by the window.
-    unsafe { CGLChoosePixelFormat([ACCELERATED, 0].as_ptr(), &mut format, &mut n) };
+    let result = unsafe { CGLChoosePixelFormat([ACCELERATED, 0].as_ptr(), &mut format, &mut n) };
+    if result == 0 && !format.is_null() {
+        // SAFETY: a successful choice gives us one owned reference.
+        unsafe { CGLReleasePixelFormat(format) };
+    }
 }
 
 /// For `tests/webview.rs`. Not in release builds.

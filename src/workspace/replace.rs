@@ -2,23 +2,22 @@
 use anyhow::{Context, Error, Result, ensure};
 use std::{
     fs::{self, File},
-    io::ErrorKind,
     path::Path,
 };
-use tempfile::{NamedTempFile, PathPersistError, TempPath};
+use tempfile::{PathPersistError, TempPath};
 
-pub(crate) fn existing(tmp: NamedTempFile, path: &Path) -> Result<()> {
-    dress(tmp.as_file(), path)?;
-    place(tmp.into_temp_path(), path)
+pub(super) fn require_single_link(source: &File) -> Result<()> {
+    ensure!(
+        links(source)? == 1,
+        "This file has multiple hard links. Copy your edits to a new file to avoid separating the linked copies."
+    );
+    Ok(())
 }
 
 /// Gives a new file what else belongs to the one that it will replace.
 pub(crate) fn dress(tmp: &File, path: &Path) -> Result<()> {
     let source = File::open(path)?;
-    ensure!(
-        links(&source)? == 1,
-        "This file has multiple hard links. Copy your edits to a new file to avoid separating the linked copies."
-    );
+    require_single_link(&source)?;
     #[cfg(target_os = "macos")]
     {
         use std::os::fd::AsRawFd;
@@ -66,37 +65,48 @@ fn place(new: TempPath, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Replaces a file or link unless `check` fails. On a Mac it looks at what was there when
-/// nobody can put anything else in its place any more.
+/// On a Mac check the file that the exchange actually displaced. If it was
+/// unexpected, only undo the exchange while our version is still in place.
 pub(crate) fn checked(
     new: TempPath,
     path: &Path,
     check: impl Fn(&Path) -> Result<()>,
+    _ours: impl Fn(&Path) -> bool,
 ) -> Result<()> {
-    // Some disks cannot do this.
     #[cfg(target_os = "macos")]
-    if swap(&new, path) {
-        return match check(&new) {
-            Err(e) if !swap(&new, path) => Err(back(new, path, e)),
-            result => result,
-        };
+    {
+        use std::os::unix::fs::MetadataExt;
+        let staged = new.symlink_metadata()?;
+        if swap(&new, path) {
+            let Err(error) = check(&new) else {
+                return Ok(());
+            };
+            // A writer can replace our file, or change the very same inode.
+            // Check both sides of the rollback before dropping the temp path.
+            let unchanged = |at: &Path| {
+                at.symlink_metadata().is_ok_and(|m| {
+                    m.dev() == staged.dev()
+                        && m.ino() == staged.ino()
+                        && m.mode() == staged.mode()
+                        && _ours(at)
+                })
+            };
+            if unchanged(path) && swap(&new, path) && unchanged(&new) {
+                return Err(error);
+            }
+            return Err(back(new, path, error));
+        }
     }
+    // On systems without exchange, check immediately before replacement.
     check(path)?;
     place(new, path)
 }
 
 /// Puts a file or link where there is none.
 pub(crate) fn create(new: TempPath, path: &Path) -> Result<(), PathPersistError> {
-    let Err(failed) = new.persist_noclobber(path) else {
-        return Ok(());
-    };
-    // ExFAT and some network disks cannot do that in one step.
-    let kind = path.symlink_metadata().map_err(|e| e.kind());
-    match failed.error.kind() {
-        ErrorKind::AlreadyExists => Err(failed),
-        _ if kind.is_err_and(|kind| kind == ErrorKind::NotFound) => failed.path.persist(path),
-        _ => Err(failed),
-    }
+    // If the disk cannot enforce this, leave the original in place. A check
+    // followed by an overwriting rename could remove someone else's new file.
+    new.persist_noclobber(path)
 }
 
 #[cfg(target_os = "macos")]
@@ -126,10 +136,9 @@ fn back(aside: TempPath, path: &Path, reason: Error) -> Error {
     let Err(failed) = create(aside, path) else {
         return reason;
     };
-    match failed.path.keep() {
-        Ok(kept) => reason.context(format!("What was there is now in {}", kept.display())),
-        Err(e) => e.into(),
-    }
+    let mut kept = failed.path;
+    kept.disable_cleanup(true);
+    reason.context(format!("What was there is now in {}", kept.display()))
 }
 
 #[cfg(unix)]
@@ -156,6 +165,8 @@ pub(crate) fn links(file: &File) -> Result<u64> {
 mod tests {
     use super::*;
     use anyhow::bail;
+    use std::io::Write;
+    use tempfile::NamedTempFile;
 
     /// Other programs can write at any moment, also between a look and what follows it.
     #[test]
@@ -183,11 +194,64 @@ mod tests {
         assert_eq!((fs::read(&path)?, names()), (b"New".to_vec(), 2));
 
         let mut new = NamedTempFile::new_in(dir.path())?;
-        std::io::Write::write_all(&mut new, b"Old")?;
+        new.write_all(b"Old")?;
         assert!(create(new.into_temp_path(), &path).is_err());
         assert_eq!(fs::read(&path)?, b"New");
         remove(&path, |_| Ok(()))?;
         assert_eq!(names(), 1);
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_rejected_exchange_restores_the_original_and_removes_only_our_file() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let path = home.path().join("notes");
+        fs::write(&path, "original")?;
+        let mut new = NamedTempFile::new_in(home.path())?;
+        new.write_all(b"ours")?;
+        let error = checked(
+            new.into_temp_path(),
+            &path,
+            |old| {
+                assert_eq!(fs::read_to_string(old)?, "original");
+                bail!("file changed")
+            },
+            |at| fs::read(at).is_ok_and(|v| v == b"ours"),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "file changed");
+        assert_eq!(fs::read_to_string(&path)?, "original");
+        assert_eq!(fs::read_dir(home.path())?.count(), 1);
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_failed_exchange_keeps_an_edit_made_during_verification() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let path = home.path().join("notes");
+        fs::write(&path, "other program")?;
+        let mut new = NamedTempFile::new_in(home.path())?;
+        new.write_all(b"ours")?;
+        let error = checked(
+            new.into_temp_path(),
+            &path,
+            |old| {
+                assert_eq!(fs::read_to_string(old)?, "other program");
+                assert_eq!(fs::read_to_string(&path)?, "ours");
+                fs::write(&path, "newer edit")?;
+                bail!("file changed")
+            },
+            |at| fs::read(at).is_ok_and(|v| v == b"ours"),
+        )
+        .unwrap_err();
+        assert_eq!(fs::read_to_string(&path)?, "newer edit");
+        let kept = error.to_string();
+        let other = kept
+            .strip_prefix("What was there is now in ")
+            .context("No recovery path")?;
+        assert_eq!(fs::read_to_string(other)?, "other program");
         Ok(())
     }
 }

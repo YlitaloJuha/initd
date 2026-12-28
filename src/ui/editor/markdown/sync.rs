@@ -1,6 +1,61 @@
 use super::*;
 use egui::scroll_area::ScrollAreaOutput;
 
+/// Matched editor and preview panes with a shared header.
+pub(in crate::ui::editor) fn split(ui: &mut Ui, write: bool) -> (Ui, Ui) {
+    let (_, header) = ui.allocate_space(vec2(ui.available_width(), 25.));
+    let font = FontId::new(12., bold());
+    ui.painter().text(
+        header.left_center() + vec2(12., 0.),
+        Align2::LEFT_CENTER,
+        if write { "Write" } else { "Source" },
+        font.clone(),
+        colors().muted,
+    );
+    ui.painter().text(
+        header.center() + vec2(14., 0.),
+        Align2::LEFT_CENTER,
+        "Live preview",
+        font,
+        colors().fg,
+    );
+    ui.painter().text(
+        header.right_center() - vec2(10., 0.),
+        Align2::RIGHT_CENTER,
+        "Linked",
+        FontId::proportional(12.),
+        colors().accent,
+    );
+    ui.painter().hline(
+        header.x_range(),
+        header.bottom(),
+        Stroke::new(1_f32, colors().edge),
+    );
+    ui.add_space(4.);
+    let (_, r) = ui.allocate_space(ui.available_size());
+    let x = r.center().x;
+    ui.painter()
+        .vline(x, r.y_range(), Stroke::new(1_f32, colors().edge));
+    let a = r.with_max_x(x - 4.);
+    (pane(ui, a), pane(ui, r.with_min_x(x + 4.)))
+}
+
+/// Map source line starts to their actual vertical positions after wrapping.
+pub(in crate::ui::editor) fn anchors(
+    ui: &Ui,
+    body: &str,
+    output: &egui::text_edit::TextEditOutput,
+) -> Vec<(usize, f32)> {
+    let starts = std::iter::once(0).chain(body.match_indices('\n').map(|(i, _)| i + 1));
+    let mut first = true;
+    let ys = output.galley.rows.iter().filter_map(|row| {
+        let line_start = first;
+        first = row.ends_with_newline;
+        line_start.then(|| output.galley_pos.y + row.rect().top() - ui.max_rect().top())
+    });
+    starts.zip(ys).collect()
+}
+
 #[derive(Default)]
 pub(in crate::ui::editor) struct ScrollSync {
     pub(super) last: [f32; 2],

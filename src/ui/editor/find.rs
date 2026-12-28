@@ -74,7 +74,13 @@ impl Find {
         if go || !self.text.ptr_eq(&doc.revision()) {
             self.search(doc);
         }
-        let current = self.hits.binary_search_by_key(&start, |h| h.start).ok();
+        // The end of one page and the start of the next share a byte offset.
+        // A caret after the last character has not reached the next page yet.
+        let current = self
+            .hits
+            .binary_search_by_key(&start, |h| h.start)
+            .ok()
+            .filter(|_| page.contains(&start));
         let found = (current, self.hits.len());
         let closed = ui
             .horizontal(|ui| {
@@ -100,7 +106,7 @@ impl Find {
         let before = |at| self.hits.partition_point(|h| h.start < at);
         let next = match step {
             0 => before(start),
-            1 => before(start + 1),
+            1 => before(start) + usize::from(current.is_some()),
             _ => before(start) + count - 1,
         };
         let at = self.hits[next % count].start;
@@ -140,15 +146,15 @@ impl Find {
             chars
         };
         let first = self.hits.partition_point(|h| h.end <= page.start);
-        let hits: Vec<_> = self.hits[first..]
+        let rest = &self.hits[first..];
+        let visible = &rest[..rest.partition_point(|h| h.start < page.end)];
+        let hits = visible
             .iter()
-            .take_while(|h| h.start < page.end)
             .map(|h| offset(h.start.max(page.start))..offset(h.end.min(page.end)))
             .collect();
         // The first of these may start on the page before.
-        let caret = page.start + byte(&doc.text()[page.clone()], selected(ctx, id).start);
-        let starts = &self.hits[first..];
-        let current = starts.binary_search_by_key(&caret, |h| h.start).ok();
+        let caret = page.start + byte(&doc.text()[page], selected(ctx, id).start);
+        let current = visible.binary_search_by_key(&caret, |h| h.start).ok();
         Marks { hits, current }
     }
 }
@@ -224,6 +230,42 @@ impl Marks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_match_starting_on_the_next_page_is_not_current_until_we_go_there() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = model::normalise(dir.path())?;
+        let first = "ä".repeat(PAGE_BYTES / 2);
+        let source = format!("{first}needle {}needle", "x".repeat(PAGE_BYTES));
+        std::fs::write(root.join("a.txt"), &source)?;
+        let doc = Document::open(root.join("a.txt"), &[root])?;
+        let ctx = Context::default();
+        configure(&ctx);
+        let mut pages = Pages::default();
+        pages.prepare(doc.text());
+        assert_eq!(pages.range(), 0..first.len());
+        let id = pages.edit_id(0, &doc.path);
+        let end = first.chars().count();
+        select(&ctx, id, end..end);
+        let mut find = Find::default();
+        find.bar.query = "needle".into();
+        find.search(&doc);
+        let marks = find.marks(&ctx, id, &doc, pages.range());
+        assert!(marks.current().is_none());
+        assert!(marks.hits.is_empty());
+
+        find.bar.step = 1;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                find.show(ui, 0, &doc, &mut pages, &mut Trail::default());
+            });
+        });
+        assert_eq!(pages.range().start, first.len());
+        let id = pages.edit_id(0, &doc.path);
+        let marks = find.marks(&ctx, id, &doc, pages.range());
+        assert_eq!(marks.current().unwrap().as_sorted_char_range(), 0..6);
+        Ok(())
+    }
 
     #[test]
     fn only_a_new_text_or_query_searches_the_file_again() -> Result<()> {

@@ -7,8 +7,8 @@ use std::sync::{
 use workspace::search;
 
 /// Dropped when its result is no longer wanted, which also stops Git.
-pub(in crate::ui) struct Search {
-    pub cancel: Arc<AtomicBool>,
+struct Search {
+    cancel: Arc<AtomicBool>,
     found: Receiver<search::Found>,
 }
 impl Drop for Search {
@@ -20,10 +20,39 @@ impl Drop for Search {
 #[derive(Default)]
 pub(in crate::ui) struct Files {
     session: usize,
+    folders: Vec<PathBuf>,
     /// When to search, a moment after the last key.
     due: Option<Instant>,
-    pub search: Option<Search>,
+    search: Option<Search>,
     pub note: String,
+}
+
+impl Files {
+    /// Connect one worker. Replacing the receiver cancels the previous search
+    /// and drops any results it had already sent.
+    pub fn begin(&mut self) -> (Arc<AtomicBool>, mpsc::Sender<search::Found>) {
+        self.due = None;
+        let (tx, found) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.search = Some(Search {
+            cancel: cancel.clone(),
+            found,
+        });
+        (cancel, tx)
+    }
+
+    fn finished(&mut self) -> Option<search::Found> {
+        let found = match self.search.as_ref()?.found.try_recv() {
+            Ok(found) => found,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => search::Found {
+                partial: true,
+                ..Default::default()
+            },
+        };
+        self.search = None;
+        Some(found)
+    }
 }
 
 impl Palette {
@@ -66,12 +95,22 @@ impl App {
         };
         let folders = &self.desk.session().folders;
         let ex = &self.explorer[&self.desk.active];
-        if edited {
+        let changed_folders = files.folders != *folders;
+        if edited || changed_folders || files.session != self.desk.active {
             p.matches.clear();
             p.select = 0;
             files.search = None;
             files.note.clear();
-            files.due = Some(Instant::now() + Duration::from_millis(150));
+            files.session = self.desk.active;
+            if changed_folders {
+                files.folders.clone_from(folders);
+            }
+            let delay = if edited {
+                Duration::from_millis(150)
+            } else {
+                Duration::ZERO
+            };
+            files.due = Some(Instant::now() + delay);
         }
         if folders.is_empty() {
             return "Choose folders for this session first.";
@@ -83,23 +122,17 @@ impl App {
             if !wait.is_zero() {
                 ctx.request_repaint_after(wait);
             } else if ex.workspace.roots == *folders {
-                files.due = None;
-                let (tx, found) = mpsc::channel();
-                let cancel = Arc::new(AtomicBool::new(false));
-                let (flag, ctx) = (cancel.clone(), ctx.clone());
+                let (flag, tx) = files.begin();
+                let ctx = ctx.clone();
                 let (dirs, query) = (ex.workspace.tabs(), p.query.clone());
                 thread::spawn(move || {
                     let until = Instant::now() + Duration::from_secs(20);
                     let _ = tx.send(search::search(&dirs, &query, until, &flag));
                     ctx.request_repaint();
                 });
-                files.search = Some(Search { cancel, found });
             }
         }
-        if let Some(search) = &files.search
-            && let Ok(found) = search.found.try_recv()
-        {
-            files.search = None;
+        if let Some(found) = files.finished() {
             let lower = text::lower(&p.query);
             let unsaved = ex.docs.iter().any(|doc| {
                 let listed = found.files.contains_key(&doc.path);
