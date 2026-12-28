@@ -577,7 +577,6 @@ fn a_saved_chat_can_turn_off_fast_when_an_alias_loses_support() -> Result<()> {
 fn freehand_switches_only_the_selected_model_and_its_context() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     let size = [1100, 720];
-    app.expand_settings = true;
     app.setup.info[0].models.push(model::Model {
         id: "sonnet".into(),
         name: "Sonnet".into(),
@@ -592,8 +591,10 @@ fn freehand_switches_only_the_selected_model_and_its_context() -> Result<()> {
         used: Some(300),
         limit: Some(1000),
     };
+    egui::Popup::open_id(&ctx, chat::context_id());
     let out = settled(&mut app, &ctx, size, 0.);
     label_pos(&out, "200 / 1K tokens");
+    // Only one of the two is open at a time.
     let menu = click(&mut app, &ctx, size, label_below(&out, "Claude", 360.));
     let target = label_pos(&menu, "FreeHand");
     let explanation = label_pos(&menu, "Separate conversation");
@@ -607,7 +608,6 @@ fn freehand_switches_only_the_selected_model_and_its_context() -> Result<()> {
     assert!(app.desk.chat_order(app.desk.session()).freehand());
     assert!(app.desk.freehand_models[0].contains(""));
     assert!(app.desk.freehand_models[1].is_empty());
-    label_pos(&menu, "300 / 1K tokens");
     label_pos(&menu, "70% left");
     label_pos(&menu, "Separate conversation");
     let menu = click(&mut app, &ctx, size, label_pos(&menu, "Sonnet"));
@@ -618,9 +618,8 @@ fn freehand_switches_only_the_selected_model_and_its_context() -> Result<()> {
     let menu = click(&mut app, &ctx, size, label_pos(&menu, "FreeHand on"));
     assert!(app.desk.freehand_models[0].iter().eq(["sonnet"]));
     let out = click(&mut app, &ctx, size, label_pos(&menu, "Done"));
-    label_pos(&out, "200 / 1K tokens");
     label_pos(&out, "80% left");
-    app.expand_settings = false;
+    assert!(!shows(&out, "200 / 1K tokens"));
     let now = ctx.input(|i| i.time);
     let out = render(&mut app, &ctx, size, now + 0.1);
     let left = label_pos(&out, "80% left");
@@ -1457,7 +1456,11 @@ fn clear_and_typed_settings_need_no_terminal_or_provider() -> Result<()> {
         ("large", "high", true)
     );
     assert_eq!(s.order.profiles[0], model::Profile::new(Provider::Claude));
-    assert!(app.expand_settings && s.queue.is_empty() && app.dialog == Dialog::None);
+    assert!(
+        egui::Popup::is_id_open(&ctx, chat::context_id())
+            && s.queue.is_empty()
+            && app.dialog == Dialog::None
+    );
 
     let first = app.desk.active;
     app.new_chat(&ctx, false);
@@ -3254,9 +3257,9 @@ export function total(cart: Cart) {
             limit: Some(1_000_000),
         },
     );
-    app.expand_settings = true;
+    egui::Popup::open_id(&ctx, chat::context_id());
     draw(&mut app, "context-tokens", [1360, 830])?;
-    app.expand_settings = false;
+    egui::Popup::close_all(&ctx);
     app.desk.session_mut().threads[1].usage = usage;
     let s = app.desk.session_mut();
     s.title = "Review the cart changes".into();

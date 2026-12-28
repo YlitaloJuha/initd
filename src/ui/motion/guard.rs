@@ -71,7 +71,7 @@ const RULES: &[Rule] = &[
         find: &[".cos()", ".sin()"],
         instead: "the dot matrix, dots::show or dots::paint",
         // Icons, and the ring that shows how full the context is.
-        fine: &[("art.rs", 4), ("chat.rs", 2)],
+        fine: &[("art.rs", 4), ("chat/context.rs", 2)],
         left: &[],
     },
     Rule {

@@ -1,5 +1,7 @@
 mod chooser;
 mod compact;
+mod context;
+pub(super) use context::id as context_id;
 mod queue;
 use super::*;
 use crate::model::{format_token_limit, token_count};
@@ -397,172 +399,6 @@ pub(super) fn mode_button(ui: &mut Ui, icon: Icon, name: &str, active: bool, hin
 
 pub(super) const FREEHAND_HINT: &str = "FreeHand uses a short brief and a separate conversation for this model across chats. Files and permissions stay the same. Claude uses Bash only. Codex limits search, integrations and multi-agent tools. Turn off to resume the ordinary conversation.";
 
-fn context_remaining(u: &model::Usage) -> Option<f32> {
-    let used = u.used?;
-    let limit = u.limit?;
-    (limit > 0).then(|| limit.saturating_sub(used) as f32 / limit as f32)
-}
-
-fn context_button(ui: &mut Ui, u: &model::Usage, expanded: bool) -> Response {
-    let fraction = context_remaining(u);
-    // When expanded the readout is already beside the token counts.
-    let show_label = fraction.is_some() && !expanded;
-    let (r, resp) = ui.allocate_exact_size(
-        vec2(if show_label { 78. } else { 22. }, 22.),
-        egui::Sense::click(),
-    );
-    choice_background(ui, r, &resp, expanded, Color32::TRANSPARENT);
-    let center = r.left_center() + vec2(11., 0.);
-    ui.painter().circle_stroke(
-        center,
-        6.,
-        Stroke::new(
-            2_f32,
-            if fraction.is_some() {
-                colors().border
-            } else {
-                colors().faint
-            },
-        ),
-    );
-    if let Some(left) = fraction {
-        let color = if left < 0.1 {
-            colors().warn
-        } else {
-            colors().muted
-        };
-        if left > 0. {
-            let arc = (0..=30)
-                .map(|i| {
-                    let a = std::f32::consts::TAU * (left * i as f32 / 30. - 0.25);
-                    center + vec2(a.cos(), a.sin()) * 6.
-                })
-                .collect();
-            ui.painter()
-                .add(egui::Shape::line(arc, Stroke::new(2_f32, color)));
-        }
-        if show_label {
-            ui.painter().text(
-                center + vec2(11., 0.),
-                egui::Align2::LEFT_CENTER,
-                format!("{:.0}% left", left * 100.),
-                FontId::proportional(11.5),
-                color,
-            );
-        }
-    }
-    art::named(resp, "Context use and compaction")
-}
-fn context_counts(u: &model::Usage, display: fn(u64) -> String) -> String {
-    format!(
-        "{} / {} tokens",
-        u.used.map_or_else(|| "—".into(), display),
-        u.limit.map_or_else(|| "—".into(), display)
-    )
-}
-
-fn parse_token_limit(text: &str) -> Option<f64> {
-    let text = text.trim();
-    let (value, scale) = if let Some(m) = text.strip_suffix(['M', 'm']) {
-        (m, 1_000_000.)
-    } else if let Some(k) = text.strip_suffix(['K', 'k']) {
-        (k, 1_000.)
-    } else {
-        (text, 1.)
-    };
-    let n = value.trim().parse::<f64>().ok()? * scale;
-    n.is_finite().then_some(n.round())
-}
-
-#[test]
-fn context_counts_use_k_and_m_and_keep_exact_values() {
-    let usage = model::Usage {
-        used: Some(29_070),
-        limit: Some(1_000_000),
-    };
-    assert_eq!(context_counts(&usage, token_count), "29.1K / 1M tokens");
-    assert_eq!(
-        context_counts(&usage, stats::number),
-        "29,070 / 1,000,000 tokens"
-    );
-    assert_eq!(
-        context_counts(&model::Usage::default(), token_count),
-        "— / — tokens"
-    );
-    assert_eq!(token_count(999), "999");
-    assert_eq!(token_count(1_000), "1K");
-    assert_eq!(token_count(999_949), "999.9K");
-    assert_eq!(token_count(999_950), "1M");
-    assert_eq!(token_count(1_250_000), "1.25M");
-    assert_eq!(format_token_limit(1_000_000.), "1M");
-    assert_eq!(parse_token_limit("1.5m"), Some(1_500_000.));
-    for n in [100_001., 999_999., 1_000_001., 10_000_000.] {
-        assert_eq!(parse_token_limit(&format_token_limit(n)), Some(n));
-    }
-    assert_eq!(parse_token_limit("125.125K"), Some(125_125.));
-    assert_eq!(parse_token_limit("200k"), Some(200_000.));
-    assert_eq!(parse_token_limit("200000"), Some(200_000.));
-    assert_eq!(parse_token_limit("K"), None);
-}
-
-fn context_settings(
-    ui: &mut Ui,
-    u: &model::Usage,
-    has_thread: bool,
-    profile: &mut model::Profile,
-) -> bool {
-    let mut compact = false;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.;
-        if let Some(left) = context_remaining(u) {
-            ui.label(
-                label(format!("{:.0}% left", left * 100.)).color(if left < 0.1 {
-                    colors().warn
-                } else {
-                    colors().accent
-                }),
-            );
-        }
-        ui.label(label(context_counts(u, token_count)))
-            .on_hover_text(context_counts(u, stats::number));
-        let mut custom = profile.compact.is_some();
-        let limit_switch = ui
-            .allocate_ui_with_layout(
-                vec2(168., 24.),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| preferences::setting_switch(ui, &mut custom, "Auto-compact limit"),
-            )
-            .inner;
-        if limit_switch.changed() {
-            profile.compact = custom.then_some(100_000);
-        }
-        ui.allocate_ui_with_layout(
-            vec2(86., 24.),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                if let Some(limit) = &mut profile.compact {
-                    ui.add(
-                        egui::DragValue::new(limit)
-                            .range(100_000..=10_000_000)
-                            .speed(1000)
-                            .custom_formatter(|n, _| format_token_limit(n))
-                            .custom_parser(parse_token_limit),
-                    )
-                    .on_hover_text(format!("{} tokens", stats::number(*limit)));
-                } else {
-                    ui.label(label("Default"));
-                }
-            },
-        );
-        compact = ui
-            .add_enabled(has_thread, Button::new("Compact now"))
-            .clicked();
-    });
-    ui.label(label(
-        "Compaction summarizes earlier context in this conversation.",
-    ));
-    compact
-}
 /// A turn left waiting for background agents stays in the agent list.
 pub(super) fn turn_line(job: &Job) -> Option<Provider> {
     let p = job.route.provider();
@@ -1468,12 +1304,12 @@ impl App {
                 ui.spacing_mut().item_spacing = egui::vec2(2., 3.);
                 let width = ui.available_width();
                 let corner = ui.max_rect().right_top();
-                let corner = egui::Rect::from_min_size(corner - vec2(24., 0.), vec2(24., 24.));
+                let corner = egui::Rect::from_min_size(corner - vec2(30., 0.), vec2(30., 30.));
                 self.focus_prompt |= info::button(ui, &mut self.info, corner);
                 // What starts beside the button leaves room for it.
                 let beside = |ui: &mut Ui| {
                     let free = ui.cursor().top() >= corner.bottom();
-                    ui.set_max_width(if free { width } else { width - 28. });
+                    ui.set_max_width(if free { width } else { width - 34. });
                 };
                 beside(ui);
                 let target=model::addressed(&s.draft.text).map(|(p,_)|p);
@@ -1510,13 +1346,6 @@ impl App {
                 let p = s.order.route.provider();
                 let i = p as usize;
                 let freehand = self.desk.freehand_models[i].contains(&s.order.profiles[i].model);
-                if self.expand_settings {
-                    let thread = s.thread(p, freehand);
-                    let usage = thread.usage.clone();
-                    let has_thread = thread.id.is_some();
-                    compact |= context_settings(ui, &usage, has_thread, &mut s.order.profiles[i]);
-                }
-                beside(ui);
                 let profile = &s.order.profiles[i];
                 let text = if profile.includes_project(&s.folders) {
                     self.desk
@@ -1690,11 +1519,17 @@ impl App {
                         } else if must_wait && width >= 375. {
                             ui.label(label(format!("{} to queue", shortcut("Enter"))));
                         }
-                        if width >= 450.
-                            && context_button(ui, &s.thread(p, freehand).usage, self.expand_settings).clicked()
-                        {
-                            self.expand_settings = !self.expand_settings;
-                        }
+                        let thread = s.thread(p, freehand);
+                        let usage = thread.usage.clone();
+                        let has_thread = thread.id.is_some();
+                        // Too narrow for the button, `/context` still opens it here.
+                        let anchor = if width >= 450. {
+                            context::button(ui, &usage)
+                        } else {
+                            egui::Rect::from_min_size(ui.cursor().min, vec2(1., 24.))
+                        };
+                        let profile = &mut s.order.profiles[i];
+                        compact |= context::panel(ui, anchor, &usage, has_thread, profile);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             chooser::permissions(
                                 ui,

@@ -11,6 +11,8 @@ use egui::{
 };
 use std::ops::RangeInclusive;
 
+pub(in crate::ui) mod glow;
+
 const HEIGHT: f32 = 22.;
 const RAIL: f32 = 8.;
 const HANDLE: f32 = 8.;
@@ -29,6 +31,8 @@ pub(in crate::ui) struct Slider<'a> {
     text: Box<dyn Fn(f64) -> String + 'a>,
     rest: Option<f64>,
     unset: &'a str,
+    /// Thicker, with a color that says how far it is.
+    lively: bool,
 }
 
 pub(in crate::ui) struct Slid {
@@ -94,6 +98,21 @@ impl<'a> Slider<'a> {
             text: Box::new(|value| format!("{value:.0}")),
             rest: None,
             unset: "",
+            lively: false,
+        }
+    }
+    /// For a choice that costs more the further it goes: its color warms up on the way, and
+    /// near the end it sparkles.
+    pub fn lively(mut self) -> Self {
+        self.lively = true;
+        self
+    }
+    /// The radius of the handle and the thickness of the rail.
+    fn sizes(&self) -> (f32, f32) {
+        if self.lively {
+            (glow::HANDLE, glow::RAIL)
+        } else {
+            (HANDLE, RAIL)
         }
     }
     pub fn width(mut self, width: f32) -> Self {
@@ -142,10 +161,12 @@ impl<'a> Slider<'a> {
     }
 
     pub fn show(self, ui: &mut Ui, value: Option<f64>) -> Slid {
-        let (rect, mut response) = ui.allocate_exact_size(vec2(self.width, HEIGHT), Sense::drag());
+        let (radius, _) = self.sizes();
+        let size = vec2(self.width, HEIGHT.max(2. * radius + 6.));
+        let (rect, mut response) = ui.allocate_exact_size(size, Sense::drag());
         let ctx = ui.ctx().clone();
         let id = response.id;
-        let track = rect.x_range().shrink(HANDLE);
+        let track = rect.x_range().shrink(radius);
         let last = if self.step > 0. {
             ((self.end - self.start) / self.step).round() as f32
         } else {
@@ -309,18 +330,24 @@ impl<'a> Slider<'a> {
     ) {
         let c = colors();
         let p = ui.painter();
+        let (size, thick) = self.sizes();
         let y = response.rect.center().y;
         let place = |part: f32| pos2(track.min + part * track.span(), y);
         let end = handle.map(place);
-        let mut rail = Rect::from_x_y_ranges(track, y..=y).expand(RAIL / 2.);
+        let mut rail = Rect::from_x_y_ranges(track, y..=y).expand(thick / 2.);
         // Close to the start only a sliver would show beside the handle.
-        if let Some(end) = end.filter(|end| end.x - HANDLE - 4. < rail.left()) {
-            rail.min.x = end.x - RAIL / 2.;
+        if let Some(end) = end.filter(|end| end.x - size - 4. < rail.left()) {
+            rail.min.x = end.x - thick / 2.;
         }
         let empty = empty(&c);
-        p.rect_filled(rail, RAIL / 2., empty);
+        p.rect_filled(rail, thick / 2., empty);
+        let lively = handle.filter(|_| self.lively);
         if let Some(end) = end {
-            p.rect_filled(rail.with_max_x(end.x), RAIL / 2., c.control);
+            let fill = rail.with_max_x(end.x);
+            match lively {
+                Some(part) => glow::fill(p, fill, part),
+                None => drop(p.rect_filled(fill, thick / 2., c.control)),
+            }
         }
         if last >= 1. && track.span() / last >= DOTS {
             // Many dots stay in the background.
@@ -331,18 +358,22 @@ impl<'a> Slider<'a> {
             };
             for i in 0..=last as usize {
                 let dot = place(i as f32 / last);
-                let ink = if end.is_some_and(|end| dot.x < end.x) {
-                    mix(c.control, c.on_accent, 0.65)
-                } else {
+                let ink = if end.is_none_or(|end| dot.x >= end.x) {
                     mix(empty, c.fg, 0.5)
+                } else if lively.is_some() {
+                    Color32::from_white_alpha(130)
+                } else {
+                    mix(c.control, c.on_accent, 0.65)
                 };
                 p.circle_filled(dot, size, ink);
             }
         }
         let focus = response.has_focus();
         let grip = shown(ui.ctx(), response.id.with("held"), held, TOUCH);
-        if let Some(center) = end {
-            let radius = HANDLE - 1. + grip;
+        if let (Some(center), Some(part)) = (end, lively) {
+            glow::handle(p, center, size - 1. + grip, part, c.light);
+        } else if let Some(center) = end {
+            let radius = size - 1. + grip;
             // A thin gap, as the fill can have the colour of the handle.
             p.circle_filled(center, radius + 1.5, c.bar);
             p.add(CircleShape {
@@ -351,22 +382,19 @@ impl<'a> Slider<'a> {
                 fill: if c.light { c.bar } else { c.fg },
                 stroke: Stroke::new(1.5_f32, c.control),
             });
-            if focus {
-                p.circle_stroke(center, HANDLE + 2., Stroke::new(1.5_f32, c.accent));
-            }
-        } else {
-            if let Some(rest) = self.rest {
-                p.add(CircleShape {
-                    center: place(self.part(rest)),
-                    radius: HANDLE - 2.,
-                    fill: c.bar,
-                    stroke: Stroke::new(1.5_f32, c.muted),
-                });
-            }
-            if focus {
-                let edge = Stroke::new(1.5_f32, c.accent);
-                p.rect_stroke(rail.expand(3.), RAIL, edge, egui::StrokeKind::Inside);
-            }
+        } else if let Some(rest) = self.rest {
+            p.add(CircleShape {
+                center: place(self.part(rest)),
+                radius: size - 2.,
+                fill: c.bar,
+                stroke: Stroke::new(1.5_f32, c.muted),
+            });
+        }
+        if focus && let Some(center) = end {
+            p.circle_stroke(center, size + 2., Stroke::new(1.5_f32, c.accent));
+        } else if focus {
+            let edge = Stroke::new(1.5_f32, c.accent);
+            p.rect_stroke(rail.expand(3.), thick, edge, egui::StrokeKind::Inside);
         }
     }
 }

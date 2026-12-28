@@ -302,16 +302,19 @@ fn reasoning_title(ui: &mut Ui, rect: Rect, name: &str) {
     let width = r.right() - title.right() - 8.;
     if width > 24. {
         let font = FontId::proportional(12.);
-        let w = ui
+        let full = ui
             .painter()
             .layout_no_wrap(name.into(), font.clone(), c.muted)
             .size()
-            .x
-            .min(width);
+            .x;
+        let w = full.min(width);
         let right = r.with_min_x(r.right() - w);
         chrome::line(ui.painter(), right, name, font, c.muted);
-        ui.interact(right, ui.id().with("reasoning model"), Sense::hover())
-            .on_hover_text(name);
+        // Only a name that is cut off has more to say.
+        if full > width {
+            ui.interact(right, ui.id().with("reasoning model"), Sense::hover())
+                .on_hover_text(name);
+        }
     }
     ui.painter()
         .hline(r.x_range(), r.bottom() - 1., Stroke::new(1_f32, c.edge));
@@ -442,6 +445,7 @@ fn scale(ui: &mut Ui, profile: &mut model::Profile, levels: &[String], default: 
                 .width(width - 8.)
                 .text(name)
                 .rest(default, unset)
+                .lively()
                 .show(ui, place(&profile.effort))
         })
         .inner;
@@ -460,8 +464,13 @@ fn scale(ui: &mut Ui, profile: &mut model::Profile, levels: &[String], default: 
         p.text(r.right_center(), align, text, small.clone(), c.muted)
             .left()
     };
+    let part = |at: f64| at as f32 / (levels.len() - 1) as f32;
     let (text, font, ink) = match slid.at {
-        Some(at) => (name(at), FontId::new(15., bold()), c.fg),
+        Some(at) => (
+            name(at),
+            FontId::new(15., bold()),
+            motion::slider::glow::ink(part(at)),
+        ),
         None if gone => (missing, FontId::new(15., bold()), c.warn),
         None => (
             default.map_or_else(|| "Choose a level".into(), name),
@@ -471,7 +480,13 @@ fn scale(ui: &mut Ui, profile: &mut model::Profile, levels: &[String], default: 
     };
     let mut free = title;
     if let Some(at) = slid.at {
-        free.max.x = right(ui, title, format!("{} / {}", at + 1., levels.len())) - 6.;
+        // What the glow means, in words.
+        let note = if levels.len() > 3 && part(at) >= 0.75 {
+            "Higher usage".into()
+        } else {
+            format!("{} / {}", at + 1., levels.len())
+        };
+        free.max.x = right(ui, title, note) - 6.;
     }
     chrome::line(ui.painter(), free, &text, font, ink);
     let mut ends = line(ui, 16.);
@@ -498,8 +513,14 @@ pub(super) fn toggle(ui: &mut Ui, icon: Icon, name: &str, active: bool) -> Respo
         c.muted
     };
     let text = if active { &enabled } else { name };
-    icon.draw(ui.painter(), r.left_center() + vec2(12., 0.), 14., ink);
-    chrome::line(ui.painter(), r.with_min_x(r.left() + 25.), text, font, ink);
+    // The icon and the word stand in the middle together, also when the word is the short one.
+    let word = ui.painter().layout_no_wrap(text.into(), font, ink);
+    let (icon_size, gap) = (14., 6.);
+    let left = r.center().x - (icon_size + gap + word.size().x) / 2.;
+    let at = egui::pos2(left + icon_size / 2., r.center().y);
+    icon.draw(ui.painter(), at, icon_size, ink);
+    let at = egui::pos2(left + icon_size + gap, r.center().y - word.size().y / 2.);
+    ui.painter().galley(at, word, ink);
     selectable(resp, active, text)
 }
 

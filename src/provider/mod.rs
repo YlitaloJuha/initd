@@ -126,6 +126,8 @@ fn discover(
                     break;
                 }
             }
+            // Only for show: a CLI that does not know the question still has its models.
+            let _ = usual_efforts(&mut pipe, &mut models, &cancelled);
         }
         Provider::Codex => {
             let mut pipe = Pipe::spawn(cmd.args(codex::SERVER))?;
@@ -162,6 +164,39 @@ fn discover(
     }
     ensure!(!models.is_empty(), "No models advertised");
     Ok(models)
+}
+
+/// The catalog of Claude leaves out which level each model uses by itself. The CLI tells it of
+/// the model it is set to, with the settings of the person taken into account. Nothing is sent
+/// to a model or saved.
+fn usual_efforts(
+    pipe: &mut Pipe,
+    models: &mut [Model],
+    cancelled: impl Fn() -> bool,
+) -> Result<()> {
+    let deadline = Some(Instant::now() + Duration::from_secs(4));
+    let mut n = 0;
+    let mut ask = |request: Value| -> Result<Value> {
+        n += 1;
+        let id = format!("effort-{n}");
+        pipe.send_owned(json!({"type":"control_request","request_id":id,"request":request}))?;
+        loop {
+            let mut v = pipe.next(deadline, &cancelled)?;
+            if v["response"]["request_id"] == id.as_str() {
+                ensure!(v["response"]["subtype"] == "success", "Not supported");
+                return Ok(v["response"]["response"].take());
+            }
+        }
+    };
+    for model in models.iter_mut().filter(|m| !m.efforts.is_empty()) {
+        ask(json!({"subtype":"set_model","model":model.id}))?;
+        let settings = ask(json!({"subtype":"get_settings"}))?;
+        model.default_effort = settings["applied"]["effort"]
+            .as_str()
+            .filter(|level| model.efforts.iter().any(|e| e == level))
+            .map(str::to_owned);
+    }
+    Ok(())
 }
 
 pub fn update(p: Provider, installation: &Installation) -> Result<String> {
@@ -578,6 +613,45 @@ mod tests {
         assert_eq!(error.to_string(), process::HIDDEN);
         Ok(())
     }
+    #[cfg(unix)]
+    #[test]
+    fn claude_tells_the_usual_level_of_each_model_or_the_list_comes_without() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        let exe = dir.path().join("claude");
+        let levels = r#"["low","medium","high"]"#;
+        let script = |settings: &str| {
+            format!(
+                r#"#!/bin/sh
+say() {{ printf '{{"type":"control_response","response":{{"request_id":"%s","subtype":"%s","response":%s}}}}\n' "$id" "$1" "$2"; }}
+while read -r line; do
+  id=$(printf %s "$line" | sed 's/.*"request_id":"\([^"]*\)".*/\1/')
+  case "$line" in
+    *initialize*) say success '{{"models":[{{"value":"opus","supportedEffortLevels":{levels}}},{{"value":"plain"}},{{"value":"fable","supportedEffortLevels":{levels}}},{{"value":"odd","supportedEffortLevels":{levels}}}]}}' ;;
+    *'"model":"opus"'*) level='"medium"'; say success null ;;
+    *'"model":"fable"'*) level='"high"'; say success null ;;
+    *'"model":"odd"'*) level='"other"'; say success null ;;
+    *'"model":"plain"'*) exit 1 ;;
+    *get_settings*) {settings} ;;
+  esac
+done
+"#
+            )
+        };
+        let known = r#"say success "{\"applied\":{\"effort\":$level}}""#;
+        for (settings, expected) in [
+            (known, [Some("medium"), None, Some("high"), None]),
+            ("say error null", [None; 4]),
+            ("exit 1", [None; 4]),
+        ] {
+            std::fs::write(&exe, script(settings))?;
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755))?;
+            let models = discover(Provider::Claude, &exe, &mut vec![], || false)?;
+            let found: Vec<_> = models.iter().map(|m| m.default_effort.as_deref()).collect();
+            assert_eq!(found, expected, "{settings}");
+        }
+        Ok(())
+    }
     #[test]
     #[ignore = "Uses installed provider CLIs for catalogue discovery only"]
     fn installed_catalogues() -> Result<()> {
@@ -586,6 +660,9 @@ mod tests {
             let models = discover(p, &exe, &mut vec![], || false)?;
             assert!(!models.is_empty());
             assert!(models.iter().all(|m| !m.id.is_empty()));
+            // Both name the level that stands behind Default.
+            let mut levels = models.iter().filter(|m| m.efforts.len() > 1);
+            assert!(levels.all(|m| m.default_effort.is_some()), "{models:?}");
             println!("{} · {} models", p.name(), models.len());
         }
         Ok(())

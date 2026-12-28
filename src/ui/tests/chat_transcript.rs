@@ -1560,7 +1560,7 @@ fn the_context_panel_sets_a_limit_and_compacts_on_request() -> Result<()> {
     s.thread_mut(p, false).id = Some("saved".into());
     // A turn at work keeps the request in the queue.
     running(&mut app, &ctx, p, vec![], 5);
-    app.expand_settings = true;
+    egui::Popup::open_id(&ctx, chat::context_id());
     let out = settled(&mut app, &ctx, [790, 570], 0.);
     for limit in [Some(100_000), None] {
         change(&mut app, &ctx, label_pos(&out, "Auto-compact limit"));

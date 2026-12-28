@@ -283,7 +283,7 @@ pub(super) fn shots(
     offer(&mut app, Provider::Codex, "GPT-6.3", &CODEX, Some("medium"));
     offer(&mut app, Provider::Claude, "Haiku", &[], None);
     offer(&mut app, Provider::Claude, "Sonnet", &["high"], None);
-    offer(&mut app, Provider::Claude, "Opus", &CLAUDE, None);
+    offer(&mut app, Provider::Claude, "Opus", &CLAUDE, Some("medium"));
     let picture = media::store(
         &app.store.media,
         image::RgbaImage::from_pixel(420, 240, image::Rgba([225, 232, 240, 255])),
@@ -292,6 +292,9 @@ pub(super) fn shots(
         app.desk.appearance.scheme = scheme;
         for (name, p, model, effort) in [
             ("claude", Provider::Claude, "opus", "xhigh"),
+            ("claude-low", Provider::Claude, "opus", "low"),
+            ("claude-high", Provider::Claude, "opus", "high"),
+            ("claude-max", Provider::Claude, "opus", "max"),
             ("claude-default", Provider::Claude, "opus", ""),
             ("claude-gone", Provider::Claude, "opus", "ultra"),
             ("claude-one", Provider::Claude, "sonnet", "high"),
@@ -309,6 +312,23 @@ pub(super) fn shots(
                 draw(&mut app, &format!("slider-small-{theme}"), [520, 460])?;
             }
         }
+        let s = app.desk.session_mut();
+        s.order.set_primary(Provider::Claude);
+        s.draft.text = "How do the totals add up?".into();
+        for (name, used, compact) in [
+            ("", Some(290_000), None),
+            ("-new", None, None),
+            ("-full", Some(940_000), Some(800_000)),
+        ] {
+            let s = app.desk.session_mut();
+            let limit = used.map(|_| 1_000_000);
+            s.threads[0].usage = model::Usage { used, limit };
+            s.threads[0].id = used.map(|_| "one".into());
+            s.order.profiles[0].compact = compact;
+            egui::Popup::open_id(ctx, chat::context_id());
+            draw(&mut app, &format!("slider-context{name}-{theme}"), SIZE)?;
+        }
+        app.desk.session_mut().draft.text.clear();
         egui::Popup::close_all(ctx);
         app.dialog = Dialog::Appearance;
         draw(&mut app, &format!("slider-sizes-{theme}"), [1100, 1070])?;

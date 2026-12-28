@@ -426,7 +426,6 @@ pub struct App {
     hide_chat: bool,
     checking_initd: bool,
     initd_check_failed: bool,
-    expand_settings: bool,
 }
 impl App {
     pub fn new(store: Store, mut desk: Desk) -> Self {
@@ -523,7 +522,6 @@ impl App {
             hide_chat: false,
             checking_initd: false,
             initd_check_failed: false,
-            expand_settings: false,
         }
     }
     fn background(&self, ctx: &Context, work: impl FnOnce() -> Message + Send + 'static) {
@@ -1260,7 +1258,7 @@ impl App {
             }
             Command::Context => {
                 self.desk.session_mut().draft.text.clear();
-                self.expand_settings = true;
+                egui::Popup::open_id(ctx, chat::context_id());
                 self.notice.clear();
                 self.changed(ctx);
                 return Ok(());
