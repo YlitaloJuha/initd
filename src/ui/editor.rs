@@ -6,6 +6,7 @@ use egui::{
     vec2,
 };
 use std::borrow::Cow;
+mod controls;
 mod find;
 mod highlight;
 pub(super) mod markdown;
@@ -136,7 +137,6 @@ impl App {
         close |= action == Some(tabs::Action::Close);
         let ask = action == Some(tabs::Action::Ask);
         let mut lookup = None;
-        let mut review = None;
         let Some(i) = ex.active else {
             return;
         };
@@ -157,8 +157,6 @@ impl App {
             );
         }
         let mut save = keys && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::S));
-        let path = rank::listed(&self.desk.session().folders, &doc.path);
-        let parts = path.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>();
         let pages = ex.pages.entry(doc.path.clone()).or_default();
         pages.prepare(doc.text());
         let lang = kind(&doc.path);
@@ -172,238 +170,32 @@ impl App {
         } else {
             pages.inline_caret = None;
         }
-        let mut focus_edit = false;
-        let mut paste_image = false;
-        let wide = ui.available_width() >= 410.;
-        let room_for_outline = ui.available_width() >= 640.;
-        // The default follows the view and available space. An explicit
-        // toggle lasts for this document. Don't parse all pages of a large
-        // file unless the user asks for an outline.
-        let outline_open = |pages: &Pages, ui: &Ui| {
-            pages.outline.unwrap_or_else(|| {
-                room_for_outline
-                    && pages.view != View::Source
-                    && !pages.split
-                    && !pages.multiple()
-                    && markdown::has_outline(ui, doc.text())
-            })
-        };
         let count = pages.lines(doc.text());
         let marks = ex.git_lines.get(&doc.path).filter(|m| {
             (m.added > 0 || m.removed > 0) && !doc.dirty() && !ex.stale.contains(&doc.path)
         });
-        // Keep code legible in a narrow split. The first manual choice
-        // takes precedence across later resizes in this session.
-        let mut wrap = ex.wrap.unwrap_or(ui.available_width() < 440.);
         let status = ex
             .workspace
             .repo_for(&doc.path)
             .and_then(|r| r.status(&doc.path));
-        // Save and Saving… must fit even when the editor is squeezed between
-        // other panes. Keep the same mode selector width before the first edit.
-        let stacked = markdown && ui.available_width() < 320.;
-        let outline_toggle = |ui: &mut Ui, pages: &mut Pages| {
-            let mut visible = outline_open(pages, ui);
-            if theme::toggle(ui, &mut visible, RichText::new("Outline").size(12.))
-                .on_hover_text("Show document headings beside the page")
-                .changed()
-            {
-                pages.outline = Some(visible);
-                pages.table = None;
-            }
+        let bar = controls::Bar {
+            doc,
+            roots: &self.desk.session().folders,
+            markdown,
+            count,
+            marks,
+            status,
+            saving,
         };
-        ui.horizontal_wrapped(|ui| {
-            ui.set_min_height(32.);
-            ui.spacing_mut().item_spacing.x = 5.;
-            ui.add_space(4.);
-            if markdown {
-                ui.horizontal(|ui| {
-                    let compact = ui.available_width() < 440.;
-                    ui.spacing_mut().item_spacing.x = if compact { 2. } else { 5. };
-                    ui.spacing_mut().button_padding = vec2(if compact { 4. } else { 10. }, 4.);
-                    if stacked {
-                        ui.set_max_width((ui.available_width() - 68.).max(1.));
-                    }
-                    if chrome::segments_with_hints(
-                        ui,
-                        &mut pages.view,
-                        &[
-                            (
-                                View::Preview,
-                                "Preview",
-                                "Click text to edit it directly or follow a link".into(),
-                            ),
-                            (View::Write, "Write", "Edit formatted Markdown".into()),
-                            (View::Source, "Source", "Edit Markdown source".into()),
-                        ],
-                    ) {
-                        pages.table = None;
-                        focus_edit = pages.view != View::Preview;
-                        if pages.view == View::Preview {
-                            pages.split = false;
-                        }
-                    }
-                    if !compact {
-                        ui.separator();
-                    }
-                    if !stacked {
-                        outline_toggle(ui, pages);
-                    }
-                    if wide
-                        && theme::toggle(ui, &mut pages.split, RichText::new("Split").size(12.))
-                            .on_hover_text("Show a synchronized preview beside the editor")
-                            .changed()
-                    {
-                        if pages.view == View::Preview {
-                            pages.view = View::Source;
-                        }
-                        pages.table = None;
-                        pages.sync = Default::default();
-                        focus_edit = true;
-                    }
-                    if wide && pages.view != View::Preview && pages.table.is_none() {
-                        paste_image = Icon::Media
-                            .button(ui, 24., false, "Paste image beside this file")
-                            .clicked();
-                    }
-                });
-            } else {
-                // Leave room for actions before laying out path components. A
-                // single wide filename may itself be longer than the pane.
-                let reserve = if saving || doc.dirty() { 200. } else { 146. };
-                let limit = (ui.available_width() - reserve).max(46.);
-                let mut width = 0.;
-                let mut visible = 0;
-                for part in parts.iter().rev() {
-                    let text = ui.painter().layout_no_wrap(
-                        part.to_string(),
-                        FontId::proportional(12.),
-                        colors().fg,
-                    );
-                    let next = width + text.size().x + if visible == 0 { 18. } else { 16. };
-                    if next > limit && visible > 0 {
-                        break;
-                    }
-                    width = next;
-                    visible += 1;
-                }
-                let (mut slot, response) =
-                    ui.allocate_exact_size(vec2(width.min(limit), 24.), egui::Sense::hover());
-                response.on_hover_text(doc.path.display().to_string());
-                for (j, part) in parts.iter().rev().take(visible).rev().enumerate() {
-                    if j > 0 {
-                        Icon::Right.draw(
-                            ui.painter(),
-                            slot.left_center() + vec2(8., 0.),
-                            11.,
-                            colors().faint,
-                        );
-                        slot.min.x += 16.;
-                    }
-                    let last = j + 1 == visible;
-                    if last {
-                        Icon::File.draw(
-                            ui.painter(),
-                            slot.left_center() + vec2(7., 0.),
-                            14.,
-                            colors().muted,
-                        );
-                        slot.min.x += 18.;
-                    }
-                    let ink = if last { colors().fg } else { colors().muted };
-                    chrome::line(ui.painter(), slot, part, FontId::proportional(12.), ink);
-                    if !last {
-                        slot.min.x += ui
-                            .painter()
-                            .layout_no_wrap(part.to_string(), FontId::proportional(12.), ink)
-                            .size()
-                            .x;
-                    }
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(7.);
-                if let Some(status) = status
-                    && (!markdown || ui.available_width() > 137.)
-                {
-                    ui.label(
-                        label(if status == "??" { "U" } else { status })
-                            .color(if status == "??" {
-                                colors().good
-                            } else {
-                                colors().warn
-                            })
-                            .monospace(),
-                    );
-                }
-                let reserved = if saving || doc.dirty() { 124. } else { 60. };
-                let fits = |ui: &Ui, text: &str, padding: f32| {
-                    let font = FontId::proportional(11.5);
-                    let text = ui
-                        .painter()
-                        .layout_no_wrap(text.into(), font, colors().muted);
-                    ui.available_width() > reserved + text.size().x + padding
-                };
-                let lines = format!("{count} lines");
-                if fits(ui, &lines, 0.) {
-                    ui.label(label(lines).size(11.5));
-                }
-                let changed = marks.map(|m| format!("+{} −{}", m.added, m.removed));
-                if let Some(text) = changed.filter(|text| fits(ui, text, 26.)) {
-                    let name = format!("Review changes · {text}");
-                    let button = Button::new(label(text).size(11.5)).frame_when_inactive(false);
-                    if art::named(ui.add(button), &name).clicked() {
-                        review = Some(doc.path.clone());
-                    }
-                }
-                if saving {
-                    ui.label(label("Saving…"));
-                } else if doc.dirty()
-                    && ui
-                        .add(primary("Save"))
-                        .hint("S")
-                        .on_hover_text(shortcut("S"))
-                        .clicked()
-                {
-                    save = true;
-                }
-                if (!markdown
-                    || (!stacked && pages.view == View::Source && ui.available_width() > 55.))
-                    && theme::toggle(ui, &mut wrap, RichText::new("Wrap").size(11.5)).changed()
-                {
-                    ex.wrap = Some(wrap);
-                }
-            });
-        });
-        if markdown {
-            ui.painter().hline(
-                ui.available_rect_before_wrap().x_range(),
-                ui.cursor().top(),
-                Stroke::new(1_f32, colors().edge),
-            );
-        }
-        let show_paste = pages.view != View::Preview && pages.table.is_none();
-        if markdown && !wide && (stacked || show_paste) {
-            ui.horizontal_wrapped(|ui| {
-                ui.add_space(6.);
-                if stacked {
-                    ui.spacing_mut().button_padding.x = 5.;
-                    outline_toggle(ui, pages);
-                }
-                if show_paste {
-                    paste_image = ui.button("Paste image").clicked();
-                }
-                if stacked
-                    && pages.view == View::Source
-                    && theme::toggle(ui, &mut wrap, RichText::new("Wrap").size(11.5)).changed()
-                {
-                    ex.wrap = Some(wrap);
-                }
-                if pages.split && show_paste {
-                    ui.label(label("Widen for split preview"));
-                }
-            });
-        }
+        let wide = ui.available_width() >= controls::SPLIT_AT;
+        let controls::Actions {
+            mut focus_edit,
+            mut paste_image,
+            save: pressed,
+            review,
+            mut wrap,
+        } = bar.show(ui, pages, &mut ex.wrap);
+        save |= pressed;
         if saving || save {
             ex.close_dirty = None;
             close = false;
@@ -432,7 +224,7 @@ impl App {
         }
         let mut preview_jump = None;
         let (mut document, selected) =
-            if markdown && pages.table.is_none() && outline_open(pages, ui) {
+            if markdown && pages.table.is_none() && controls::show_outline(ui, pages, doc.text()) {
                 markdown::outline(ui, (self.desk.active, &doc.path), doc.text())
             } else {
                 (None, None)
