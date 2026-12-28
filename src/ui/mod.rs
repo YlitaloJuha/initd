@@ -847,12 +847,7 @@ impl App {
             match m {
                 Message::Trees(result) => self.tree_result(ctx, result),
                 Message::Kept(from, result) => self.kept(ctx, &from, result),
-                Message::Plugins(p, event) => {
-                    if matches!(event, plugins::Event::SignedIn(Ok(()))) {
-                        self.forget_connectors(p);
-                    }
-                    self.plugin_event(ctx, p, event)
-                }
+                Message::Plugins(p, event) => self.plugin_event(ctx, p, event),
                 Message::Glanced(id, folders, glance, pause) => {
                     self.glanced(ctx, (id, folders), *glance, pause)
                 }

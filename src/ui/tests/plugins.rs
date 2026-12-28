@@ -836,6 +836,11 @@ fn sign_in_stands_on_the_row_that_needs_it() -> Result<()> {
             wait_while(&mut app, &ctx, |app| app.plugins.waiting_for_page());
             let out = look(&mut app, &ctx);
             label_pos(&out, "Sign in to notes at sign-in.example in your browser.");
+            assert!(!named(&out, &sign_in));
+            assert!(named(
+                &out,
+                &format!("Notes · {} · On · Signing in…", p.name())
+            ));
             if finish {
                 f.finish_sign_in(p);
                 wait_while(&mut app, &ctx, |app| app.plugins.busy());
@@ -846,6 +851,67 @@ fn sign_in_stands_on_the_row_that_needs_it() -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn a_cancelled_sign_in_cannot_open_a_page_or_finish_its_replacement() -> Result<()> {
+    use crate::ui::plugins::Event;
+    let (f, _dir, mut app, ctx) = opened(|dir| state(dir, &[("notes@directory", true)]))?;
+    let p = Provider::Claude;
+    let start = |app: &mut App| {
+        let out = look(app, &ctx);
+        let button = node(&out, "Sign in · Notes · Claude").unwrap();
+        let (tx, rx) = mpsc::channel();
+        let original = std::mem::replace(&mut app.tx, tx);
+        click(app, &ctx, SIZE, button);
+        app.tx = original;
+        rx
+    };
+    // The CLI has already queued the page and its answer when Cancel is
+    // pressed. Deliver them after another attempt at the very same server.
+    let old = start(&mut app);
+    let receive = |rx: &Receiver<Message>, app: &App| -> Result<Message> {
+        loop {
+            match rx.recv_timeout(Duration::from_secs(10))? {
+                event @ Message::Plugins(_, Event::SignInPage(..) | Event::SignedIn(..)) => {
+                    return Ok(event);
+                }
+                other => app.tx.send(other)?,
+            }
+        }
+    };
+    let page = receive(&old, &app)?;
+    assert!(matches!(page, Message::Plugins(_, Event::SignInPage(..))));
+    f.finish_sign_in(p);
+    let done = receive(&old, &app)?;
+    assert!(matches!(done, Message::Plugins(_, Event::SignedIn(..))));
+    press(&mut app, &ctx, "Cancel");
+    std::fs::remove_file(f.path().join("claude-signed-in"))?;
+    let current = start(&mut app);
+    assert!(app.plugins.waiting_for_page());
+    app.desk.session_mut().connectors[p as usize] = Some(vec![]);
+    app.tx.send(page)?;
+    app.messages(&ctx);
+    assert!(
+        app.plugins.waiting_for_page(),
+        "accepted the cancelled page"
+    );
+    app.tx.send(done)?;
+    app.messages(&ctx);
+    assert!(app.plugins.waiting_for_page(), "finished the new attempt");
+    assert!(app.desk.session().connectors[p as usize].is_some());
+    app.tx.send(receive(&current, &app)?)?;
+    app.messages(&ctx);
+    label_pos(
+        &look(&mut app, &ctx),
+        "Sign in to notes at sign-in.example in your browser.",
+    );
+    f.finish_sign_in(p);
+    app.tx.send(receive(&current, &app)?)?;
+    wait_while(&mut app, &ctx, |app| app.plugins.busy());
+    assert!(app.desk.session().connectors[p as usize].is_none());
+    assert!(!named(&look(&mut app, &ctx), "Sign in · Notes · Claude"));
     Ok(())
 }
 

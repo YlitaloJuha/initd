@@ -530,7 +530,12 @@ fn a_sign_in_or_sign_out_forgets_the_connectors_of_that_provider() -> Result<()>
     // The same after signing in to one server, but not when that failed.
     app.desk.session_mut().connectors = known;
     for (result, cleared) in [(Err("No answer".to_owned()), false), (Ok(()), true)] {
-        let event = crate::ui::plugins::Event::SignedIn(result);
+        let server = crate::plugins::Server {
+            name: "github".into(),
+            plugin: None,
+        };
+        let stop = app.plugins.begin_sign_in(Provider::Codex, server).unwrap();
+        let event = crate::ui::plugins::Event::SignedIn(stop, result);
         app.tx.send(Message::Plugins(Provider::Codex, event))?;
         app.messages(&ctx);
         assert_eq!(hidden(&app), [false, cleared]);

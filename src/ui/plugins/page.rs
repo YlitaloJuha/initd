@@ -466,9 +466,13 @@ impl View {
         }
         if !state.enabled {
             right.status = "Off";
-        } else if side.waiting(plugin).is_some() {
+        } else if let Some(server) = side.waiting(plugin) {
+            if self.signing_in_to(p, server) {
+                right.status = "Signing in…";
+                return right;
+            }
             (right.status, right.warn) = ("Sign-in needed", true);
-            if update.is_none() {
+            if update.is_none() && self.sign_in.is_none() {
                 right.button = Some(("Sign in".into(), false));
             }
         }
@@ -562,14 +566,17 @@ impl View {
         }
     }
 
+    fn signing_in_to(&self, p: Provider, server: &Server) -> bool {
+        self.sign_in
+            .as_ref()
+            .is_some_and(|now| now.provider == p && now.server == *server)
+    }
+
     /// A server or connector that belongs to no plugin in the list.
     fn server(&self, ui: &mut Ui, p: Provider, server: &Server, act: &mut Option<Act>) {
         let name = server.label().trim_start_matches("claude.ai ");
         let connector = server.connector();
-        let waiting = self
-            .sign_in
-            .as_ref()
-            .is_some_and(|now| now.provider == p && now.server == *server);
+        let waiting = self.signing_in_to(p, server);
         let right = Right {
             status: if waiting {
                 "Signing in…"
@@ -590,7 +597,7 @@ impl View {
             } else {
                 "MCP server"
             },
-            said: format!("{name} · {} · Sign-in needed", p.name()),
+            said: format!("{name} · {} · {}", p.name(), right.status),
             dot: Some(colors().warn),
             place: p,
             first: first(ui),

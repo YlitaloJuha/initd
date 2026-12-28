@@ -31,8 +31,8 @@ pub(super) enum Event {
     Servers(Reply<Vec<Server>>),
     Details(u64, Reply<Arc<Details>>),
     Changed(Change, Reply<(Outcome, Vec<Plugin>)>),
-    SignInPage(String),
-    SignedIn(Reply<()>),
+    SignInPage(Arc<AtomicBool>, String),
+    SignedIn(Arc<AtomicBool>, Reply<()>),
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -231,6 +231,13 @@ struct SignIn {
     page: Option<String>,
     stop: Arc<AtomicBool>,
 }
+impl SignIn {
+    // The CLI can queue a reply just before Cancel. The same provider
+    // and server can have a new attempt by the time the window reads it.
+    fn matches(&self, p: Provider, stop: &Arc<AtomicBool>) -> bool {
+        self.provider == p && Arc::ptr_eq(&self.stop, stop)
+    }
+}
 impl Drop for SignIn {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
@@ -290,6 +297,24 @@ fn mark(ui: &mut Ui, p: Provider) {
 }
 
 impl View {
+    pub(super) fn begin_sign_in(
+        &mut self,
+        provider: Provider,
+        server: Server,
+    ) -> Option<Arc<AtomicBool>> {
+        if self.sign_in.is_some() {
+            return None;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        self.sign_in = Some(SignIn {
+            provider,
+            server,
+            page: None,
+            stop: stop.clone(),
+        });
+        Some(stop)
+    }
+
     pub(super) fn changing(&self) -> bool {
         BOTH.into_iter().any(|p| self.changes(p))
     }
@@ -866,30 +891,19 @@ impl App {
     }
 
     fn sign_in_to(&mut self, p: Provider, server: Server, ctx: &Context) {
-        if self.plugins.sign_in.is_some() {
-            return;
-        }
-        let stop = Arc::new(AtomicBool::new(false));
         let name = server.name.clone();
-        self.plugins.sign_in = Some(SignIn {
-            provider: p,
-            server,
-            page: None,
-            stop: stop.clone(),
-        });
+        let Some(stop) = self.plugins.begin_sign_in(p, server) else {
+            return;
+        };
         let (tx, repaint) = (self.tx.clone(), ctx.clone());
         self.plugin_work(ctx, p, move |info| {
             let result = crate::plugins::sign_in(p, info, &name, &stop, |page| {
                 if !stop.load(Ordering::Acquire) {
-                    let _ = tx.send(Message::Plugins(p, Event::SignInPage(page)));
+                    let _ = tx.send(Message::Plugins(p, Event::SignInPage(stop.clone(), page)));
                     repaint.request_repaint();
                 }
             });
-            Event::SignedIn(if stop.load(Ordering::Acquire) {
-                Err(String::new())
-            } else {
-                result.map_err(|e| told(&e))
-            })
+            Event::SignedIn(stop, result.map_err(|e| told(&e)))
         });
     }
 
@@ -1127,22 +1141,24 @@ impl App {
                 }
                 return;
             }
-            Event::SignInPage(page) => {
-                if let Some(now) = &mut view.sign_in {
+            Event::SignInPage(stop, page) => {
+                if let Some(now) = &mut view.sign_in
+                    && now.matches(p, &stop)
+                {
                     ctx.open_url(egui::OpenUrl::new_tab(&page));
                     now.page = Some(page);
                 }
                 return;
             }
-            Event::SignedIn(result) => {
-                if result == Err(String::new()) {
-                    return; // Cancelled, and another one may be on its way.
-                }
-                let name = view.sign_in.take().map(|now| now.server.label().to_owned());
-                let name = name.unwrap_or_default();
+            Event::SignedIn(stop, result) => {
+                let Some(now) = view.sign_in.take_if(|now| now.matches(p, &stop)) else {
+                    return;
+                };
+                let name = now.server.label();
                 match result {
                     Ok(()) => {
-                        side.servers.retain(|server| server.label() != name);
+                        side.servers.retain(|server| server != &now.server);
+                        self.forget_connectors(p);
                         if !shown {
                             self.notice = format!("Signed in to {name}.");
                         }
