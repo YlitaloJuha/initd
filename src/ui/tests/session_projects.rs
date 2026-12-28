@@ -773,11 +773,14 @@ fn plus_reviews_overlap_and_reuses_worktree_settings_without_reusing_checkout() 
         assert!(paths.insert(s.folders[0].clone()));
         assert_eq!(app.desk.session_templates[0].folders[0], source);
     }
-    assert!(
-        workspace::trees::list(&profile)?
-            .iter()
-            .all(|t| t.branch.contains("-fix-sidebar-"))
-    );
+    let trees = workspace::trees::list(&profile)?;
+    assert_eq!(trees.len(), paths.len());
+    for tree in trees {
+        assert!(paths.remove(&tree.path), "unexpected checkout {tree:?}");
+        assert_eq!(tree.source, source);
+        assert!(tree.branch.contains("-fix-sidebar-"));
+        tree.verify()?;
+    }
     Ok(())
 }
 
