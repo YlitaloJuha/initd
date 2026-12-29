@@ -362,8 +362,9 @@ struct Running {
     frames: BTreeSet<String>,
     /// The pointer is at the control, and the page knows which one that was.
     aimed: bool,
-    /// What was read, until it is sure that the agent still gets it.
-    read: Option<Reply<String>>,
+    /// What was read, until it is sure that the agent still gets it, and what the page
+    /// had then.
+    read: Option<(Seen, Reply<String>)>,
     step: Step,
 }
 impl Running {
@@ -1073,7 +1074,12 @@ impl Browser {
             )),
             _ => Err(format!("Nothing was done.\n{}", told.unwrap_or_else(|e| e))),
         };
-        self.finished(run.request, &run.agent, result);
+        if self.verdict(&run) == Verdict::Allow {
+            self.finished(run.request, &run.agent, result);
+        } else {
+            // Where the page wanted to go is the page's own text too.
+            run.request.reply(result);
+        }
     }
     /// Answers a dialog for an agent.
     fn answer_for(&mut self, request: Request, agent: Agent) {
@@ -1328,7 +1334,7 @@ impl Browser {
                  screenshot of it. Use inspect."
             ));
         }
-        let again = matches!(run.step, Step::CheckAgain(..));
+        let again = matches!(run.step, Step::CheckAgain(..)) || run.read.is_some();
         let named = run.approved.as_ref().map(|yes| &yes.frames);
         let new = self.frames_of_others(&run.agent).into_iter().any(|frame| {
             !named.is_some_and(|named| named.contains(&frame))
@@ -1346,7 +1352,7 @@ impl Browser {
             return;
         };
         let picture = matches!(run.request.action, Task::Screenshot);
-        let foreign = result.as_ref().is_ok_and(|seen| seen.foreign);
+        let seen = result.as_ref().copied().unwrap_or_default();
         let verdict = self.verdict(&run);
         let refusal = match result {
             Err(e) => Some(e),
@@ -1383,7 +1389,7 @@ impl Browser {
         }
         match std::mem::replace(&mut run.step, Step::Act) {
             Step::Check(_) => run.frames = self.framed.clone(),
-            Step::CheckAgain(_, result) => run.read = Some(result),
+            Step::CheckAgain(_, result) => run.read = Some((seen, result)),
             _ => return,
         }
         let need = self.need(&run.request.action).0;
@@ -1392,11 +1398,13 @@ impl Browser {
         let next = match verdict {
             Verdict::Refuse(reason) => return run.request.reply(Err(reason)),
             Verdict::Allow if sure => match run.read.take() {
-                Some(result) => return self.hand_over(run, result),
+                Some((_, result)) => return self.hand_over(run, result),
                 None if self.goes_there(&run) => Step::Aim(Instant::now()),
                 None => Step::Act,
             },
-            _ if picture && foreign && !self.frames_of_others(&run.agent).is_empty() => Step::ask(),
+            _ if picture && seen.foreign && !self.frames_of_others(&run.agent).is_empty() => {
+                Step::ask()
+            }
             // Also before the user is asked again. What was read goes no further then.
             _ => Step::Probe(Instant::now()),
         };
@@ -1577,10 +1585,18 @@ impl Browser {
             (
                 Step::Probed(Ok(ref found)),
                 Task::Inspect | Task::Screenshot | Task::Scroll { .. },
-            ) if found["guarded"] == false && verdict == Verdict::Allow => match run.read.take() {
-                Some(result) => self.hand_over(run, result),
-                None => self.start(run, Step::Act),
-            },
+            ) if found["guarded"] == false && verdict == Verdict::Allow => {
+                // A site in a frame can have been removed or closed during this last look.
+                let refusal = run.read.as_ref().and_then(|(seen, _)| {
+                    let closed = self.may_touch().err().map(|reason| reason.to_string());
+                    closed.or_else(|| self.no_picture(&run, *seen))
+                });
+                match (refusal, run.read.take()) {
+                    (Some(reason), _) => run.request.reply(Err(reason)),
+                    (None, Some((_, result))) => self.hand_over(run, result),
+                    (None, None) => self.start(run, Step::Act),
+                }
+            }
             // Without a clear answer the user is asked.
             _ => {
                 let verdict = run.agent.decide(need, &address, true);

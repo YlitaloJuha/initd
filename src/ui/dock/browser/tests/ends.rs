@@ -299,10 +299,9 @@ fn a_dialog_of_the_page_reaches_only_an_agent_that_may_still_read() {
 #[test]
 fn an_agent_hears_only_that_a_click_is_done_once_it_may_not_click() {
     let click = every_action().remove(3);
-    for (provider, end) in MODES
-        .into_iter()
-        .flat_map(|p| [End::Nothing, End::Reads, End::Never].map(|end| (p, end)))
-    {
+    let ends = [End::Nothing, End::Asks, End::Reads, End::Never];
+    let ways = MODES.into_iter().flat_map(|p| ends.map(|end| (p, end)));
+    for ((provider, end), dialog) in ways.flat_map(|way| [(way, false), (way, true)]) {
         let mut way = Way::on("https://ends-after-click.test/", provider);
         let asked = way.begin(&click, By::Once);
         way.go_on();
@@ -311,10 +310,21 @@ fn an_agent_hears_only_that_a_click_is_done_once_it_may_not_click() {
         let to = "https://ends-elsewhere.test/words";
         way.tab.send(Event::Stopped(to.into()));
         way.end(end);
+        if dialog {
+            way.tab.send(Event::Dialog(native::Dialog {
+                id: 1,
+                ask: Ask::Confirm,
+                text: "Leave?".into(),
+                from: "https://ends-after-click.test/".into(),
+                again: false,
+            }));
+        }
         way.run_out();
         let answer = asked.answer().unwrap();
-        assert!(answer.contains("clicked"));
-        assert_eq!(answer.contains(to), end == End::Nothing, "{end:?}");
+        assert!(answer.contains(if dialog { "Do not repeat" } else { "clicked" }));
+        // Their yes to this click counts in a mode that asks.
+        let allowed = matches!(end, End::Nothing | End::Asks);
+        assert_eq!(answer.contains(to), allowed, "{end:?} {dialog}");
     }
 }
 
@@ -384,6 +394,46 @@ fn what_was_read_goes_nowhere_if_the_last_look_fails() {
             }
             assert_eq!(way.tab.step(), "none");
         }
+    }
+}
+
+/// The last look for a card number, with a site in a frame that ends meanwhile.
+#[cfg(not(windows))]
+#[test]
+fn a_picture_goes_nowhere_if_a_frame_in_it_ends_during_the_last_look() {
+    let other = "https://ends-last-frame.test/";
+    for (provider, how) in MODES.into_iter().flat_map(|p| (0..3).map(move |n| (p, n))) {
+        let mut way = Way::on("https://ends-around-last.test/", provider);
+        let (session, provider) = (way.tab.session.clone(), way.tab.provider);
+        access::allow(&session, provider, Place::of(other).unwrap());
+        way.tab.send(Event::Framed(format!("{other}page")));
+        let asked = way.begin(&Task::Screenshot, By::Site);
+        for step in ["check", "probe", "act", "check again"] {
+            assert_eq!(way.tab.step(), step);
+            if step.starts_with("check") {
+                way.tab.check("4");
+                way.tab.tend();
+            } else {
+                way.go_on();
+            }
+        }
+        assert!(way.tab.step() == "probe" && asked.waiting());
+        match how {
+            0 => {}
+            1 => {
+                let given = access::given(&session).into_iter();
+                let place = Place::of(other);
+                let frame = |a: &access::Answer| Some(&a.place) == place.as_ref();
+                access::remove(&given.clone().find(frame).unwrap());
+            }
+            _ => shared::lock(site(other), false),
+        }
+        way.run_out();
+        let answer = asked.answer();
+        assert_eq!(answer.is_ok(), how == 0, "{how} {answer:?}");
+        assert!(how == 0 || !tells(&answer.unwrap_err()));
+        shared::let_in_again(&site(other), false);
+        access::end_session(&session);
     }
 }
 
