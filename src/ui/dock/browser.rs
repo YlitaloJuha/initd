@@ -1435,7 +1435,10 @@ impl Browser {
             if picture {
                 return text;
             }
-            if let Some(to) = self.stopped.take() {
+            // The site can be closed by a password since. Then this is part of what is closed.
+            if let Some(to) = self.stopped.take()
+                && self.closed().is_none()
+            {
                 text = format!("{text}\n{}", stopped_note(&to));
             }
             // The page works on behind these, and only the user can answer them.

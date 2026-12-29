@@ -22,6 +22,8 @@ enum End {
     Never,
     /// The user fills in a card number.
     Card,
+    /// A password is entered on the site, in this tab or another one.
+    Closed,
 }
 const ENDS: [End; 6] = [
     End::Nothing,
@@ -99,6 +101,7 @@ impl Way {
             End::Reads => self.tab.modes[1] = self.modes[2],
             End::Never => self.tab.modes[1] = self.modes[3],
             End::Card => self.card = true,
+            End::Closed => shared::lock(site(self.address), false),
         }
         // The next frame, before the page says anything more.
         self.tab.tend();
@@ -299,10 +302,12 @@ fn a_dialog_of_the_page_reaches_only_an_agent_that_may_still_read() {
 #[test]
 fn an_agent_hears_only_that_a_click_is_done_once_it_may_not_click() {
     let click = every_action().remove(3);
-    let ends = [End::Nothing, End::Asks, End::Reads, End::Never];
+    let ends = [End::Nothing, End::Asks, End::Reads, End::Never, End::Closed];
     let ways = MODES.into_iter().flat_map(|p| ends.map(|end| (p, end)));
     for ((provider, end), dialog) in ways.flat_map(|way| [(way, false), (way, true)]) {
+        // All tabs share the list of closed sites, and it is closed only at the end.
         let mut way = Way::on("https://ends-after-click.test/", provider);
+        shared::let_in_again(&site(way.address), false);
         let asked = way.begin(&click, By::Once);
         way.go_on();
         way.tab.script(json!({"clicked":true}));
