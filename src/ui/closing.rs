@@ -12,7 +12,8 @@ pub(super) fn keep_edits(raw_input: &mut egui::RawInput) {
                 | egui::Event::Cut
                 | egui::Event::Ime(_)
                 | egui::Event::Key {
-                    key: Key::Backspace | Key::Delete,
+                    // Z and Y undo and redo. As letters they come as text.
+                    key: Key::Backspace | Key::Delete | Key::Z | Key::Y,
                     pressed: true,
                     ..
                 }

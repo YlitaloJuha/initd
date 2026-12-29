@@ -152,3 +152,25 @@ fn an_edit_right_before_the_close_is_asked_about() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn quitting_asks_about_an_edit_that_came_back_in_the_last_frame() -> Result<()> {
+    for (os, held, redo) in systems() {
+        let mut window = Window::new(os, held)?;
+        window.send(typed("new "));
+        window.send(vec![key_with(Key::Z, true, held)]);
+        assert_eq!(window.text(), Some("old"));
+        super::keys::close_with(&mut window.app, &window.ctx, vec![redo]);
+        assert_eq!(window.text(), Some("new old"), "{os:?}");
+        assert!(!window.app.ready_to_close && window.app.dialog == Dialog::Closing);
+        // Nothing is left to ask about once it is undone in the same way.
+        window.app.dialog = Dialog::None;
+        window.send(vec![]);
+        window.send(vec![]);
+        let undo = key_with(Key::Z, true, held);
+        super::keys::close_with(&mut window.app, &window.ctx, vec![undo]);
+        assert_eq!(window.text(), Some("old"), "{os:?}");
+        assert!(window.app.ready_to_close);
+    }
+    Ok(())
+}
