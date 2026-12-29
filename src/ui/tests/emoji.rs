@@ -116,6 +116,31 @@ fn a_sequence_falls_back_to_parts_without_boxes_or_stray_marks() -> Result<()> {
     Ok(())
 }
 
+/// The bundled text fonts hold little more than Latin. The system has the rest.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn other_letters_and_signs_come_from_the_fonts_of_the_system() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    render(&mut app, &ctx, SIZE, 0.);
+    let width = |text: &str, family| laid_out(&ctx, text, family).size().x;
+    for text in ["Важно", "Σημαντικό"] {
+        let (plain, strong) = (width(text, FontFamily::Proportional), width(text, bold()));
+        assert!((plain - strong).abs() > 0.5, "{text} {plain} {strong}");
+    }
+    // Signs that test runners print keep the columns of their output.
+    let cell = width("x", FontFamily::Monospace);
+    let signs = if cfg!(windows) {
+        "■│"
+    } else {
+        "✔✖☑★"
+    };
+    for sign in signs.chars() {
+        let wide = width(&sign.to_string(), FontFamily::Monospace);
+        assert!((wide - cell).abs() < 0.5, "{sign} {wide} {cell}");
+    }
+    Ok(())
+}
+
 #[test]
 fn selected_emoji_are_copied_and_quoted_as_they_were_written() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;

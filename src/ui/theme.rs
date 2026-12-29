@@ -158,6 +158,8 @@ pub fn bold() -> egui::FontFamily {
     egui::FontFamily::Name("title".into())
 }
 
+const EMOJI: &str = "NotoEmoji-Regular";
+
 type SystemFont = (&'static str, egui::FontFamily, egui::FontData);
 
 /// The system's own fonts, read once and kept until initd closes. egui copies
@@ -219,7 +221,7 @@ fn fonts(ctx: &Context) {
             &both,
         ),
         (
-            "NotoEmoji-Regular",
+            EMOJI,
             include_bytes!("../../assets/fonts/NotoEmoji-Regular.ttf").as_slice(),
             0.81,
             &both,
@@ -244,12 +246,19 @@ fn fonts(ctx: &Context) {
     }
     defs.families
         .insert(bold(), defs.families[&Proportional].clone());
-    // Let bundled fallbacks draw combining marks consistently. In particular
-    // Segoe UI places a keycap beside its digit instead of around it.
+    // Keep local fallbacks for letters and symbols missing from the primary fonts.
     for (name, family, font) in system_fonts() {
         defs.font_data.insert((*name).into(), font.clone().into());
         let names = defs.families.entry(family.clone()).or_default();
-        names.push((*name).into());
+        names.insert(0, (*name).into());
+    }
+    // Segoe UI places a keycap beside its digit instead of around it.
+    if cfg!(windows) {
+        for family in [Proportional, bold()] {
+            let names = defs.families.get_mut(&family).unwrap();
+            names.retain(|name| name != EMOJI);
+            names.insert(0, EMOJI.into());
+        }
     }
     // Keep platform fallback glyphs for names, paths and non-Latin scripts.
     // Inter is bundled so Windows and macOS measure each control consistently.
