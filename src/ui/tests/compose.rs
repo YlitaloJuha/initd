@@ -407,7 +407,17 @@ fn what_is_typed_right_before_a_click_on_send_goes_along() -> Result<()> {
             primary(to, true),
             primary(to, false),
         ];
-        send(&mut app, &ctx, [vec![typed], click.into()].concat());
+        // The pointer goes on while the slow frame is drawn that hears the text.
+        let time = ctx.input(|i| i.time) + 0.2;
+        let text = [vec![typed], click.into()].concat();
+        frame(&mut app, &ctx, SIZE, time, text);
+        frame(
+            &mut app,
+            &ctx,
+            SIZE,
+            time + 0.1,
+            hover(to - egui::vec2(10., 60.)),
+        );
         send(&mut app, &ctx, vec![]);
         assert!(draft(&app).is_empty(), "{}", app.notice);
         assert_eq!(app.desk.session().history[0].body, "Delete the folder old");
@@ -417,7 +427,7 @@ fn what_is_typed_right_before_a_click_on_send_goes_along() -> Result<()> {
 
 /// A slow frame can end between the press and the end of a drag.
 #[test]
-fn a_drag_right_after_typing_still_selects_elsewhere() -> Result<()> {
+fn a_drag_right_after_typing_selects_the_same_text() -> Result<()> {
     let (_dir, mut app, ctx) = find::opened(&[("a.txt", "alpha beta gamma")])?;
     app.focus_prompt = true;
     let mut out = Default::default();
@@ -430,6 +440,7 @@ fn a_drag_right_after_typing_still_selects_elsewhere() -> Result<()> {
         [typed("b"), hover(from), vec![primary(from, true)]].concat(),
         [hover(to), vec![primary(to, false)]].concat(),
         vec![],
+        vec![],
         typed("X"),
         vec![],
     ] {
@@ -437,7 +448,7 @@ fn a_drag_right_after_typing_still_selects_elsewhere() -> Result<()> {
         frame(&mut app, &ctx, SIZE, time, events);
     }
     assert_eq!(draft(&app), "b");
-    assert!(app.explorer[&0].docs[0].text().contains('X'));
+    assert_eq!(app.explorer[&0].docs[0].text(), "alpha beXma");
     Ok(())
 }
 

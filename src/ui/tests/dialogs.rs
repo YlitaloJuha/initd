@@ -991,6 +991,43 @@ pub(super) fn last(name: &str) -> usize {
     )
 }
 
+/// The frame that shows the question takes a second. What comes meanwhile is not for it, also if
+/// it waits for one frame more.
+#[test]
+fn no_click_from_before_a_question_was_seen_answers_it() -> Result<()> {
+    for (keys, clicks) in [("", 1), ("", 2), ("b", 1), ("b", 2)] {
+        let (_dir, mut app, ctx) = find::opened(&[("a.txt", "old")])?;
+        ctx.enable_accesskit();
+        app.explorer.get_mut(&0).unwrap().docs[0].edit(|text| text.push('!'));
+        rest(&mut app, &ctx);
+        app.dialog = Dialog::Closing;
+        let out = next(&mut app, &ctx, vec![]);
+        let to = label_pos(&out, "Discard unsaved edits and close");
+        let click = (0..clicks).flat_map(|_| [true, false].map(|down| primary(to, down)));
+        let keys = if keys.is_empty() { vec![] } else { typed(keys) };
+        let time = ctx.input(|i| i.time) + 1.;
+        frame(
+            &mut app,
+            &ctx,
+            SIZE,
+            time,
+            [keys, hover(to), click.collect()].concat(),
+        );
+        rest(&mut app, &ctx);
+        assert!(app.dialog == Dialog::Closing && !app.ready_to_close);
+        // The next one is a click like any other.
+        next(
+            &mut app,
+            &ctx,
+            [hover(to), vec![primary(to, true)]].concat(),
+        );
+        next(&mut app, &ctx, vec![primary(to, false)]);
+        rest(&mut app, &ctx);
+        assert!(app.ready_to_close);
+    }
+    Ok(())
+}
+
 /// The answer to a dialog has its own frame, and what was typed before it comes first.
 #[test]
 fn what_is_typed_right_before_a_click_in_a_dialog_counts() -> Result<()> {

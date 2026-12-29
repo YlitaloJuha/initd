@@ -124,30 +124,40 @@ fn next_one(app: &mut App, ctx: &Context, p: Provider) -> FullOutput {
 #[test]
 fn a_press_too_early_never_answers_a_request() -> Result<()> {
     type Make = fn(u64) -> Request;
-    for (n, next, press, release, typed) in [
+    for (n, next, press, release, key) in [
         // For longer than the pause, but not for what egui calls a long press.
-        (0, approval as Make, 0.1, 0.5, false),
-        (1, approval, 0.35, 0.1, false),
+        (0, approval as Make, 0.1, 0.5, ""),
+        (1, approval, 0.35, 0.1, ""),
         // The frame that shows it takes a second, and the press waits for its end.
-        (2, approval, 1., 0.01, false),
-        (3, higher, 1., 0.01, false),
-        (4, higher, 1., 0., false),
+        (2, approval, 1., 0.01, ""),
+        (3, higher, 1., 0.01, ""),
+        (4, higher, 1., 0., ""),
         // Somebody types in the message box meanwhile.
-        (5, approval, 0.1, 0.1, true),
+        (5, approval, 0.1, 0.1, "after the press"),
+        (6, approval, 1., 0.01, "before it"),
+        (7, approval, 1., 0., "before it"),
     ] {
         let (_dir, mut app, ctx) = asked(vec![approval(1), next(2)], vec![])?;
         let button = label_pos(&next_one(&mut app, &ctx, CLAUDE), "Allow once");
         if press < 1. {
             after(&mut app, &ctx, 0.01, vec![]);
         }
-        let keys = if typed { stroke(Key::Space) } else { vec![] };
-        let up = [keys, mouse(button, false)].concat();
+        let typed = |when| {
+            if key == when {
+                stroke(Key::Space)
+            } else {
+                vec![]
+            }
+        };
+        let down = [typed("before it"), mouse(button, true)].concat();
+        let up = [typed("after the press"), mouse(button, false)].concat();
         if release == 0. {
-            after(&mut app, &ctx, press, [mouse(button, true), up].concat());
+            after(&mut app, &ctx, press, [down, up].concat());
         } else {
-            after(&mut app, &ctx, press, mouse(button, true));
+            after(&mut app, &ctx, press, down);
             after(&mut app, &ctx, release, up);
         }
+        after(&mut app, &ctx, 0.01, vec![]);
         assert_eq!(
             requests(&mut app, CLAUDE).len(),
             1,
@@ -157,6 +167,34 @@ fn a_press_too_early_never_answers_a_request() -> Result<()> {
         let out = after(&mut app, &ctx, 0.5, vec![]);
         click(&mut app, &ctx, SIZE, label_pos(&out, "Allow once"));
         assert!(requests(&mut app, CLAUDE).is_empty(), "{n}");
+    }
+    Ok(())
+}
+
+/// In a slow frame the pointer can be on the next button already when the click is heard.
+#[test]
+fn a_click_on_deny_never_allows_what_the_pointer_reaches_after_it() -> Result<()> {
+    use provider::interaction::Reply;
+    for (typed, together) in [(true, false), (true, true), (false, true)] {
+        let (request, answer) = Request::from_initd("cargo test".into(), "note".into(), false);
+        let (_dir, mut app, ctx) = asked(vec![request], vec![])?;
+        let out = after(&mut app, &ctx, 0.5, vec![]);
+        let (deny, allow) = (label_pos(&out, "Deny"), label_pos(&out, "Allow once"));
+        let key = if typed { stroke(Key::Space) } else { vec![] };
+        let click = [key, mouse(deny, true), vec![primary(deny, false)]].concat();
+        if together {
+            after(&mut app, &ctx, 0.5, [click, hover(allow)].concat());
+        } else {
+            after(&mut app, &ctx, 0.3, click);
+            after(&mut app, &ctx, 0.2, hover(allow));
+        }
+        for _ in 0..3 {
+            after(&mut app, &ctx, 0.01, vec![]);
+        }
+        assert!(
+            matches!(answer.answer(), Ok(Some(Reply::Decline))),
+            "{typed}"
+        );
     }
     Ok(())
 }

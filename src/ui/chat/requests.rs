@@ -353,7 +353,7 @@ fn just_changed(ctx: &Context, requests: Vec<Asked>) -> (bool, Vec<Asked>) {
     front.seen = frame;
     // What the frame after it hears came while the first one was drawn, however long that took.
     let recent = |since: f64| now < since + motion::dialog::PAUSE;
-    let moved = frame <= front.frame + 1 || recent(front.since);
+    let moved = motion::dialog::came(ctx).min(frame) <= front.frame + 1 || recent(front.since);
     if pressed {
         // The second click of a double-click can come after the pause. Where the first one came
         // too early, nobody had read the request.

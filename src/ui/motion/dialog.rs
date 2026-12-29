@@ -474,8 +474,10 @@ struct Guard {
     pressed: Option<(f64, Pos2)>,
     /// A button went down on another question, and is still down.
     begun: bool,
-    /// What came after an answer in the same frame, or from a press after something was typed.
+    /// What egui has to hear in a frame of its own, after the rest.
     later: Vec<Event>,
+    /// The frame in which the first of it came, or this one.
+    came: u64,
 }
 
 #[derive(Clone)]
@@ -504,16 +506,25 @@ pub(in crate::ui) fn watch(ctx: &Context, input: &mut RawInput, together: bool) 
     let now = input.time.unwrap_or_else(|| ctx.input(|i| i.time));
     // With the window on its way out there may be no next frame.
     let together = together || input.viewport().close_requested();
+    // One that moved in an earlier frame is a drag for egui already.
+    let origin = ctx.input(|i| {
+        let still = !i.pointer.is_decidedly_dragging();
+        i.pointer.press_origin().filter(|_| still)
+    });
+    let frame = ctx.cumulative_frame_nr();
     with(ctx, |stage| {
         let guard = &mut stage.guard;
-        if std::mem::take(&mut guard.new) {
+        if guard.later.is_empty() {
+            guard.came = frame;
+        }
+        let new = std::mem::take(&mut guard.new);
+        if new {
             guard.clicks = guard.clicks.max(now.next_up());
             if !guard.near {
                 guard.keys = guard.keys.max(now.next_up());
             }
         }
         let mut events = std::mem::take(&mut guard.later);
-        let held = events.len();
         events.append(&mut input.events);
         // One answer in a frame. The next is for what stands there then.
         let answer = events.iter().position(answers).filter(|n| {
@@ -528,10 +539,13 @@ pub(in crate::ui) fn watch(ctx: &Context, input: &mut RawInput, together: bool) 
         let ends = [
             answer.map(|n| n + 1),
             press,
-            drag_end(&events, held).filter(|_| !together),
+            moves_on(&events).filter(|_| !together),
+            up_after_moves(&events, origin).filter(|_| !together),
         ];
         if let Some(end) = ends.into_iter().flatten().min() {
             guard.later = events.split_off(end);
+            // What waits once more still came before anybody saw the question.
+            guard.new |= new;
             ctx.request_repaint();
         }
         events.retain(|event| guard.hears(event, now));
@@ -563,17 +577,39 @@ pub(in crate::ui) fn turned(ctx: &Context) {
     });
 }
 
-/// Where a drag ends that began with a press held back from the last frame. Were both in one
-/// frame, egui would do nothing with it.
-fn drag_end(events: &[Event], held: usize) -> Option<usize> {
-    let button = |event: &Event| match event {
-        Event::PointerButton { pos, pressed, .. } => Some((*pos, *pressed)),
+/// The frame for which the oldest of what this one hears came.
+pub(in crate::ui) fn came(ctx: &Context) -> u64 {
+    with(ctx, |stage| stage.guard.came)
+}
+
+fn button(event: &Event) -> Option<Pos2> {
+    match event {
+        Event::PointerButton { pos, .. } => Some(*pos),
         _ => None,
-    };
-    let (from, down) = events[..held].iter().rev().find_map(button)?;
-    let end = held + events[held..].iter().position(|e| button(e).is_some())?;
-    let (to, _) = button(&events[end])?;
-    (down && from.distance(to) > CLICK).then_some(end)
+    }
+}
+
+/// egui looks for what is under a button where the pointer is at the end of the frame. After a
+/// click on Deny that can be the button beside it.
+fn moves_on(events: &[Event]) -> Option<usize> {
+    let mut from = None;
+    events.iter().position(|event| {
+        let at = match event {
+            Event::PointerMoved(to) => Some(*to),
+            event => button(event),
+        };
+        let far = matches!((from, at), (Some(from), Some(at)) if Pos2::distance(from, at) > CLICK);
+        from = button(event).or(from);
+        far
+    })
+}
+
+/// egui knows of a drag only after a frame in which it moves with the button still down.
+fn up_after_moves(events: &[Event], origin: Option<Pos2>) -> Option<usize> {
+    let from = origin?;
+    let n = events.iter().position(|e| button(e).is_some())?;
+    let far = |e: &Event| matches!(e, Event::PointerMoved(to) if from.distance(*to) > CLICK);
+    events[..n].iter().any(far).then_some(n)
 }
 
 fn presses(event: &Event) -> bool {

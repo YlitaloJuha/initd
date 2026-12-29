@@ -104,6 +104,34 @@ fn the_others_open_a_gap_and_the_prompt_glides_into_it() -> Result<()> {
     Ok(())
 }
 
+/// Slow frames that hear a letter with the press, and then all the rest or all but the drop.
+#[test]
+fn a_prompt_is_dragged_right_after_typing_too() -> Result<()> {
+    for together in [true, false] {
+        let (_dir, mut app, ctx) = waiting("one two three")?;
+        let (from, step) = grip(&mut app, &ctx, "one");
+        app.focus_prompt = true;
+        rest(&mut app, &ctx);
+        let to = from + vec2(0., 2. * step + 6.);
+        let mut way = [hover(from + vec2(0., step)), hover(to)].concat();
+        let mut frames = vec![[typed("b"), hover(from), vec![primary(from, true)]].concat()];
+        if together {
+            way.push(primary(to, false));
+            frames.push(way);
+        } else {
+            frames.extend([way, vec![primary(to, false)]]);
+        }
+        for events in frames {
+            let time = ctx.input(|i| i.time) + 0.2;
+            frame(&mut app, &ctx, SIZE, time, events);
+        }
+        rest(&mut app, &ctx);
+        assert_eq!(queue(&app), "two three one", "{together}");
+        assert_eq!(app.desk.session().draft.text, "b");
+    }
+    Ok(())
+}
+
 #[test]
 fn escape_or_a_drop_beside_the_queue_puts_the_prompt_back() -> Result<()> {
     let (_dir, mut app, ctx) = waiting("one two three")?;
