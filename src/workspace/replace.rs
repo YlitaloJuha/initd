@@ -1,10 +1,8 @@
 //! Replace a regular file without silently breaking aliases or dropping metadata.
 use anyhow::{Context, Error, Result, ensure};
-#[cfg(unix)]
-use std::io;
 use std::{
     fs::{self, File},
-    io::Read,
+    io::{self, Read},
     path::Path,
 };
 use tempfile::{PathPersistError, TempPath};
@@ -35,6 +33,30 @@ pub(crate) fn matches(path: &Path, expected: &[u8]) -> Result<bool> {
         }
     }
     Ok(file.read(&mut buf[..1])? == 0)
+}
+
+/// Whether two files have the same bytes. One can end sooner than its size said.
+pub(super) fn same_bytes(one: &Path, two: &Path) -> io::Result<bool> {
+    let (mut one, mut two) = (File::open(one)?, File::open(two)?);
+    Ok(begins(&mut two, &mut one)? && two.read(&mut [0])? == 0)
+}
+
+/// Whether the first file begins with everything that the second one has.
+fn begins(file: &mut File, with: &mut File) -> io::Result<bool> {
+    let (mut a, mut b) = ([0; 32 * 1024], [0; 32 * 1024]);
+    loop {
+        let n = with.read(&mut a)?;
+        if n == 0 {
+            return Ok(true);
+        }
+        match file.read_exact(&mut b[..n]) {
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(false),
+            result => result?,
+        }
+        if a[..n] != b[..n] {
+            return Ok(false);
+        }
+    }
 }
 
 /// Gives a new file what else belongs to the one that it will replace.
@@ -69,20 +91,111 @@ pub(super) fn copy_attributes(tmp: &File, source: &File, what: u32) -> Result<()
     Ok(())
 }
 
-/// Whether there are access rules to copy. Few files have any.
+/// Access rules beyond the mode, which few files have. From sys/acl.h, which the
+/// libc crate leaves out.
+#[cfg(target_os = "macos")]
+struct Rules(*mut std::ffi::c_void);
+
+#[cfg(target_os = "macos")]
+mod acl {
+    use std::ffi::{c_char, c_int, c_void};
+    pub(super) const EXTENDED: c_int = 0x100;
+    unsafe extern "C" {
+        pub(super) fn acl_get_fd_np(fd: c_int, kind: c_int) -> *mut c_void;
+        pub(super) fn acl_set_fd_np(fd: c_int, rules: *mut c_void, kind: c_int) -> c_int;
+        pub(super) fn acl_to_text(rules: *mut c_void, len: *mut isize) -> *mut c_char;
+        pub(super) fn acl_free(rules: *mut c_void) -> c_int;
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Rules {
+    fn drop(&mut self) {
+        // SAFETY: this owns what the system returned and frees it once.
+        unsafe { acl::acl_free(self.0) };
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Rules {
+    fn of(file: &File) -> io::Result<Option<Self>> {
+        use std::os::fd::AsRawFd;
+        // SAFETY: the descriptor stays open throughout the call.
+        let rules = unsafe { acl::acl_get_fd_np(file.as_raw_fd(), acl::EXTENDED) };
+        if !rules.is_null() {
+            return Ok(Some(Self(rules)));
+        }
+        match io::Error::last_os_error() {
+            e if e.kind() == io::ErrorKind::NotFound || unsupported(&e) => Ok(None),
+            e => Err(e),
+        }
+    }
+
+    fn text(&self) -> io::Result<Vec<u8>> {
+        // SAFETY: the rules are ours, and the text is copied before it is freed.
+        unsafe {
+            let text = acl::acl_to_text(self.0, std::ptr::null_mut());
+            if text.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let copy = std::ffi::CStr::from_ptr(text).to_bytes().to_vec();
+            acl::acl_free(text.cast());
+            Ok(copy)
+        }
+    }
+}
+
+/// Whether there are access rules to copy. What cannot be read may be some.
 #[cfg(target_os = "macos")]
 pub(super) fn has_rules(source: &File) -> bool {
-    use std::{ffi::c_void, os::fd::AsRawFd};
-    // From sys/acl.h, which the libc crate leaves out.
-    const ACL_TYPE_EXTENDED: libc::c_int = 0x100;
-    unsafe extern "C" {
-        fn acl_get_fd_np(fd: libc::c_int, kind: libc::c_int) -> *mut c_void;
-        fn acl_free(rules: *mut c_void) -> libc::c_int;
+    !matches!(Rules::of(source), Ok(None))
+}
+
+/// Gives a file exactly these rules. `fcopyfile` would not tell if the disk has none.
+#[cfg(target_os = "macos")]
+pub(super) fn copy_rules(copy: &File, source: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let Some(rules) = Rules::of(source)? else {
+        return Ok(());
+    };
+    // SAFETY: the descriptor stays open, and the rules are ours.
+    if unsafe { acl::acl_set_fd_np(copy.as_raw_fd(), rules.0, acl::EXTENDED) } != 0 {
+        return Err(io::Error::last_os_error());
     }
-    // SAFETY: the descriptor stays open, and what we get is only freed.
-    unsafe {
-        let rules = acl_get_fd_np(source.as_raw_fd(), ACL_TYPE_EXTENDED);
-        !rules.is_null() && acl_free(rules) == 0
+    let now = Rules::of(copy)?.map(|now| now.text()).transpose()?;
+    if now != Some(rules.text()?) {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    Ok(())
+}
+
+/// Waits for the disk itself.
+#[cfg(unix)]
+pub(super) fn flush(file: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    settle(file.sync_all(), || {
+        // SAFETY: the file stays open throughout the call.
+        match unsafe { libc::fsync(file.as_raw_fd()) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
+    })
+}
+
+/// Network disks cannot do this for a folder. Each file has been handed over to them
+/// before. A disk that tried and failed is another matter.
+#[cfg(unix)]
+pub(super) fn settle(
+    full: io::Result<()>,
+    plain: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    let cannot = |e: &io::Error| unsupported(e) || e.raw_os_error() == Some(libc::ENOTTY);
+    match full {
+        Err(e) if cannot(&e) => match plain() {
+            Err(e) if cannot(&e) => Ok(()),
+            result => result,
+        },
+        result => result,
     }
 }
 
@@ -173,25 +286,127 @@ pub(super) fn unsupported(error: &io::Error) -> bool {
     (error.raw_os_error()).is_some_and(|code| codes.contains(&code))
 }
 
-/// Takes a vacant name with an empty file or folder, which every disk grants only
-/// once, and puts ours over that. A check alone could miss someone else's new file.
+/// For disks without such a rename. Another program can be at the new name as soon as
+/// it exists, so a file never takes the place of another one here: it gets a second name,
+/// or its contents go into a file that only we can have created.
 #[cfg(unix)]
 pub(super) fn take_name(from: &Path, to: &Path) -> io::Result<()> {
-    let folder = from.symlink_metadata()?.is_dir();
-    if folder {
+    if from.symlink_metadata()?.is_dir() {
         fs::create_dir(to)?;
-    } else {
-        File::create_new(to)?;
-    }
-    fs::rename(from, to).inspect_err(|_| {
-        // Give the name back, unless someone else has used it by now.
-        let empty = |m: fs::Metadata| m.is_file() && m.len() == 0;
-        if folder {
+        // A folder replaces only an empty one, and only that is removed again.
+        return fs::rename(from, to).inspect_err(|_| {
             let _ = fs::remove_dir(to);
-        } else if to.symlink_metadata().is_ok_and(empty) {
-            let _ = fs::remove_file(to);
+        });
+    }
+    match fs::hard_link(from, to) {
+        Ok(()) => fs::remove_file(from).inspect_err(|_| {
+            if same_file(from, to).unwrap_or(false) {
+                let _ = fs::remove_file(to);
+            }
+        }),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
+        // FAT has no second names, and each system has its own error for that.
+        Err(_) => copy_name(from, to),
+    }
+}
+
+#[cfg(unix)]
+fn copy_name(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, symlink};
+    let source = from.symlink_metadata()?;
+    let moved = if source.is_symlink() {
+        let target = fs::read_link(from)?;
+        symlink(&target, to)?;
+        dress_link(from, to, &source).and_then(|()| {
+            remove(from, |aside| {
+                let same = fs::read_link(aside)? == target && fs::read_link(to)? == target;
+                ensure!(same, io::Error::from(io::ErrorKind::AlreadyExists));
+                Ok(())
+            })
+        })
+    } else {
+        // What we write goes to the end, so it cannot be over what somebody else wrote.
+        let mut options = File::options();
+        let options = options.read(true).append(true).mode(0o600);
+        fill(&options.create_new(true).open(to)?, from, to, &source)
+    };
+    moved.map_err(|error| {
+        // Take back only what is a part of ours and nothing else.
+        let part = |at: &Path| -> Result<()> {
+            let ours = if source.is_symlink() {
+                fs::read_link(from)? == fs::read_link(at)?
+            } else {
+                at.symlink_metadata()?.is_file()
+                    && begins(&mut File::open(from)?, &mut File::open(at)?)?
+            };
+            ensure!(ours, "Someone else has used this name.");
+            Ok(())
+        };
+        if part(to).is_ok() {
+            let _ = remove(to, part);
         }
+        let kind = error.downcast_ref().map(io::Error::kind);
+        io::Error::new(kind.unwrap_or(io::ErrorKind::Other), format!("{error:#}"))
     })
+}
+
+#[cfg(unix)]
+fn same_file(one: &Path, two: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let (one, two) = (one.symlink_metadata()?, two.symlink_metadata()?);
+    Ok((one.dev(), one.ino()) == (two.dev(), two.ino()))
+}
+
+/// Moves a file into the one that was just created at the new name. The old one goes only
+/// when that is still there with the same contents and nothing else.
+#[cfg(unix)]
+fn fill(mut file: &File, from: &Path, to: &Path, source: &fs::Metadata) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let ours = || -> Result<()> {
+        let (made, there) = (file.metadata()?, to.symlink_metadata()?);
+        ensure!(
+            (made.dev(), made.ino()) == (there.dev(), there.ino()),
+            io::Error::from(io::ErrorKind::AlreadyExists)
+        );
+        Ok(())
+    };
+    let taken = || io::Error::from(io::ErrorKind::AlreadyExists);
+    ours()?;
+    ensure!(file.metadata()?.len() == 0, taken());
+    let mut input = File::open(from)?;
+    io::copy(&mut input, &mut file)?;
+    file.set_modified(source.modified()?)?;
+    file.set_permissions(source.permissions())?;
+    #[cfg(target_os = "macos")]
+    {
+        copy_attributes(file, &input, libc::COPYFILE_XATTR)?;
+        copy_rules(file, &input)?;
+    }
+    flush(file)?;
+    remove(from, |aside| {
+        ensure!(same_bytes(aside, to)?, taken());
+        ours()
+    })
+}
+
+/// Opens a link itself and not what it leads to.
+#[cfg(target_os = "macos")]
+pub(super) fn open_link(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    (File::options().read(true))
+        .custom_flags(libc::O_SYMLINK)
+        .open(path)
+}
+
+#[cfg(unix)]
+fn dress_link(_from: &Path, _to: &Path, _source: &fs::Metadata) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let (original, copy) = (open_link(_from)?, open_link(_to)?);
+        copy.set_modified(_source.modified()?)?;
+        copy_attributes(&copy, &original, libc::COPYFILE_XATTR)?;
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -336,6 +551,130 @@ mod tests {
         let inside = at("folder/inside");
         assert!(take_name(&at("folder"), &inside).is_err() && !inside.exists());
         assert_eq!(names(), 6);
+        Ok(())
+    }
+
+    /// FAT has no second names for a file either, so the contents go into a new one.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_can_be_taken_with_a_copy_that_loses_nothing() -> Result<()> {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        use std::time::{Duration, SystemTime};
+        let dir = tempfile::tempdir()?;
+        let at = |name: &str| dir.path().join(name);
+        let names = || fs::read_dir(dir.path()).unwrap().count();
+        let when = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let body = "text".repeat(20_000);
+        fs::write(at("file"), &body)?;
+        #[cfg(target_os = "macos")]
+        for args in [
+            &["/usr/bin/xattr", "-w", "dev.initd.test", "extra"][..],
+            &["/bin/chmod", "+a", "everyone deny execute"],
+        ] {
+            let mut command = std::process::Command::new(args[0]);
+            assert!(command.args(&args[1..]).arg(at("file")).status()?.success());
+        }
+        fs::set_permissions(at("file"), fs::Permissions::from_mode(0o440))?;
+        File::open(at("file"))?.set_modified(when)?;
+        fs::write(at("none"), "")?;
+        symlink("nowhere", at("link"))?;
+        fs::write(at("taken"), "")?;
+        symlink("nowhere", at("dangling"))?;
+        for from in ["file", "none", "link"] {
+            for to in ["taken", "dangling"] {
+                let error = copy_name(&at(from), &at(to)).unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{from} {to}");
+            }
+            copy_name(&at(from), &at("new"))?;
+            assert!(at(from).symlink_metadata().is_err());
+            fs::rename(at("new"), at(from))?;
+        }
+        assert_eq!(fs::read_to_string(at("file"))?, body);
+        assert_eq!(fs::read_link(at("link"))?, Path::new("nowhere"));
+        let meta = at("file").metadata()?;
+        assert_eq!(meta.permissions().mode() & 0o777, 0o440);
+        assert_eq!(meta.modified()?, when);
+        #[cfg(target_os = "macos")]
+        {
+            let shown = std::process::Command::new("/bin/ls")
+                .args(["-le@"])
+                .arg(at("file"))
+                .output()?;
+            let shown = String::from_utf8(shown.stdout)?;
+            assert!(shown.contains("deny execute") && shown.contains("dev.initd.test"));
+        }
+        assert_eq!(names(), 5);
+
+        // What cannot leave its old name does not stay under a new one either.
+        if fs::File::create("/probe-initd").is_err() {
+            fs::create_dir(at("shut"))?;
+            fs::write(at("shut/a"), "a")?;
+            fs::set_permissions(at("shut"), fs::Permissions::from_mode(0o555))?;
+            assert!(copy_name(&at("shut/a"), &at("new")).is_err());
+            assert!(!at("new").exists() && at("shut/a").exists());
+            fs::set_permissions(at("shut"), fs::Permissions::from_mode(0o755))?;
+        }
+        Ok(())
+    }
+
+    /// Others see the new name before our contents are there.
+    #[cfg(unix)]
+    #[test]
+    fn what_others_do_with_a_name_that_we_just_took_stays() -> Result<()> {
+        for replaced in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let at = |name: &str| dir.path().join(name);
+            fs::write(at("from"), "ours")?;
+            let mut options = File::options();
+            let options = options.read(true).append(true).create_new(true);
+            let file = options.open(at("to"))?;
+            let other = at(if replaced { "saved" } else { "to" });
+            fs::write(&other, "theirs")?;
+            if replaced {
+                fs::rename(&other, at("to"))?;
+            }
+            let source = at("from").symlink_metadata()?;
+            let error = fill(&file, &at("from"), &at("to"), &source).unwrap_err();
+            let error = error.downcast_ref::<io::Error>().unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read(at("to"))?, b"theirs");
+            assert_eq!(fs::read(at("from"))?, b"ours");
+            assert_eq!(fs::read_dir(dir.path())?.count(), 2);
+        }
+        Ok(())
+    }
+
+    /// Two programs that take the same name at the same time, many times over.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_saves_at_the_same_moment_loses_nothing() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let at = |name: &str| dir.path().join(name);
+        let ours = "ours".repeat(10_000);
+        let mut won = 0;
+        for n in 0..40 {
+            fs::write(at("from"), &ours)?;
+            fs::write(at("saved"), "theirs")?;
+            let done = std::thread::scope(|scope| {
+                let save = scope.spawn(|| {
+                    // Right when the name shows up, or a little later.
+                    while at("to").symlink_metadata().is_err() {}
+                    (0..n * 25).for_each(|_| std::hint::spin_loop());
+                    fs::rename(at("saved"), at("to")).unwrap();
+                });
+                let done = copy_name(&at("from"), &at("to"));
+                save.join().unwrap();
+                done
+            });
+            // Theirs came last in any case. Ours is still there unless it had its place.
+            assert_eq!(fs::read(at("to"))?, b"theirs", "{n} {done:?}");
+            if done.is_err() {
+                assert_eq!(fs::read_to_string(at("from"))?, ours, "{n}");
+                won += 1;
+            }
+            fs::remove_file(at("to"))?;
+        }
+        eprintln!("They were faster {won} times.");
         Ok(())
     }
 

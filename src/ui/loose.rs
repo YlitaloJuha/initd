@@ -335,7 +335,7 @@ impl App {
         &mut self,
         ctx: &Context,
         from: &Path,
-        result: Reply<(PathBuf, Vec<OsString>)>,
+        result: Reply<(PathBuf, loose::Left)>,
     ) {
         self.keeping = None;
         let (to, left) = match result {
@@ -346,7 +346,7 @@ impl App {
             }
         };
         let name = file_name(&to);
-        let left = left_behind(&left, from);
+        let left = left_behind(left.as_deref(), from);
         if let Some(left) = &left {
             self.notice = format!("The files are in {name} now. {left}");
         }
@@ -414,8 +414,14 @@ impl App {
 }
 
 /// Says which originals are still there after all of them were copied.
-fn left_behind(names: &[OsString], from: &Path) -> Option<String> {
+fn left_behind(names: Option<&[OsString]>, from: &Path) -> Option<String> {
     const SHOWN: usize = 3;
+    let Some(names) = names else {
+        return Some(format!(
+            "initd could not look into {} afterwards, so some originals may still be there.",
+            from.display()
+        ));
+    };
     let shown: Vec<_> = (names.iter().take(SHOWN))
         .map(|name| name.to_string_lossy())
         .collect();
@@ -425,7 +431,7 @@ fn left_behind(names: &[OsString], from: &Path) -> Option<String> {
         _ => String::new(),
     };
     Some(format!(
-        "Some originals could not be compared or removed, and stay in {}: {}{more}.",
+        "Some originals could not be fully copied, compared or removed, and stay in {}: {}{more}.",
         from.display(),
         shown.join(", ")
     ))

@@ -120,7 +120,7 @@ fn saving_waits_for_the_destination_instead_of_writing_to_the_old_folder() -> Re
 
     fs::create_dir(&to)?;
     scratch::keep(&from, &to)?;
-    app.kept(&ctx, &from, Ok((to.clone(), vec![])));
+    app.kept(&ctx, &from, Ok((to.clone(), Some(vec![]))));
     keys::press(&mut app, &ctx, Key::S, command());
     wait_while(&mut app, &ctx, |app| !app.explorer[&0].saving.is_empty());
     assert_eq!(fs::read_to_string(to.join("draft.txt"))?, "original edit");

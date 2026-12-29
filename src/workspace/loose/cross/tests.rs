@@ -274,6 +274,270 @@ fn an_original_edited_after_the_comparison_stays() -> Result<()> {
     Ok(())
 }
 
+/// The comparison of all files comes first. By the time that an original goes, its copy
+/// can be another one.
+#[test]
+fn an_original_stays_if_its_copy_changed_after_the_comparison() -> Result<()> {
+    for how in ["cut", "edited", "replaced", "gone"] {
+        let home = tempfile::tempdir()?;
+        let dir = normalise(home.path())?;
+        let (from, to) = (dir.join("chat"), dir.join("project"));
+        fs::create_dir(&from)?;
+        fs::create_dir(&to)?;
+        fs::write(from.join("notes"), "first")?;
+        let mut stage = Staging::new(&to)?;
+        let mut tree = Tree::stage(&from, &mut stage, OsStr::new("notes"))?;
+        stage.publish(&mut tree, &to)?;
+        let trees = [tree];
+        let spare = verify(&trees, &from, &to, Side::Originals)?;
+        assert_eq!(spare.len(), 1);
+        let copy = to.join("notes");
+        let when = fs::metadata(&copy)?.modified()?;
+        match how {
+            "cut" => fs::write(&copy, "")?,
+            "edited" => {
+                // Nothing but the contents shows this one.
+                fs::write(&copy, "later")?;
+                let file = File::options().write(true).open(&copy)?;
+                file.set_modified(when)?;
+            }
+            "replaced" => {
+                fs::write(dir.join("saved"), "other")?;
+                fs::rename(dir.join("saved"), &copy)?;
+            }
+            _ => fs::remove_file(&copy)?,
+        }
+        assert!(spare[0].remove(&from, &to, Side::Originals).is_err());
+        assert_eq!(names(&from)?, ["notes"], "{how}");
+        assert_eq!(fs::read_to_string(from.join("notes"))?, "first", "{how}");
+        let now = fs::read_to_string(&copy).unwrap_or_default();
+        let later = [("edited", "later"), ("replaced", "other")];
+        let later = later.iter().find(|(name, _)| *name == how);
+        assert_eq!(now, later.map_or("", |(_, text)| text));
+    }
+    Ok(())
+}
+
+/// Then the files are not in the new place, whatever happened to them there.
+#[test]
+fn a_disk_that_is_gone_does_not_take_the_originals_along() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = normalise(home.path())?;
+    let (from, to) = (dir.join("chat"), dir.join("disk"));
+    fs::create_dir_all(from.join("src"))?;
+    fs::create_dir(&to)?;
+    fs::write(from.join("src/app"), "code")?;
+    let mut stage = Staging::new(&to)?;
+    let mut tree = Tree::stage(&from, &mut stage, OsStr::new("src"))?;
+    stage.publish(&mut tree, &to)?;
+    drop(stage);
+    fs::rename(&to, dir.join("unplugged"))?;
+    let error = clean(&[tree], &from, &to, Side::Originals).unwrap_err();
+    assert!(error.to_string().starts_with("Not all files"), "{error:#}");
+    assert_eq!(fs::read_to_string(from.join("src/app"))?, "code");
+    Ok(())
+}
+
+#[test]
+fn a_disk_that_fails_is_not_a_file_in_use() {
+    let busy = |code: u32| is_busy(&io::Error::from_raw_os_error(code as i32));
+    #[cfg(unix)]
+    {
+        for code in [libc::EACCES, libc::EPERM, libc::EBUSY, libc::ENOENT] {
+            assert!(busy(code as u32), "{code}");
+        }
+        let broken = [libc::EIO, libc::ENXIO, libc::ENODEV, libc::EINVAL];
+        for code in [&broken[..], &[libc::ESTALE, libc::ETIMEDOUT, libc::EROFS]].concat() {
+            assert!(!busy(code as u32), "{code}");
+        }
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::*;
+        for code in [
+            ERROR_SHARING_VIOLATION,
+            ERROR_LOCK_VIOLATION,
+            ERROR_ACCESS_DENIED,
+            ERROR_FILE_NOT_FOUND,
+            ERROR_DIR_NOT_EMPTY,
+        ] {
+            assert!(busy(code), "{code}");
+        }
+        for code in [
+            ERROR_CRC,
+            ERROR_IO_DEVICE,
+            ERROR_NOT_READY,
+            ERROR_DEV_NOT_EXIST,
+            ERROR_FILE_CORRUPT,
+        ] {
+            assert!(!busy(code), "{code}");
+        }
+    }
+}
+
+/// A real read error, from a disk image that loses its end.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "Mounts a small disk image"]
+fn a_disk_that_stops_reading_keeps_all_originals() -> Result<()> {
+    use std::{os::fd::AsRawFd, process::Command};
+    let home = tempfile::tempdir()?;
+    let dir = normalise(home.path())?;
+    let (from, volume, image) = (dir.join("chat"), dir.join("disk"), dir.join("disk.dmg"));
+    fs::create_dir(&from)?;
+    fs::create_dir(&volume)?;
+    let run = |args: &[&str], path: &Path| -> Result<()> {
+        let mut command = Command::new("/usr/bin/hdiutil");
+        let out = command.args(args).arg(path).output()?;
+        ensure!(out.status.success(), "{args:?} {out:?}");
+        Ok(())
+    };
+    let make = ["create", "-size", "12m", "-layout", "NONE", "-fs", "HFS+"];
+    run(&make, &image)?;
+    let mount = [
+        "attach",
+        "-nobrowse",
+        "-mountpoint",
+        volume.to_str().unwrap(),
+    ];
+    run(&mount, &image)?;
+    let result = (|| -> Result<()> {
+        for n in 0..6u8 {
+            fs::write(from.join(n.to_string()), vec![n; 1 << 20])?;
+        }
+        let mut stage = Staging::new(&volume)?;
+        let mut trees = vec![];
+        for n in 0..6 {
+            trees.push(Tree::stage(&from, &mut stage, n.to_string().as_ref())?);
+        }
+        for tree in &mut trees {
+            stage.publish(tree, &volume)?;
+        }
+        drop(stage);
+        replace::flush(&File::open(&volume)?)?;
+        File::options().write(true).open(&image)?.set_len(1 << 20)?;
+        // Forget what is still in memory, so that the disk has to answer.
+        for n in 0..6 {
+            let file = File::open(volume.join(n.to_string()))?;
+            // SAFETY: the mapping has the size of the file and goes away again.
+            unsafe {
+                let map = libc::mmap(
+                    std::ptr::null_mut(),
+                    1 << 20,
+                    libc::PROT_READ,
+                    libc::MAP_SHARED,
+                    file.as_raw_fd(),
+                    0,
+                );
+                ensure!(map != libc::MAP_FAILED, io::Error::last_os_error());
+                libc::msync(map, 1 << 20, libc::MS_INVALIDATE);
+                libc::munmap(map, 1 << 20);
+            }
+        }
+        assert!(fs::read(volume.join("5")).is_err(), "it still reads");
+        let error = clean(&trees, &from, &volume, Side::Originals).unwrap_err();
+        assert!(!cause(&error).is_none_or(is_busy), "{error:#}");
+        assert_eq!(names(&from)?.len(), 6);
+        Ok(())
+    })();
+    run(&["detach", "-force"], &volume)?;
+    result
+}
+
+/// An access rule can keep others out. Without it the copy is not a full one.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_original_stays_if_its_copy_cannot_have_its_access_rules() -> Result<()> {
+    use std::process::Command;
+    let shown = |path: &Path| -> Result<String> {
+        let out = Command::new("/bin/ls").arg("-led").arg(path).output()?;
+        Ok(String::from_utf8(out.stdout)?)
+    };
+    let change = |program: &str, args: &[&str], path: &Path| -> Result<()> {
+        let done = Command::new(program).args(args).arg(path).status()?;
+        ensure!(done.success(), "{program} {args:?}");
+        Ok(())
+    };
+    for how in ["locked", "replaced", "fine"] {
+        let home = tempfile::tempdir()?;
+        let dir = normalise(home.path())?;
+        let (from, to) = (dir.join("chat"), dir.join("project"));
+        fs::create_dir(&from)?;
+        fs::create_dir(&to)?;
+        for name in ["secret", "plain"] {
+            fs::write(from.join(name), name)?;
+        }
+        let rule = "everyone deny execute";
+        change("/bin/chmod", &["+a", rule], &from.join("secret"))?;
+        let mut stage = Staging::new(&to)?;
+        let mut trees = vec![];
+        for name in ["secret", "plain"] {
+            let mut tree = Tree::stage(&from, &mut stage, name.as_ref())?;
+            stage.publish(&mut tree, &to)?;
+            trees.push(tree);
+        }
+        let copy = to.join("secret");
+        match how {
+            // Nobody can change the rules of such a file.
+            "locked" => change("/usr/bin/chflags", &["uchg"], &copy)?,
+            "replaced" => {
+                fs::write(dir.join("saved"), "secret")?;
+                fs::rename(dir.join("saved"), &copy)?;
+            }
+            _ => {}
+        }
+        let entry = &mut trees[0].entries[0];
+        assert!(entry.rules);
+        let given = staging::copy_rules(entry, &from, &to).is_ok();
+        assert_eq!(given, how == "fine", "{how}");
+        assert_eq!(shown(&copy)?.contains("deny execute"), given, "{how}");
+        clean(&trees, &from, &to, Side::Originals)?;
+        let left = names(&from)?;
+        if given {
+            assert!(left.is_empty());
+        } else {
+            assert_eq!(left, ["secret"], "{how}");
+            assert!(shown(&from.join("secret"))?.contains("deny execute"));
+        }
+        change("/usr/bin/chflags", &["nouchg"], &copy)?;
+    }
+    Ok(())
+}
+
+/// The attribute is the only thing that we change before we know whether the folder goes.
+#[cfg(windows)]
+#[test]
+fn a_read_only_folder_that_stays_is_still_read_only() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = normalise(home.path())?;
+    let (from, to) = (dir.join("chat"), dir.join("project"));
+    for name in ["busy", "empty"] {
+        fs::create_dir_all(from.join(name))?;
+        set_attributes(&from.join(name), FILE_ATTRIBUTE_READONLY)?;
+    }
+    fs::create_dir(&to)?;
+    let mut stage = Staging::new(&to)?;
+    let mut trees = vec![];
+    for name in ["busy", "empty"] {
+        let mut tree = Tree::stage(&from, &mut stage, name.as_ref())?;
+        stage.publish(&mut tree, &to)?;
+        trees.push(tree);
+    }
+    let spare = verify(&trees, &from, &to, Side::Originals)?;
+    fs::write(from.join("busy/late"), "later")?;
+    for entry in spare {
+        let removed = entry.remove(&from, &to, Side::Originals);
+        assert_eq!(removed.is_ok(), entry.relative.ends_with("empty"));
+    }
+    assert_eq!(names(&from)?, ["busy"]);
+    assert_eq!(fs::read_to_string(from.join("busy/late"))?, "later");
+    for path in [from.join("busy"), to.join("busy"), to.join("empty")] {
+        assert!(path.metadata()?.permissions().readonly(), "{path:?}");
+        set_attributes(&path, FILE_ATTRIBUTE_NORMAL)?;
+    }
+    Ok(())
+}
+
 #[test]
 fn copies_of_read_only_files_go_as_easily_as_others() -> Result<()> {
     let home = tempfile::tempdir()?;
@@ -406,13 +670,13 @@ fn only_a_disk_that_cannot_flush_a_folder_is_excused() {
     let error = |code| Err(io::Error::from_raw_os_error(code));
     let cannot = || error(libc::ENOTSUP);
     let broken = || error(libc::EIO);
-    assert!(staging::settle(Ok(()), || panic!("no need")).is_ok());
-    assert!(staging::settle(cannot(), || Ok(())).is_ok());
-    assert!(staging::settle(cannot(), cannot).is_ok());
-    assert!(staging::settle(cannot(), broken).is_err());
-    assert!(staging::settle(broken(), || Ok(())).is_err());
+    assert!(replace::settle(Ok(()), || panic!("no need")).is_ok());
+    assert!(replace::settle(cannot(), || Ok(())).is_ok());
+    assert!(replace::settle(cannot(), cannot).is_ok());
+    assert!(replace::settle(cannot(), broken).is_err());
+    assert!(replace::settle(broken(), || Ok(())).is_err());
     // The device folder cannot do it either.
-    assert!(staging::flush(Path::new("/dev")).is_ok());
+    assert!(replace::flush(&File::open("/dev").unwrap()).is_ok());
 }
 
 /// Without this both sides could be one file, and removing one would lose it.

@@ -33,6 +33,25 @@ fn everything_moves_or_nothing_does() -> Result<()> {
     Ok(())
 }
 
+/// It must not look as if nothing had stayed behind.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_read_again_may_have_originals() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir()?;
+    let dir = filled(home.path())?;
+    let mut all = left(&dir).context("readable")?;
+    all.sort();
+    assert_eq!(all, ["notes.md", "src"]);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o300))?;
+    if fs::read_dir(&dir).is_err() {
+        assert_eq!(left(&dir), None);
+    }
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+    assert_eq!(left(&home.path().join("gone")), Some(vec![]));
+    Ok(())
+}
+
 #[test]
 fn a_folder_with_files_is_never_discarded() -> Result<()> {
     let home = tempfile::tempdir()?;
@@ -158,7 +177,9 @@ fn keep_files_on_a_second_volume() -> Result<()> {
         fs::write(dir.join(name).join("\u{e4}.txt"), name)?;
     }
     #[cfg(unix)]
-    std::os::unix::fs::symlink("app.py", dir.join("src/link"))?;
+    for (to, link) in [("app.py", "src/link"), ("missing", "top")] {
+        std::os::unix::fs::symlink(to, dir.join(link))?;
+    }
     // What Git and Cargo leave: empty files, and two names of one read-only file.
     let odd = ["empty", "src/__init__.py", "src/object", "src/again"];
     for name in &odd[..3] {
@@ -171,7 +192,7 @@ fn keep_files_on_a_second_volume() -> Result<()> {
     access.set_readonly(true);
     fs::set_permissions(dir.join("src/object"), access)?;
     fs::hard_link(dir.join("src/object"), dir.join("src/again"))?;
-    assert!(keep(&dir, &to)?.is_empty());
+    assert_eq!(keep(&dir, &to)?, Some(vec![]));
     assert!(!dir.parent().unwrap().exists());
     for name in odd {
         let text = fs::read_to_string(to.join(name))?;
@@ -195,6 +216,11 @@ fn keep_files_on_a_second_volume() -> Result<()> {
         fs::remove_file(to.join(name).join("\u{e4}.txt"))?;
         fs::remove_dir(to.join(name))?;
     }
+    #[cfg(unix)]
+    {
+        assert_eq!(fs::read_link(to.join("top"))?, Path::new("missing"));
+        fs::remove_file(to.join("top"))?;
+    }
     assert_eq!(seen(&to)?.len(), 4);
     assert!(to.join(".empty").is_dir());
     assert_eq!(fs::read_to_string(to.join("own.md"))?, "Mine");
@@ -202,6 +228,33 @@ fn keep_files_on_a_second_volume() -> Result<()> {
     assert_eq!(fs::read_to_string(to.join("src/app.py"))?, "print()");
     #[cfg(unix)]
     assert_eq!(fs::read_link(to.join("src/link"))?, Path::new("app.py"));
+    // FAT has no access rules. Then the original keeps them.
+    #[cfg(target_os = "macos")]
+    {
+        let dir = filled(home.path())?;
+        fs::write(dir.join("secret"), "secret")?;
+        let run =
+            |program: &str, args: &[&str]| std::process::Command::new(program).args(args).output();
+        let secret = |dir: &Path| dir.join("secret").to_string_lossy().into_owned();
+        let rule = ["+a", "everyone deny execute", &secret(&dir)];
+        assert!(run("/bin/chmod", &rule)?.status.success());
+        for name in ["src", "notes.md", "own.md"] {
+            fs::rename(to.join(name), to.join(format!("{name} before")))?;
+        }
+        let left = keep(&dir, &to)?.context("readable")?;
+        let shown = String::from_utf8(run("/bin/ls", &["-le", &secret(&to)])?.stdout)?;
+        let has = shown.contains("deny execute");
+        assert_eq!(
+            left,
+            if has {
+                vec![]
+            } else {
+                vec![OsString::from("secret")]
+            }
+        );
+        assert_eq!(fs::read_to_string(to.join("secret"))?, "secret");
+        eprintln!("The disk has access rules: {has}");
+    }
     // A Windows share can reject TempDir's recursive removal.
     #[cfg(windows)]
     {

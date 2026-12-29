@@ -1,12 +1,12 @@
 //! A move between volumes. Only unpublished copies are disposable. Once a
 //! name is visible, the user or another program can start editing it.
 use super::{names, normalise, refused, rename_new};
-use crate::workspace::replace;
+use crate::workspace::replace::{self, same_bytes};
 use anyhow::{Context, Result, ensure};
 use std::{
     ffi::{OsStr, OsString},
     fs::{self, File, Metadata},
-    io::{self, Read},
+    io,
     path::{Path, PathBuf},
 };
 
@@ -19,7 +19,7 @@ struct Entry {
     relative: PathBuf,
     source: Metadata,
     copy: Metadata,
-    /// Whether it has access rules beyond its mode, which the copy gets last.
+    /// Whether it has access rules beyond its mode that the copy does not have yet.
     #[cfg(target_os = "macos")]
     rules: bool,
 }
@@ -30,8 +30,9 @@ struct Tree {
     entries: Vec<Entry>,
 }
 
-/// Copies everything, then removes the originals. An original that cannot be
-/// deleted stays, and is no reason to stay with the chat: all copies are in place.
+/// Copies everything, then removes the originals. An original that is in use, cannot
+/// be deleted or cannot be copied exactly stays, and is no reason to stay with the
+/// chat: all copies are in place. A disk that fails is one.
 pub(super) fn across(from: &Path, to: &Path, files: &[OsString]) -> Result<()> {
     let (from, to) = (normalise(from)?, normalise(to)?);
     let (from, to) = (from.as_path(), to.as_path());
@@ -75,9 +76,12 @@ fn publish(from: &Path, to: &Path, mut staging: Staging, copies: Vec<Tree>) -> R
     #[cfg(target_os = "macos")]
     {
         for entry in placed.iter_mut().flat_map(|tree| &mut tree.entries) {
-            staging::copy_rules(entry, from, to);
+            if entry.rules {
+                // The original stays if this fails.
+                let _ = staging::copy_rules(entry, from, to);
+            }
         }
-        staging::flush(to).with_context(|| {
+        File::open(to).and_then(|dir| replace::flush(&dir)).with_context(|| {
             format!(
                 "The disk could not save the copies in {}. The originals are still in the temporary folder.",
                 to.display()
@@ -178,42 +182,57 @@ impl Entry {
     fn is_spare(&self, from: &Path, to: &Path, side: Side) -> Result<bool> {
         let [(path, before), (peer, after)] = self.paths(from, to, side);
         unchanged(&path, before, Check::Batch)?;
-        let same = in_place(&peer, after).and_then(|()| same_contents(&path, &peer, before));
+        #[cfg(target_os = "macos")]
+        if side == Side::Originals && self.rules {
+            return Ok(false);
+        }
+        let same = in_place(&peer, after)
+            .and_then(|()| same_contents(&path, &peer, before))
+            .and_then(|()| in_place(&peer, after));
         let Err(error) = same else {
             return Ok(true);
         };
         // Git or a sync program may have been at the new copy already, or keep one of
         // both to itself. That is no reason to go back: the original of that file stays.
-        let taken = error.is::<io::Error>() || unchanged(&peer, after, Check::Batch).is_err();
+        let taken = match cause(&error) {
+            Some(e) => is_busy(e),
+            None => match unchanged(&peer, after, Check::Batch) {
+                Ok(_) => false,
+                Err(e) => cause(&e).is_none_or(is_busy),
+            },
+        };
         ensure!(side == Side::Originals && taken, error);
         Ok(false)
     }
 
-    /// The bytes of both sides have just been compared. From then on an edit
-    /// shows in the identity, size or times.
+    /// Everything was compared before, but both sides can change until the very
+    /// moment that one of them goes.
     fn remove(&self, from: &Path, to: &Path, side: Side) -> Result<()> {
         let [(path, before), (peer, after)] = self.paths(from, to, side);
         unchanged(&path, before, Check::Cleanup)?;
-        if side == Side::Originals {
-            in_place(&peer, after)?;
-        } else {
-            unchanged(&peer, after, Check::Cleanup)?;
-        }
+        let stands = || match side {
+            Side::Originals => in_place(&peer, after),
+            Side::Copies => unchanged(&peer, after, Check::Cleanup).map(drop),
+        };
+        stands()?;
         if before.is_dir() {
+            // Fails if another file arrived since we read the directory.
             #[cfg(windows)]
             {
                 streams::check(&path, &peer)?;
-                staging::writable(&path)?;
+                staging::remove_directory(&path)?;
             }
-            // Fails if another file arrived since we read the directory.
-            return Ok(fs::remove_dir(&path)?);
+            #[cfg(not(windows))]
+            fs::remove_dir(&path)?;
+            return Ok(());
         }
         replace::remove(&path, |aside| {
             unchanged(aside, before, Check::Renamed)?;
             // The disk of the copies can have a coarse clock.
+            same_contents(aside, &peer, before)?;
+            stands()?;
+            #[cfg(windows)]
             if side == Side::Copies {
-                same_contents(aside, &peer, before)?;
-                #[cfg(windows)]
                 staging::writable(aside)?;
             }
             Ok(())
@@ -267,16 +286,19 @@ pub(super) fn collide(from: &Path, to: &Path) -> Result<()> {
 
 fn clean(trees: &[Tree], from: &Path, to: &Path, side: Side) -> Result<()> {
     let check = || -> Result<()> {
+        let spare = verify(trees, from, to, side)?;
+        is_reachable(trees, to)?;
         // Recheck each recorded name in order. Never recursively delete a published folder.
-        for entry in verify(trees, from, to, side)? {
-            let removed = entry.remove(from, to, side);
+        for entry in spare {
+            let Err(error) = entry.remove(from, to, side) else {
+                continue;
+            };
             // One original may be locked, in use or edited just now. The rest
             // still go, as the chat goes on with the copies.
-            if side == Side::Copies {
-                removed?;
-            }
+            let own = cause(&error).is_none_or(is_busy);
+            ensure!(side == Side::Originals && own, error);
         }
-        Ok(())
+        is_reachable(trees, to)
     };
     check().with_context(|| {
         format!(
@@ -287,11 +309,72 @@ fn clean(trees: &[Tree], from: &Path, to: &Path, side: Side) -> Result<()> {
     })
 }
 
+/// The answer of the system, unless we found the difference ourselves.
+fn cause(error: &anyhow::Error) -> Option<&io::Error> {
+    error.chain().find_map(|e| e.downcast_ref())
+}
+
+/// Whether this is about one file, which is in use, protected or gone. Anything else,
+/// such as a read error, is about the disk, and then no more originals may go.
+fn is_busy(error: &io::Error) -> bool {
+    use io::ErrorKind::*;
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{
+            ERROR_DELETE_PENDING, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
+            ERROR_USER_MAPPED_FILE, ERROR_VIRUS_INFECTED,
+        };
+        let codes = [
+            ERROR_DELETE_PENDING,
+            ERROR_LOCK_VIOLATION,
+            ERROR_SHARING_VIOLATION,
+            ERROR_USER_MAPPED_FILE,
+            ERROR_VIRUS_INFECTED,
+        ];
+        let code = error.raw_os_error().map(|code| code as u32);
+        if code.is_some_and(|code| codes.contains(&code)) {
+            return true;
+        }
+    }
+    matches!(
+        error.kind(),
+        NotFound
+            | PermissionDenied
+            | ResourceBusy
+            | ExecutableFileBusy
+            | WouldBlock
+            | Deadlock
+            | NotADirectory
+            | IsADirectory
+            | DirectoryNotEmpty
+            // Setting an original aside can need room on its own disk.
+            | StorageFull
+    )
+}
+
+/// A disk that was unplugged looks as if all copies were gone.
+fn is_reachable(_trees: &[Tree], to: &Path) -> Result<()> {
+    let _now = to.symlink_metadata()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let copies = _trees.iter().flat_map(|tree| &tree.entries);
+        ensure!(
+            copies.map(|e| e.copy.dev()).all(|dev| dev == _now.dev()),
+            "The disk of {} is gone",
+            to.display()
+        );
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Check {
     Batch,
     Cleanup,
     Renamed,
+    /// Some disks take a new name only with a new file.
+    Placed,
 }
 
 /// Whether the way to this path leads through a link. Both roots were normalised.
@@ -305,11 +388,29 @@ fn is_direct(path: &Path) -> Result<bool> {
     Ok(cfg!(target_os = "macos") && !parent.ancestors().any(link))
 }
 
-/// Whether there is still something of this kind here, and not a way back to the
-/// other side.
+/// Whether this is the same file, folder or link, and not another one with its name.
+#[cfg(unix)]
+fn is_same(now: &Metadata, old: &Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // On exFAT and FAT an empty file has a new number after each rename.
+    let empty = old.is_file() && old.len() == 0;
+    now.file_type() == old.file_type()
+        && now.dev() == old.dev()
+        && (now.ino() == old.ino() || empty)
+}
+
+/// Windows tells the number of a file only for an open one. Its contents and streams
+/// are compared anyway.
+#[cfg(not(unix))]
+fn is_same(now: &Metadata, old: &Metadata) -> bool {
+    now.file_type() == old.file_type()
+}
+
+/// Whether our copy is still here, and not a way back to the other side. Others may
+/// have touched it.
 fn in_place(path: &Path, old: &Metadata) -> Result<()> {
     ensure!(
-        path.symlink_metadata()?.file_type() == old.file_type() && is_direct(path)?,
+        is_same(&path.symlink_metadata()?, old) && is_direct(path)?,
         "{} changed during the move",
         path.display()
     );
@@ -317,15 +418,13 @@ fn in_place(path: &Path, old: &Metadata) -> Result<()> {
 }
 
 /// Windows sets the archive bit when a file is renamed, and sync programs have
-/// bits of their own.
+/// bits of their own. Network disks hide what begins with a dot, as the names do that
+/// files have while we look at them.
 #[cfg(windows)]
 fn access(meta: &Metadata) -> u32 {
     use std::os::windows::fs::MetadataExt;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM,
-    };
-    meta.file_attributes()
-        & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM};
+    meta.file_attributes() & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_SYSTEM)
 }
 
 #[cfg(not(windows))]
@@ -335,15 +434,8 @@ fn access(meta: &Metadata) -> fs::Permissions {
 
 fn unchanged(path: &Path, old: &Metadata, check: Check) -> Result<Metadata> {
     let now = path.symlink_metadata()?;
-    let same =
-        now.file_type() == old.file_type() && access(&now) == access(old) && is_direct(path)?;
-    #[cfg(unix)]
-    let same = {
-        use std::os::unix::fs::MetadataExt;
-        // On exFAT and FAT an empty file has a new number after each rename.
-        let empty = old.is_file() && old.len() == 0;
-        same && now.dev() == old.dev() && (now.ino() == old.ino() || empty)
-    };
+    let new = check == Check::Placed && !old.is_dir() && now.file_type() == old.file_type();
+    let same = (new || is_same(&now, old)) && access(&now) == access(old) && is_direct(path)?;
     // Removing our own children changes the directory's timestamp.
     let children_removed = old.is_dir() && check == Check::Cleanup;
     let time = children_removed || now.modified()? == old.modified()?;
@@ -354,7 +446,7 @@ fn unchanged(path: &Path, old: &Metadata, check: Check) -> Result<Metadata> {
         use std::os::unix::fs::MetadataExt;
         // It is also that of all other names of the file, which go one by one.
         time && (children_removed
-            || check == Check::Renamed
+            || matches!(check, Check::Renamed | Check::Placed)
             || check == Check::Cleanup && old.nlink() > 1
             || (now.ctime(), now.ctime_nsec()) == (old.ctime(), old.ctime_nsec()))
     };
@@ -381,21 +473,6 @@ fn same_contents(path: &Path, other: &Path, before: &Metadata) -> Result<()> {
     };
     ensure!(same, "{} changed during the move", path.display());
     Ok(())
-}
-
-fn same_bytes(one: &Path, two: &Path) -> io::Result<bool> {
-    let (mut one, mut two) = (File::open(one)?, File::open(two)?);
-    let (mut a, mut b) = ([0; 32 * 1024], [0; 32 * 1024]);
-    loop {
-        let n = one.read(&mut a)?;
-        if n == 0 {
-            return Ok(two.read(&mut b)? == 0);
-        }
-        two.read_exact(&mut b[..n])?;
-        if a[..n] != b[..n] {
-            return Ok(false);
-        }
-    }
 }
 
 #[cfg(test)]

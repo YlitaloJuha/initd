@@ -29,15 +29,17 @@ pub(super) fn create_directory(path: &Path, target: &Path) -> io::Result<()> {
 #[cfg(target_os = "macos")]
 fn open_both(path: &Path, target: &Path, source: &Metadata) -> Result<(File, File)> {
     use std::os::unix::fs::OpenOptionsExt;
-    let flags = if source.is_symlink() {
-        libc::O_SYMLINK
-    } else if source.is_dir() {
+    let flags = if source.is_dir() {
         libc::O_DIRECTORY | libc::O_NOFOLLOW
     } else {
         libc::O_NOFOLLOW
     };
     let open = |p: &Path| -> Result<File> {
-        let file = File::options().read(true).custom_flags(flags).open(p)?;
+        let file = if source.is_symlink() {
+            replace::open_link(p)?
+        } else {
+            File::options().read(true).custom_flags(flags).open(p)?
+        };
         ensure!(
             file.metadata()?.file_type() == source.file_type(),
             "{} changed during the move",
@@ -62,52 +64,32 @@ pub(super) fn copy_attributes(path: &Path, target: &Path, source: &Metadata) -> 
 }
 
 /// "Everyone may not delete this", as on the folders of a home folder, would hold
-/// for our own copy too. So such rules follow once it has its place.
+/// for our own copy too. So such rules follow once it has its place. An original
+/// whose copy cannot have them stays.
 #[cfg(target_os = "macos")]
-pub(super) fn copy_rules(entry: &mut Entry, from: &Path, to: &Path) {
+pub(super) fn copy_rules(entry: &mut Entry, from: &Path, to: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
     let (path, target) = (from.join(&entry.relative), to.join(&entry.relative));
-    if entry.rules
-        && let Ok((original, copy)) = open_both(&path, &target, &entry.source)
-        && replace::copy_attributes(&copy, &original, libc::COPYFILE_ACL).is_ok()
-        && let Ok(now) = unchanged(&target, &entry.copy, Check::Renamed)
-    {
+    let (original, copy) = open_both(&path, &target, &entry.source)?;
+    // Another file can have either name by now. It neither gives nor gets any rules.
+    for (file, old) in [(&original, &entry.source), (&copy, &entry.copy)] {
+        let now = file.metadata()?;
+        ensure!(
+            (now.dev(), now.ino()) == (old.dev(), old.ino()),
+            "{} was replaced during the move",
+            entry.relative.display()
+        );
+    }
+    replace::copy_rules(&copy, &original)?;
+    entry.rules = false;
+    if let Ok(now) = unchanged(&target, &entry.copy, Check::Renamed) {
         entry.copy = now;
     }
+    Ok(())
 }
 
-/// Waits for the disk itself, once for all copies.
-#[cfg(target_os = "macos")]
-pub(super) fn flush(dir: &Path) -> io::Result<()> {
-    use std::os::fd::AsRawFd;
-    let dir = File::open(dir)?;
-    settle(dir.sync_all(), || {
-        // SAFETY: the folder stays open throughout the call.
-        match unsafe { libc::fsync(dir.as_raw_fd()) } {
-            0 => Ok(()),
-            _ => Err(io::Error::last_os_error()),
-        }
-    })
-}
-
-/// Network disks cannot do this for a folder. Each file has been handed over to them
-/// before. A disk that tried and failed is another matter.
-#[cfg(target_os = "macos")]
-pub(super) fn settle(
-    full: io::Result<()>,
-    plain: impl FnOnce() -> io::Result<()>,
-) -> io::Result<()> {
-    let cannot = |e: &io::Error| replace::unsupported(e) || e.raw_os_error() == Some(libc::ENOTTY);
-    match full {
-        Err(e) if cannot(&e) => match plain() {
-            Err(e) if cannot(&e) => Ok(()),
-            result => result,
-        },
-        result => result,
-    }
-}
-
-/// For folders and our own copies. The attribute belongs to all names of a file,
-/// and an original can have another one elsewhere.
+/// For our own copies. The attribute belongs to all names of a file, and an
+/// original can have another one elsewhere.
 #[cfg(windows)]
 pub(super) fn writable(path: &Path) -> io::Result<()> {
     let mut access = path.symlink_metadata()?.permissions();
@@ -117,6 +99,18 @@ pub(super) fn writable(path: &Path) -> io::Result<()> {
     #[expect(clippy::permissions_set_readonly_false, reason = "Windows only")]
     access.set_readonly(false);
     fs::set_permissions(path, access)
+}
+
+/// Windows keeps what is read-only. A folder that stays anyway is read-only again.
+#[cfg(windows)]
+pub(super) fn remove_directory(path: &Path) -> io::Result<()> {
+    let access = path.symlink_metadata()?.permissions();
+    writable(path)?;
+    fs::remove_dir(path).inspect_err(|_| {
+        if access.readonly() {
+            let _ = fs::set_permissions(path, access);
+        }
+    })
 }
 
 pub(super) struct Staging {
@@ -151,11 +145,12 @@ impl Staging {
         }
         #[cfg(target_os = "macos")]
         {
-            // Only the top-level name was renamed. Retain the identity,
-            // length and modification checks when refreshing its ctime.
+            // Only the top-level name was renamed. Retain the length and
+            // modification checks when refreshing its ctime, and the identity
+            // unless the disk could only take a new file.
             let root = tree.entries.last_mut().expect("a staged tree has a root");
             let placed = to.join(name);
-            root.copy = unchanged(&placed, &root.copy, Check::Renamed).with_context(|| {
+            root.copy = unchanged(&placed, &root.copy, Check::Placed).with_context(|| {
                 format!(
                     "Check the new copy at {}. The originals are still in place.",
                     placed.display()
