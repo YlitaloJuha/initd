@@ -20,7 +20,8 @@ class NoticeApp(unittest.TestCase):
         self.script = root / "scripts/notices-test.sh"
         self.script.parent.mkdir()
         shutil.copy(Path(__file__).with_name(self.script.name), self.script)
-        app = root / "build/notices-test/initd Test.app/Contents"
+        self.dest = root / "build/notices-test"
+        app = self.dest / "initd Test.app/Contents"
         app.mkdir(parents=True)
         info = {"CFBundleIdentifier": "dev.initd.notices-test"}
         (app / "Info.plist").write_bytes(plistlib.dumps(info))
@@ -49,9 +50,13 @@ class NoticeApp(unittest.TestCase):
         self.call("start")
         self.assertTrue((self.project / "example").is_file())
         self.assertTrue(self.data.is_dir())
+        # A build leaves its cache there, and its work too if it was stopped.
+        for name in ("target/release", "work-a1b2c3/source"):
+            (self.dest / name).mkdir(parents=True)
         self.call("remove")
         self.assertFalse(self.project.exists())
         self.assertFalse(self.data.exists())
+        self.assertFalse(self.dest.exists())
 
     def test_removal_checks_every_folder_before_deleting_anything(self):
         self.call("start")

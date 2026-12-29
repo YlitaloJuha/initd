@@ -119,10 +119,12 @@ case "${1:-}" in
     check_bundle
     check_folders
     library="$HOME/Library"
-    rm -rf "$app" "$data" "$project" \
+    # What Cargo built for it is as large as the rest together.
+    rm -rf "$app" "$dest/target" "$dest"/work-?????? "$data" "$project" \
         "$library/WebKit/$id" "$library/Caches/$id" "$library/HTTPStorages/$id" \
         "$library/Saved Application State/$id.savedState" \
         "$library/Preferences/$id.plist"
+    rmdir "$dest" 2>/dev/null || :
     echo 'Removed the test app, its data and its project folder.'
     ;;
   -h|--help) usage ;;
