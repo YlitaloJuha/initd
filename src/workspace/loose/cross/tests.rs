@@ -104,7 +104,9 @@ fn neither_completion_nor_rollback_can_delete_late_work() -> Result<()> {
                     .open(&file)?
                     .set_modified(when)?;
             }
-            assert!(clean(&[tree], &from, &to, side).is_err());
+            // A folder that got a late file stays, whether its time shows that or not.
+            let cleaned = clean(&[tree], &from, &to, side);
+            assert!(cleaned.is_err() || new && side == Side::Originals);
             assert_eq!(fs::read_to_string(&file)?, "later");
             assert!(from.join("src/app").is_file() || to.join("src/app").is_file());
         }
@@ -343,6 +345,74 @@ fn what_other_programs_do_to_a_copy_is_no_reason_to_go_back() -> Result<()> {
     assert_eq!(fs::read_to_string(copy.join("index"))?, "refreshed");
     assert_eq!(fs::read_to_string(copy.join("src/app"))?, "first");
     Ok(())
+}
+
+/// A virus scanner or backup can keep a file to itself for a moment.
+#[cfg(any(unix, windows))]
+#[test]
+fn a_file_that_cannot_be_compared_keeps_only_its_own_original() -> Result<()> {
+    for side in [Side::Originals, Side::Copies] {
+        let home = tempfile::tempdir()?;
+        let dir = normalise(home.path())?;
+        let (from, to) = (dir.join("chat"), dir.join("project"));
+        fs::create_dir_all(from.join("shop"))?;
+        fs::create_dir(&to)?;
+        for name in ["busy", "plain"] {
+            fs::write(from.join("shop").join(name), name)?;
+        }
+        let mut stage = Staging::new(&to)?;
+        let mut tree = Tree::stage(&from, &mut stage, OsStr::new("shop"))?;
+        stage.publish(&mut tree, &to)?;
+        // One of both sides, which looks the same from outside.
+        let entry = tree.entries.iter_mut();
+        let entry = entry.into_iter().find(|e| e.relative.ends_with("busy"));
+        let [(busy, _), _] = entry.as_ref().unwrap().paths(&from, &to, side);
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            File::options().read(true).share_mode(0).open(&busy)?
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&busy, fs::Permissions::from_mode(0o0))?;
+            let now = busy.symlink_metadata()?;
+            let entry = entry.unwrap();
+            match side {
+                Side::Originals => entry.source = now,
+                Side::Copies => entry.copy = now,
+            }
+        }
+        clean(&[tree], &from, &to, Side::Originals)?;
+        assert_eq!(names(&from.join("shop"))?, ["busy"]);
+        #[cfg(windows)]
+        drop(held);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&busy, fs::Permissions::from_mode(0o644))?;
+        }
+        for root in [&from, &to] {
+            assert_eq!(fs::read_to_string(root.join("shop/busy"))?, "busy");
+        }
+        assert_eq!(fs::read_to_string(to.join("shop/plain"))?, "plain");
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn only_a_disk_that_cannot_flush_a_folder_is_excused() {
+    let error = |code| Err(io::Error::from_raw_os_error(code));
+    let cannot = || error(libc::ENOTSUP);
+    let broken = || error(libc::EIO);
+    assert!(staging::settle(Ok(()), || panic!("no need")).is_ok());
+    assert!(staging::settle(cannot(), || Ok(())).is_ok());
+    assert!(staging::settle(cannot(), cannot).is_ok());
+    assert!(staging::settle(cannot(), broken).is_err());
+    assert!(staging::settle(broken(), || Ok(())).is_err());
+    // The device folder cannot do it either.
+    assert!(staging::flush(Path::new("/dev")).is_ok());
 }
 
 /// Without this both sides could be one file, and removing one would lose it.

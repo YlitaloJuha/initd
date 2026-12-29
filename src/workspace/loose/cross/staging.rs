@@ -75,16 +75,34 @@ pub(super) fn copy_rules(entry: &mut Entry, from: &Path, to: &Path) {
     }
 }
 
-/// Waits for the disk itself, once for all copies. Network disks can refuse that
-/// for a folder. Each file has been handed over before.
+/// Waits for the disk itself, once for all copies.
 #[cfg(target_os = "macos")]
-pub(super) fn flush(dir: &Path) {
+pub(super) fn flush(dir: &Path) -> io::Result<()> {
     use std::os::fd::AsRawFd;
-    if let Ok(dir) = File::open(dir)
-        && dir.sync_all().is_err()
-    {
+    let dir = File::open(dir)?;
+    settle(dir.sync_all(), || {
         // SAFETY: the folder stays open throughout the call.
-        unsafe { libc::fsync(dir.as_raw_fd()) };
+        match unsafe { libc::fsync(dir.as_raw_fd()) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
+    })
+}
+
+/// Network disks cannot do this for a folder. Each file has been handed over to them
+/// before. A disk that tried and failed is another matter.
+#[cfg(target_os = "macos")]
+pub(super) fn settle(
+    full: io::Result<()>,
+    plain: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    let cannot = |e: &io::Error| replace::unsupported(e) || e.raw_os_error() == Some(libc::ENOTTY);
+    match full {
+        Err(e) if cannot(&e) => match plain() {
+            Err(e) if cannot(&e) => Ok(()),
+            result => result,
+        },
+        result => result,
     }
 }
 

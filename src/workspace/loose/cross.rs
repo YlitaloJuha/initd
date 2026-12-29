@@ -70,14 +70,16 @@ fn publish(from: &Path, to: &Path, mut staging: Staging, copies: Vec<Tree>) -> R
         placed.push(tree);
     }
     drop(staging);
-    // From here on only an edited original or a damaged copy is a reason to stop.
+    // From here on only an edited original or a failing disk is a reason to stop.
     // The names are taken, so the person could not even try again.
     #[cfg(target_os = "macos")]
     {
         for entry in placed.iter_mut().flat_map(|tree| &mut tree.entries) {
             staging::copy_rules(entry, from, to);
         }
-        staging::flush(to);
+        staging::flush(to).context(
+            "The disk could not save the copies. The originals are still in the temporary folder.",
+        )?;
     }
     clean(&placed, from, to, Side::Originals)
 }
@@ -177,12 +179,10 @@ impl Entry {
         let Err(error) = same else {
             return Ok(true);
         };
-        // Git or a sync program may have been at the new copy already. That is
-        // no reason to go back, and the original of that one file stays.
-        ensure!(
-            side == Side::Originals && unchanged(&peer, after, Check::Batch).is_err(),
-            error
-        );
+        // Git or a sync program may have been at the new copy already, or keep one of
+        // both to itself. That is no reason to go back: the original of that file stays.
+        let taken = error.is::<io::Error>() || unchanged(&peer, after, Check::Batch).is_err();
+        ensure!(side == Side::Originals && taken, error);
         Ok(false)
     }
 
