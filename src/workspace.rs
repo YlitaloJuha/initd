@@ -36,7 +36,38 @@ use std::{
 #[cfg(windows)]
 fn wide_path(path: &Path) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
-    path.as_os_str().encode_wide().chain([0]).collect()
+    let wide = |path: &Path| path.as_os_str().encode_wide().collect::<Vec<_>>();
+    let mut text = wide(path);
+    // A folder has a lower limit than a file, as a short name has to fit in it.
+    if text.len() >= 240
+        && let Ok(full) = std::path::absolute(path)
+    {
+        text = extended(wide(&full));
+    }
+    text.push(0);
+    text
+}
+
+/// Windows takes a path of more than 260 characters only in this spelling.
+#[cfg(any(windows, test))]
+fn extended(full: Vec<u16>) -> Vec<u16> {
+    let starts = |with: &str| {
+        full.iter()
+            .copied()
+            .take(with.len())
+            .eq(with.encode_utf16())
+    };
+    if starts(r"\\?\") || starts(r"\\.\") {
+        return full;
+    }
+    let (prefix, skipped) = match starts(r"\\") {
+        true => (r"\\?\UNC\", 2),
+        false => (r"\\?\", 0),
+    };
+    prefix
+        .encode_utf16()
+        .chain(full[skipped..].iter().copied())
+        .collect()
 }
 
 pub type Ahead = (Receiver<Workspace>, Sender<()>);
@@ -659,6 +690,19 @@ pub(crate) fn fixture_git(root: &Path, args: &[&str]) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn long_paths_get_the_spelling_that_windows_takes() {
+        for (path, long) in [
+            (r"C:\work\a", r"\\?\C:\work\a"),
+            (r"\\nas\share\a", r"\\?\UNC\nas\share\a"),
+            (r"\\?\C:\a", r"\\?\C:\a"),
+            (r"\\.\pipe\a", r"\\.\pipe\a"),
+        ] {
+            let text = extended(path.encode_utf16().collect());
+            assert_eq!(String::from_utf16_lossy(&text), long);
+        }
+    }
+
     #[test]
     fn an_inherited_repository_never_replaces_the_opened_folder() -> Result<()> {
         // Git sets these for hooks and shell aliases, which can start initd.

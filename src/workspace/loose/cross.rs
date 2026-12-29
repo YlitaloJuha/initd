@@ -19,6 +19,9 @@ struct Entry {
     relative: PathBuf,
     source: Metadata,
     copy: Metadata,
+    /// Whether it has access rules beyond its mode, which the copy gets last.
+    #[cfg(target_os = "macos")]
+    rules: bool,
 }
 
 /// One top-level name and everything below it, children before parents.
@@ -67,10 +70,15 @@ fn publish(from: &Path, to: &Path, mut staging: Staging, copies: Vec<Tree>) -> R
         placed.push(tree);
     }
     drop(staging);
+    // From here on only an edited original or a damaged copy is a reason to stop.
+    // The names are taken, so the person could not even try again.
     #[cfg(target_os = "macos")]
-    File::open(to)?
-        .sync_all()
-        .context("Could not flush the copies. The originals are still in the temporary folder.")?;
+    {
+        for entry in placed.iter_mut().flat_map(|tree| &mut tree.entries) {
+            staging::copy_rules(entry, from, to);
+        }
+        staging::flush(to);
+    }
     clean(&placed, from, to, Side::Originals)
 }
 
@@ -93,13 +101,17 @@ impl Tree {
         let path = from.join(relative);
         let target = staging.root.join(relative);
         let source = path.symlink_metadata()?;
+        #[cfg(target_os = "macos")]
+        let rules;
         if source.is_symlink() {
             #[cfg(unix)]
             {
                 std::os::unix::fs::symlink(fs::read_link(&path)?, &target)?;
                 staging.created(&target, false);
                 #[cfg(target_os = "macos")]
-                staging::copy_attributes(&path, &target, &source)?;
+                {
+                    rules = staging::copy_attributes(&path, &target, &source)?;
+                }
             }
             #[cfg(not(unix))]
             anyhow::bail!("{} is a link to another place", path.display());
@@ -113,11 +125,18 @@ impl Tree {
                 self.copy(from, staging, &relative.join(name))?;
             }
             #[cfg(target_os = "macos")]
-            staging::copy_attributes(&path, &target, &source)?;
+            {
+                rules = staging::copy_attributes(&path, &target, &source)?;
+            }
             #[cfg(not(target_os = "macos"))]
             fs::set_permissions(&target, source.permissions())?;
         } else {
             ensure!(source.is_file(), "{} is not a file", path.display());
+            #[cfg(target_os = "macos")]
+            {
+                rules = staging.copy_file(&path, &target, &source)?;
+            }
+            #[cfg(not(target_os = "macos"))]
             staging.copy_file(&path, &target, &source)?;
         }
         #[cfg(windows)]
@@ -126,6 +145,8 @@ impl Tree {
             relative: relative.into(),
             source,
             copy: target.symlink_metadata()?,
+            #[cfg(target_os = "macos")]
+            rules,
         });
         Ok(())
     }
@@ -148,12 +169,33 @@ impl Entry {
         }
     }
 
+    /// Whether this side can go, as the other one has the same contents.
+    fn is_spare(&self, from: &Path, to: &Path, side: Side) -> Result<bool> {
+        let [(path, before), (peer, after)] = self.paths(from, to, side);
+        unchanged(&path, before, Check::Batch)?;
+        let same = in_place(&peer, after).and_then(|()| same_contents(&path, &peer, before));
+        let Err(error) = same else {
+            return Ok(true);
+        };
+        // Git or a sync program may have been at the new copy already. That is
+        // no reason to go back, and the original of that one file stays.
+        ensure!(
+            side == Side::Originals && unchanged(&peer, after, Check::Batch).is_err(),
+            error
+        );
+        Ok(false)
+    }
+
     /// The bytes of both sides have just been compared. From then on an edit
     /// shows in the identity, size or times.
     fn remove(&self, from: &Path, to: &Path, side: Side) -> Result<()> {
         let [(path, before), (peer, after)] = self.paths(from, to, side);
         unchanged(&path, before, Check::Cleanup)?;
-        unchanged(&peer, after, Check::Cleanup)?;
+        if side == Side::Originals {
+            in_place(&peer, after)?;
+        } else {
+            unchanged(&peer, after, Check::Cleanup)?;
+        }
         if before.is_dir() {
             #[cfg(windows)]
             {
@@ -176,37 +218,54 @@ impl Entry {
     }
 }
 
-/// Compare the whole batch before removing anything. Opening each pair can
-/// dominate a move on a busy disk. Only this read-only pass runs concurrently.
-fn verify(trees: &[Tree], from: &Path, to: &Path, side: Side) -> Result<()> {
-    let check = |entry: &Entry| {
-        let [(path, before), (peer, after)] = entry.paths(from, to, side);
-        unchanged(&path, before, Check::Batch)?;
-        unchanged(&peer, after, Check::Batch)?;
-        same_contents(&path, &peer, before)
+/// Compare the whole batch before removing anything, and return what can go in
+/// the same order. Opening each pair can dominate a move on a busy disk. Only
+/// this read-only pass runs concurrently.
+fn verify<'a>(trees: &'a [Tree], from: &Path, to: &Path, side: Side) -> Result<Vec<&'a Entry>> {
+    let compare = |part: &[&'a Entry]| -> Result<Vec<&'a Entry>> {
+        let mut spare = vec![];
+        for &entry in part {
+            if entry.is_spare(from, to, side)? {
+                spare.push(entry);
+            }
+        }
+        Ok(spare)
     };
     let entries: Vec<_> = trees.iter().flat_map(|tree| &tree.entries).collect();
     if entries.len() < 64 {
-        return entries.into_iter().try_for_each(check);
+        return compare(&entries);
     }
     std::thread::scope(|scope| {
         let mut readers = vec![];
         for part in entries.chunks(entries.len().div_ceil(4)) {
-            let compare = move || part.iter().copied().try_for_each(check);
-            readers.push(std::thread::Builder::new().spawn_scoped(scope, compare)?);
+            let compare = &compare;
+            readers.push(std::thread::Builder::new().spawn_scoped(scope, move || compare(part))?);
         }
+        let mut spare = vec![];
         for reader in readers {
-            reader.join().ok().context("File comparison stopped")??;
+            spare.extend(reader.join().ok().context("File comparison stopped")??);
         }
-        Ok(())
+        Ok(spare)
     })
+}
+
+/// Has the second of two names taken after both were copied, which the check
+/// before a copy cannot see.
+#[cfg(test)]
+pub(super) fn collide(from: &Path, to: &Path) -> Result<()> {
+    let mut staging = Staging::new(to)?;
+    let mut copies = vec![];
+    for name in ["src", "notes.md"] {
+        copies.push(Tree::stage(from, &mut staging, name.as_ref())?);
+    }
+    fs::write(to.join("notes.md"), "Mine")?;
+    publish(from, to, staging, copies)
 }
 
 fn clean(trees: &[Tree], from: &Path, to: &Path, side: Side) -> Result<()> {
     let check = || -> Result<()> {
-        verify(trees, from, to, side)?;
         // Recheck each recorded name in order. Never recursively delete a published folder.
-        for entry in trees.iter().flat_map(|tree| &tree.entries) {
+        for entry in verify(trees, from, to, side)? {
             let removed = entry.remove(from, to, side);
             // One original may be locked, in use or edited just now. The rest
             // still go, as the chat goes on with the copies.
@@ -232,12 +291,49 @@ enum Check {
     Renamed,
 }
 
+/// Whether the way to this path leads through a link. Both roots were normalised.
+fn is_direct(path: &Path) -> Result<bool> {
+    let parent = path.parent().context("Missing parent")?;
+    if normalise(parent)? == parent {
+        return Ok(true);
+    }
+    // Mac OS Extended has its own spelling for letters such as "ö".
+    let link = |part: &Path| part.symlink_metadata().is_ok_and(|m| m.is_symlink());
+    Ok(cfg!(target_os = "macos") && !parent.ancestors().any(link))
+}
+
+/// Whether there is still something of this kind here, and not a way back to the
+/// other side.
+fn in_place(path: &Path, old: &Metadata) -> Result<()> {
+    ensure!(
+        path.symlink_metadata()?.file_type() == old.file_type() && is_direct(path)?,
+        "{} changed during the move",
+        path.display()
+    );
+    Ok(())
+}
+
+/// Windows sets the archive bit when a file is renamed, and sync programs have
+/// bits of their own.
+#[cfg(windows)]
+fn access(meta: &Metadata) -> u32 {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM,
+    };
+    meta.file_attributes()
+        & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)
+}
+
+#[cfg(not(windows))]
+fn access(meta: &Metadata) -> fs::Permissions {
+    meta.permissions()
+}
+
 fn unchanged(path: &Path, old: &Metadata, check: Check) -> Result<Metadata> {
     let now = path.symlink_metadata()?;
-    let parent = path.parent().context("Missing parent")?;
-    let same = now.file_type() == old.file_type()
-        && now.permissions() == old.permissions()
-        && normalise(parent)? == parent;
+    let same =
+        now.file_type() == old.file_type() && access(&now) == access(old) && is_direct(path)?;
     #[cfg(unix)]
     let same = {
         use std::os::unix::fs::MetadataExt;

@@ -137,8 +137,26 @@ fn keep_files_on_a_second_volume() -> Result<()> {
     assert_eq!(fs::read_to_string(dir.join("notes.md"))?, "Notes");
     assert_eq!(fs::read_to_string(dir.join("src/app.py"))?, "print()");
 
+    fs::remove_file(to.join("notes.md"))?;
+    let mut access = fs::metadata(dir.join("src/app.py"))?.permissions();
+    let open = access.clone();
+    access.set_readonly(true);
+    fs::set_permissions(dir.join("src/app.py"), access)?;
+    let error = cross::collide(&dir, &to).unwrap_err();
+    assert!(error.to_string().contains("is already"), "{error:#}");
+    assert_eq!(seen(&to)?, ["notes.md"]);
+    assert_eq!(fs::read_to_string(to.join("notes.md"))?, "Mine");
+    assert_eq!(fs::read_to_string(dir.join("src/app.py"))?, "print()");
+    fs::set_permissions(dir.join("src/app.py"), open)?;
+
     fs::rename(to.join("notes.md"), to.join("own.md"))?;
     fs::create_dir(dir.join(".empty"))?;
+    // Some disks spell such a name in their own way.
+    let letters = ["Ty\u{f6}", "\u{d55c}\u{ae00}"];
+    for name in letters {
+        fs::create_dir(dir.join(name))?;
+        fs::write(dir.join(name).join("\u{e4}.txt"), name)?;
+    }
     #[cfg(unix)]
     std::os::unix::fs::symlink("app.py", dir.join("src/link"))?;
     // What Git and Cargo leave: empty files, and two names of one read-only file.
@@ -170,6 +188,12 @@ fn keep_files_on_a_second_volume() -> Result<()> {
         access.set_readonly(false);
         fs::set_permissions(to.join(name), access)?;
         fs::remove_file(to.join(name))?;
+    }
+    for name in letters {
+        let text = fs::read_to_string(to.join(name).join("\u{e4}.txt"))?;
+        assert_eq!(text, name);
+        fs::remove_file(to.join(name).join("\u{e4}.txt"))?;
+        fs::remove_dir(to.join(name))?;
     }
     assert_eq!(seen(&to)?.len(), 4);
     assert!(to.join(".empty").is_dir());

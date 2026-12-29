@@ -47,12 +47,12 @@ pub(crate) fn dress(tmp: &File, path: &Path) -> Result<()> {
 fn copy_metadata(_tmp: &File, source: &File) -> Result<()> {
     require_single_link(source)?;
     #[cfg(target_os = "macos")]
-    copy_attributes(_tmp, source)?;
+    copy_attributes(_tmp, source, libc::COPYFILE_ACL | libc::COPYFILE_XATTR)?;
     Ok(())
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn copy_attributes(tmp: &File, source: &File) -> Result<()> {
+pub(super) fn copy_attributes(tmp: &File, source: &File, what: u32) -> Result<()> {
     use std::os::fd::AsRawFd;
     // SAFETY: both descriptors remain open and only metadata is copied.
     if unsafe {
@@ -60,13 +60,30 @@ pub(super) fn copy_attributes(tmp: &File, source: &File) -> Result<()> {
             source.as_raw_fd(),
             tmp.as_raw_fd(),
             std::ptr::null_mut(),
-            libc::COPYFILE_ACL | libc::COPYFILE_XATTR,
+            what,
         )
     } != 0
     {
         return Err(std::io::Error::last_os_error().into());
     }
     Ok(())
+}
+
+/// Whether there are access rules to copy. Few files have any.
+#[cfg(target_os = "macos")]
+pub(super) fn has_rules(source: &File) -> bool {
+    use std::{ffi::c_void, os::fd::AsRawFd};
+    // From sys/acl.h, which the libc crate leaves out.
+    const ACL_TYPE_EXTENDED: libc::c_int = 0x100;
+    unsafe extern "C" {
+        fn acl_get_fd_np(fd: libc::c_int, kind: libc::c_int) -> *mut c_void;
+        fn acl_free(rules: *mut c_void) -> libc::c_int;
+    }
+    // SAFETY: the descriptor stays open, and what we get is only freed.
+    unsafe {
+        let rules = acl_get_fd_np(source.as_raw_fd(), ACL_TYPE_EXTENDED);
+        !rules.is_null() && acl_free(rules) == 0
+    }
 }
 
 fn place(new: TempPath, path: &Path) -> Result<()> {
@@ -199,13 +216,13 @@ pub(crate) fn remove(path: &Path, check: impl Fn(&Path) -> Result<()>) -> Result
 }
 
 /// Returns a file to its place. When something else is there by now it stays beside it.
-fn back(aside: TempPath, path: &Path, reason: Error) -> Error {
-    let Err(failed) = create(aside, path) else {
-        return reason;
-    };
-    let mut kept = failed.path;
-    kept.disable_cleanup(true);
-    reason.context(format!("What was there is now in {}", kept.display()))
+fn back(mut aside: TempPath, path: &Path, reason: Error) -> Error {
+    aside.disable_cleanup(true);
+    // On Windows `persist` would make a read-only file writable, under all of its names.
+    match super::loose::rename_new(&aside, path) {
+        Ok(()) => reason,
+        Err(_) => reason.context(format!("What was there is now in {}", aside.display())),
+    }
 }
 
 #[cfg(unix)]
@@ -267,6 +284,25 @@ mod tests {
         remove(&path, |_| Ok(()))?;
         assert_eq!(names(), 1);
         Ok(())
+    }
+
+    /// A second name of the same file can be in a repository of the person.
+    #[test]
+    fn a_file_that_goes_back_is_still_read_only_under_all_of_its_names() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (path, other) = (dir.path().join("a"), dir.path().join("b"));
+        fs::write(&path, "blob")?;
+        let open = path.metadata()?.permissions();
+        let mut access = open.clone();
+        access.set_readonly(true);
+        fs::set_permissions(&path, access)?;
+        fs::hard_link(&path, &other)?;
+        assert!(remove(&path, |_| bail!("It is in use.")).is_err());
+        for path in [&path, &other] {
+            assert!(path.metadata()?.permissions().readonly());
+            assert_eq!(fs::read(path)?, b"blob");
+        }
+        Ok(fs::set_permissions(&path, open)?)
     }
 
     /// The way of the disks that cannot refuse a taken name in the rename itself.

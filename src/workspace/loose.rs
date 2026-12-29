@@ -14,7 +14,7 @@ const NAME: &str = "temporary";
 
 mod cross;
 mod rename;
-use rename::exclusive as rename_new;
+pub(super) use rename::exclusive as rename_new;
 
 const ID_LEN: usize = 12;
 

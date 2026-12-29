@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(windows)]
+use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY};
 
 #[test]
 fn a_failed_second_look_leaves_no_copies() -> Result<()> {
@@ -306,4 +308,160 @@ fn copies_of_read_only_files_go_as_easily_as_others() -> Result<()> {
     assert!(names(&to)?.is_empty());
     assert_eq!(fs::read_to_string(from.join("src/object"))?, "blob");
     Ok(())
+}
+
+/// Git, Finder or a sync program can be at a new folder before we are done.
+#[test]
+fn what_other_programs_do_to_a_copy_is_no_reason_to_go_back() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = normalise(home.path())?;
+    let (from, to) = (dir.join("chat"), dir.join("project"));
+    fs::create_dir_all(from.join("shop/src"))?;
+    fs::create_dir(&to)?;
+    for name in ["index", "touched", "gone", "plain", "src/app"] {
+        fs::write(from.join("shop").join(name), "first")?;
+    }
+    let mut stage = Staging::new(&to)?;
+    let mut tree = Tree::stage(&from, &mut stage, OsStr::new("shop"))?;
+    stage.publish(&mut tree, &to)?;
+    let copy = to.join("shop");
+    fs::write(copy.join("index"), "refreshed")?;
+    fs::write(copy.join(".DS_Store"), "Finder")?;
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    let touched = File::options().write(true).open(copy.join("touched"))?;
+    touched.set_modified(later)?;
+    fs::remove_file(copy.join("gone"))?;
+    clean(&[tree], &from, &to, Side::Originals)?;
+    // Only what the other place does not have stays.
+    assert_eq!(names(&from)?, ["shop"]);
+    let mut left = names(&from.join("shop"))?;
+    left.sort();
+    assert_eq!(left, ["gone", "index"]);
+    for name in left {
+        assert_eq!(fs::read_to_string(from.join("shop").join(name))?, "first");
+    }
+    assert_eq!(fs::read_to_string(copy.join("index"))?, "refreshed");
+    assert_eq!(fs::read_to_string(copy.join("src/app"))?, "first");
+    Ok(())
+}
+
+/// Without this both sides could be one file, and removing one would lose it.
+#[cfg(unix)]
+#[test]
+fn a_copy_replaced_by_a_link_back_does_not_take_the_original_along() -> Result<()> {
+    use std::os::unix::fs::symlink;
+    for whole in [true, false] {
+        let home = tempfile::tempdir()?;
+        let dir = normalise(home.path())?;
+        let (from, to) = (dir.join("chat"), dir.join("project"));
+        fs::create_dir_all(from.join("shop"))?;
+        fs::create_dir(&to)?;
+        fs::write(from.join("shop/app"), "mine")?;
+        let mut stage = Staging::new(&to)?;
+        let mut tree = Tree::stage(&from, &mut stage, OsStr::new("shop"))?;
+        stage.publish(&mut tree, &to)?;
+        let name = if whole { "shop" } else { "shop/app" };
+        fs::rename(to.join(name), dir.join("aside"))?;
+        symlink(from.join(name), to.join(name))?;
+        clean(&[tree], &from, &to, Side::Originals)?;
+        assert_eq!(fs::read_to_string(from.join("shop/app"))?, "mine");
+    }
+    Ok(())
+}
+
+/// The folders of a home folder have such a rule, and `cp -Rp` takes it along.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_rule_against_deleting_stops_neither_the_move_nor_the_way_back() -> Result<()> {
+    let run = |args: &[&str], path: &Path| -> Result<String> {
+        let out = std::process::Command::new(args[0])
+            .args(&args[1..])
+            .arg(path)
+            .output()?;
+        ensure!(out.status.success(), "{args:?}");
+        Ok(String::from_utf8(out.stdout)?)
+    };
+    let home = tempfile::tempdir()?;
+    let dir = normalise(home.path())?;
+    let (from, to) = (dir.join("chat"), dir.join("project"));
+    fs::create_dir_all(from.join("doc/in"))?;
+    fs::create_dir(&to)?;
+    let kept = ["doc", "doc/in", "doc/in/a", "file"];
+    fs::write(from.join("doc/in/a"), "a")?;
+    fs::write(from.join("file"), "file")?;
+    fs::write(from.join("plain"), "plain")?;
+    for name in kept {
+        let rule = ["/bin/chmod", "+a", "everyone deny delete"];
+        run(&rule, &from.join(name))?;
+    }
+    let stage = || -> Result<_> {
+        let mut stage = Staging::new(&to)?;
+        let copies = ["doc", "file", "plain"].map(|n| Tree::stage(&from, &mut stage, n.as_ref()));
+        Ok((stage, copies.into_iter().collect::<Result<Vec<_>>>()?))
+    };
+    // Our own copies can go again, before and after they have their place.
+    drop(stage()?);
+    assert!(names(&to)?.is_empty());
+    let (staging, copies) = stage()?;
+    fs::write(to.join("plain"), "theirs")?;
+    assert!(publish(&from, &to, staging, copies).is_err());
+    assert_eq!(names(&to)?, ["plain"]);
+    fs::remove_file(to.join("plain"))?;
+
+    let (staging, copies) = stage()?;
+    publish(&from, &to, staging, copies)?;
+    for name in kept {
+        let shown = run(&["/bin/ls", "-led"], &to.join(name))?;
+        assert!(shown.contains("deny delete"), "{name} {shown}");
+    }
+    assert_eq!(fs::read_to_string(to.join("doc/in/a"))?, "a");
+    // The originals obey the rule too.
+    let mut left = names(&from)?;
+    left.sort();
+    assert_eq!(left, ["doc", "file"]);
+    for root in [&from, &to] {
+        run(&["/bin/chmod", "-RN"], root)?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_moves_files_without_an_archive_bit_and_with_long_paths() -> Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    let home = tempfile::tempdir()?;
+    let dir = normalise(home.path())?;
+    let (from, to) = (dir.join("chat"), dir.join("project"));
+    let deep = (0..6).fold(PathBuf::from("deep"), |path, _| path.join("n".repeat(50)));
+    fs::create_dir_all(from.join(&deep))?;
+    fs::create_dir(&to)?;
+    let files = [PathBuf::from("top"), deep.join("inside")];
+    for file in &files {
+        let path = from.join(file);
+        fs::write(&path, "text")?;
+        set_attributes(&path, FILE_ATTRIBUTE_READONLY)?;
+    }
+    across(&from, &to, &names(&from)?)?;
+    assert!(names(&from)?.is_empty());
+    for file in &files {
+        let path = to.join(file);
+        assert_eq!(fs::read_to_string(&path)?, "text");
+        assert_ne!(
+            path.metadata()?.file_attributes() & FILE_ATTRIBUTE_READONLY,
+            0
+        );
+        set_attributes(&path, FILE_ATTRIBUTE_NORMAL)?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn set_attributes(path: &Path, attributes: u32) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::SetFileAttributesW;
+    let path = crate::workspace::wide_path(path);
+    // SAFETY: the path is NUL-terminated and lives through the call.
+    match unsafe { SetFileAttributesW(path.as_ptr(), attributes) } {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
 }

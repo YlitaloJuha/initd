@@ -5,7 +5,7 @@ use std::{io, path::Path};
 
 /// Reserve the destination in the rename itself, for files and directories alike.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-pub(super) fn exclusive(from: &Path, to: &Path) -> io::Result<()> {
+pub(in crate::workspace) fn exclusive(from: &Path, to: &Path) -> io::Result<()> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     let old = CString::new(from.as_os_str().as_bytes())?;
     let new = CString::new(to.as_os_str().as_bytes())?;
@@ -36,7 +36,7 @@ pub(super) fn exclusive(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-pub(super) fn exclusive(from: &Path, to: &Path) -> io::Result<()> {
+pub(in crate::workspace) fn exclusive(from: &Path, to: &Path) -> io::Result<()> {
     use crate::workspace::wide_path;
     use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
     // SAFETY: both buffers live through the call. Zero flags forbid replacement
@@ -48,6 +48,6 @@ pub(super) fn exclusive(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-pub(super) fn exclusive(_: &Path, _: &Path) -> io::Result<()> {
+pub(in crate::workspace) fn exclusive(_: &Path, _: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }

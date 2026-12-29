@@ -23,16 +23,18 @@ pub(super) fn create_directory(path: &Path, target: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// A folder can have more than one link even when it has just one name.
-/// Copy its attributes after creating all children. For a symbolic link,
-/// work on the link itself, even if its target is absent.
+/// Opens the same entry on both sides. A folder can have more than one link even
+/// when it has just one name. A symbolic link is opened itself, even if its
+/// target is absent.
 #[cfg(target_os = "macos")]
-pub(super) fn copy_attributes(path: &Path, target: &Path, source: &Metadata) -> Result<()> {
+fn open_both(path: &Path, target: &Path, source: &Metadata) -> Result<(File, File)> {
     use std::os::unix::fs::OpenOptionsExt;
     let flags = if source.is_symlink() {
         libc::O_SYMLINK
-    } else {
+    } else if source.is_dir() {
         libc::O_DIRECTORY | libc::O_NOFOLLOW
+    } else {
+        libc::O_NOFOLLOW
     };
     let open = |p: &Path| -> Result<File> {
         let file = File::options().read(true).custom_flags(flags).open(p)?;
@@ -43,12 +45,47 @@ pub(super) fn copy_attributes(path: &Path, target: &Path, source: &Metadata) -> 
         );
         Ok(file)
     };
-    let (original, copy) = (open(path)?, open(target)?);
+    Ok((open(path)?, open(target)?))
+}
+
+/// For a folder this comes after all of its children. Returns whether the
+/// original has access rules too.
+#[cfg(target_os = "macos")]
+pub(super) fn copy_attributes(path: &Path, target: &Path, source: &Metadata) -> Result<bool> {
+    let (original, copy) = open_both(path, target, source)?;
     if source.is_dir() {
         copy.set_permissions(source.permissions())?;
         copy.set_modified(source.modified()?)?;
     }
-    replace::copy_attributes(&copy, &original)
+    replace::copy_attributes(&copy, &original, libc::COPYFILE_XATTR)?;
+    Ok(replace::has_rules(&original))
+}
+
+/// "Everyone may not delete this", as on the folders of a home folder, would hold
+/// for our own copy too. So such rules follow once it has its place.
+#[cfg(target_os = "macos")]
+pub(super) fn copy_rules(entry: &mut Entry, from: &Path, to: &Path) {
+    let (path, target) = (from.join(&entry.relative), to.join(&entry.relative));
+    if entry.rules
+        && let Ok((original, copy)) = open_both(&path, &target, &entry.source)
+        && replace::copy_attributes(&copy, &original, libc::COPYFILE_ACL).is_ok()
+        && let Ok(now) = unchanged(&target, &entry.copy, Check::Renamed)
+    {
+        entry.copy = now;
+    }
+}
+
+/// Waits for the disk itself, once for all copies. Network disks can refuse that
+/// for a folder. Each file has been handed over before.
+#[cfg(target_os = "macos")]
+pub(super) fn flush(dir: &Path) {
+    use std::os::fd::AsRawFd;
+    if let Ok(dir) = File::open(dir)
+        && dir.sync_all().is_err()
+    {
+        // SAFETY: the folder stays open throughout the call.
+        unsafe { libc::fsync(dir.as_raw_fd()) };
+    }
 }
 
 /// For folders and our own copies. The attribute belongs to all names of a file,
@@ -118,7 +155,7 @@ impl Staging {
         path: &Path,
         target: &Path,
         source: &Metadata,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         // Read bytes and metadata through the same handle. A rename must not
         // mix one file's contents with another file's access controls.
         let mut input = File::open(path)?;
@@ -130,7 +167,7 @@ impl Staging {
         // Another name of the same file, as Cargo and Git make them, becomes a
         // file of its own. Two disks cannot share one.
         #[cfg(target_os = "macos")]
-        replace::copy_attributes(&file, &input)?;
+        replace::copy_attributes(&file, &input, libc::COPYFILE_XATTR)?;
         // On a Mac, flush the file here and wait for the physical device once
         // for the whole batch, after every name is in its final location.
         #[cfg(target_os = "macos")]
@@ -143,16 +180,14 @@ impl Staging {
         }
         #[cfg(not(target_os = "macos"))]
         file.sync_all()?;
-        Ok(())
+        #[cfg(target_os = "macos")]
+        return Ok(replace::has_rules(&input));
+        #[cfg(not(target_os = "macos"))]
+        Ok(false)
     }
 
     #[cfg(windows)]
-    pub(super) fn copy_file(
-        &mut self,
-        path: &Path,
-        target: &Path,
-        source: &Metadata,
-    ) -> Result<()> {
+    pub(super) fn copy_file(&mut self, path: &Path, target: &Path, _: &Metadata) -> Result<bool> {
         use windows_sys::Win32::Storage::FileSystem::CopyFileW;
         // SAFETY: both UTF-16 paths live through the call. Copy alternate data
         // streams as well, and fail if the destination already exists.
@@ -161,12 +196,13 @@ impl Staging {
         }
         self.created(target, false);
         // Git keeps its objects read-only. Such a copy cannot be flushed.
+        let access = target.symlink_metadata()?.permissions();
         writable(target)?;
         File::options().write(true).open(target)?.sync_all()?;
-        if source.permissions().readonly() {
-            fs::set_permissions(target, source.permissions())?;
+        if access.readonly() {
+            fs::set_permissions(target, access)?;
         }
-        Ok(())
+        Ok(false)
     }
 }
 
