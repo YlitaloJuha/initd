@@ -205,6 +205,31 @@ fn closing_in_the_same_frame_as_the_first_edit_keeps_that_edit() -> Result<()> {
 }
 
 #[test]
+fn an_undone_edit_leaves_nothing_to_ask_about_before_closing() -> Result<()> {
+    let (_dir, mut app, ctx) = super::find::opened(&[("a.txt", "old")])?;
+    let edit = |app: &mut App, to: &str| {
+        let to = to.to_owned();
+        app.explorer.get_mut(&0).unwrap().docs[0].edit(|s| *s = to);
+    };
+    edit(&mut app, "new");
+    press(&mut app, &ctx, Key::W, command());
+    let t = ctx.input(|i| i.time);
+    assert!(shows(
+        &render(&mut app, &ctx, SIZE, t + 0.1),
+        "Unsaved changes"
+    ));
+    edit(&mut app, "old");
+    assert!(!app.explorer[&0].docs[0].dirty());
+    let out = render(&mut app, &ctx, SIZE, t + 0.2);
+    assert!(!shows(&out, "Unsaved changes") && names(&app) == ["a.txt"]);
+    // The same goes for the frame in which the file is closed again.
+    app.explorer.get_mut(&0).unwrap().close_dirty = Some(0);
+    press(&mut app, &ctx, Key::W, command());
+    assert!(names(&app).is_empty());
+    Ok(())
+}
+
+#[test]
 fn closed_files_and_tabs_come_back_and_unsaved_edits_are_asked_about() -> Result<()> {
     let (dir, mut app, ctx) = window()?;
     let reopen = command() | Modifiers::SHIFT;

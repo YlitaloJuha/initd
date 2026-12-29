@@ -210,11 +210,15 @@ impl App {
             mut wrap,
         } = bar.show(ui, pages, &mut ex.wrap);
         save |= pressed;
+        let unsaved = doc.dirty() || pages.paste.is_some();
         if saving || save {
             ex.close_dirty = None;
             close = false;
-        } else if close && (doc.dirty() || pages.paste.is_some()) {
+        } else if close && unsaved {
             ex.close_dirty = Some(i);
+        } else if ex.close_dirty == Some(i) && !unsaved {
+            // The edit was undone, so there is nothing left to ask about.
+            ex.close_dirty = None;
         }
         let mut discard = false;
         if ex.close_dirty == Some(i) {
