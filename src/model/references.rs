@@ -72,17 +72,27 @@ pub(crate) fn at_reference(path: &Path, roots: &[PathBuf]) -> Option<String> {
     )
 }
 
+/// Whether what follows a path could still belong to its last name. A line number,
+/// a closing bracket or an apostrophe does not, and neither does the end of a sentence.
+fn goes_on(after: &str) -> bool {
+    // The full stop of "report.pdf." ends a sentence, that of "report.pdf.bak" does not.
+    // In the same way "src/" is still the folder, and "src/main.rs" is something else.
+    let next = after.trim_start_matches(['.', '/']).chars().next();
+    let line = after.strip_prefix("#L").and_then(|n| n.chars().next());
+    !line.is_some_and(|c| c.is_ascii_digit())
+        && next.is_some_and(|c| c.is_alphanumeric() || "-_\\@#+=~%&$^([{".contains(c))
+}
+
 // An edited @report.pdf.bak no longer names @report.pdf. Backtick paths
 // have their own end delimiter and can be followed by other text.
 fn occurrences<'a>(text: &'a str, reference: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
     text.match_indices(reference).filter_map(move |(start, _)| {
         let end = start + reference.len();
         if reference.starts_with('@') {
+            // It can stand in brackets or quotes, but not in the middle of an address.
             let before = text[..start].chars().next_back();
-            let after = text[end..].trim_start_matches(['.', ',', ':', ';', '!', '?', ')', ']']);
-            if !before.is_none_or(char::is_whitespace)
-                || !after.chars().next().is_none_or(char::is_whitespace)
-            {
+            let inside = |c: char| c.is_alphanumeric() || "._-+%/\\@".contains(c);
+            if before.is_some_and(inside) || goes_on(&text[end..]) {
                 return None;
             }
         }
@@ -107,13 +117,16 @@ pub(super) fn named(text: &str, file: &Path) -> Option<String> {
     std::iter::once(file).chain(relatives).find_map(|path| {
         let name = path.to_str()?;
         let visible = display_path(path);
-        [
-            code_path(name),
-            format!("@{visible}"),
-            format!("@\"{visible}\""),
-        ]
-        .into_iter()
-        .find(|r| included(text, r))
+        // A folder is written with a slash at its end.
+        ["", "/"].into_iter().find_map(|end| {
+            [
+                code_path(&format!("{name}{end}")),
+                format!("@{visible}{end}"),
+                format!("@\"{visible}{end}\""),
+            ]
+            .into_iter()
+            .find(|r| included(text, r))
+        })
     })
 }
 
@@ -268,6 +281,55 @@ mod tests {
         assert!(named(&format!("Read {path}.bak"), &file).is_none());
         assert!(named("Read someone@totals.pdf", &file).is_none());
         assert!(named("Read @other/totals.pdf", &file).is_none());
+        let folder = Path::new("root").join("my src");
+        for text in ["`my src/`", "@\"my src/\""] {
+            assert_eq!(
+                named(&format!("Review {text} please"), &folder),
+                Some(text.into())
+            );
+        }
+    }
+
+    #[test]
+    fn a_reference_counts_wherever_a_sentence_can_hold_it() {
+        let path = PathBuf::from("cart.rs");
+        let draft = |text: &str| Draft {
+            text: text.into(),
+            references: vec![("@src/cart.rs".into(), path.clone())],
+            ..Draft::default()
+        };
+        for text in [
+            "@src/cart.rs",
+            "See @src/cart.rs:42 first",
+            "See @src/cart.rs:42:7.",
+            "See @src/cart.rs#L42",
+            "See (@src/cart.rs), then stop",
+            "See \"@src/cart.rs\"",
+            "@src/cart.rs's total",
+            "@src/cart.rs’s total",
+            "Is it @src/cart.rs?",
+            "Read @src/cart.rs...",
+            "Files:@src/cart.rs,@src/b.rs",
+        ] {
+            assert_eq!(draft(text).inputs(), [path.clone()], "{text}");
+        }
+        for text in [
+            "@src/cart.rs.bak",
+            "@src/cart.rs2",
+            "@src/cart.rs-old",
+            "@src/cart.rs/x",
+            "@src/cart.rs#2",
+            "me@src/cart.rs",
+            "lib/@src/cart.rs",
+        ] {
+            assert!(draft(text).inputs().is_empty(), "{text}");
+        }
+        // A folder can be written with the slash at its end.
+        let mut folder = draft("Look in @src/ now");
+        folder.references[0].0 = "@src".into();
+        assert_eq!(folder.inputs(), [path]);
+        folder.text = "Look at @src/cart.rs".into();
+        assert!(folder.inputs().is_empty());
     }
 
     #[cfg(windows)]

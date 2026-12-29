@@ -1030,9 +1030,12 @@ fn a_checkout_switch_updates_the_displayed_path_and_keeps_unrelated_text() -> Re
     s.folders = old.clone();
     let original = model::at_reference(&before, &s.folders).unwrap();
     let unrelated = format!("{original}.bak");
-    s.draft.add_reference(original, before.clone());
+    s.draft.add_reference(original.clone(), before.clone());
     s.draft.mention(&before, &s.folders)?;
     s.draft.text.push_str(&unrelated);
+    // It is the same file with a line number, or in brackets.
+    let near = |name: &str| format!(" {name}:12 ({name}) {name}'s");
+    s.draft.text.push_str(&near(&original));
     let switched = trees::Outcome::Switched(s.id.clone(), old, new.clone());
     app.tree_result(&ctx, Ok(switched));
     let desk = saved(app)?;
@@ -1040,7 +1043,11 @@ fn a_checkout_switch_updates_the_displayed_path_and_keeps_unrelated_text() -> Re
     assert_eq!(s.folders, new);
     let absolute = format!("@\"{}\"", rank::shown(&after));
     let relative = format!("`{}`", Path::new("cart review").join("main.rs").display());
-    assert_eq!(s.draft.text, format!("{absolute} {relative} {unrelated}"));
+    let near = near(&absolute);
+    assert_eq!(
+        s.draft.text,
+        format!("{absolute} {relative} {unrelated}{near}")
+    );
     assert_eq!(s.draft.inputs(), [after]);
     Ok(())
 }
