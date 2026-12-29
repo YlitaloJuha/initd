@@ -85,10 +85,14 @@ fn goes_on(reference: &str, after: &str) -> bool {
     if reference.ends_with('"') {
         return false;
     }
-    // Finnish or German put an ending behind a hyphen, as in "main.rs-tiedosto".
-    // Without an extension it can be another name, such as LICENSE-MIT.
-    if after.starts_with('-') && Path::new(reference).extension().is_some() {
-        return false;
+    // Finnish or German put an ending behind a hyphen, as in "main.rs-tiedosto". But
+    // "report.docx-signed.pdf" is another file, and LICENSE-MIT can be one.
+    if let Some(rest) = after.strip_prefix('-') {
+        let part = |c: char| c.is_alphanumeric() || "-_~./".contains(c);
+        let end = rest.find(|c| !part(c)).unwrap_or(rest.len());
+        let word = rest[..end].trim_end_matches(['.', '/']);
+        let name = Path::new(reference.trim_start_matches('@'));
+        return word.contains(['.', '/']) || name.extension().is_none() && !word.is_empty();
     }
     // "src/" is still the folder, and "src/main.rs" or "app/[id]" is something else.
     let (after, more) = match after.strip_prefix('/') {
@@ -121,9 +125,20 @@ fn included(text: &str, reference: &str) -> bool {
     occurrences(text, reference).next().is_some()
 }
 
+/// What a prompt that is drafted again calls one of its files. Our own spelling comes
+/// first: in the folder "shop", "shop/config.py" is not the file at its top.
+pub(super) fn restored(text: &str, file: &Path, roots: &[PathBuf]) -> Option<String> {
+    let code = name_in(file, roots).ok().map(|name| code_path(&name));
+    [code, at_reference(file, roots)]
+        .into_iter()
+        .flatten()
+        .find(|own| included(text, own))
+        .or_else(|| named(text, file))
+}
+
 // A restored prompt can contain relative or absolute references. Check the
 // whole spelling, including any @ or backtick within the directory name.
-pub(super) fn named(text: &str, file: &Path) -> Option<String> {
+fn named(text: &str, file: &Path) -> Option<String> {
     if !text.contains(file.file_name()?.to_str()?) {
         return None;
     }
@@ -181,6 +196,13 @@ impl Draft {
             } else {
                 // Older saved drafts can have plain, user-written labels.
                 reference.clone()
+            };
+            // Letters can follow the closing quote at once.
+            let updated = match updated.strip_prefix('@') {
+                Some(name) if reference.starts_with("@\"") && !name.starts_with('"') => {
+                    format!("@\"{name}\"")
+                }
+                _ => updated,
             };
             *path = target;
             if *reference != updated {
@@ -328,6 +350,54 @@ mod tests {
     }
 
     #[test]
+    fn a_prompt_drafted_again_keeps_its_files_apart_in_another_checkout() {
+        let system = |text: &str| text.replace('/', std::path::MAIN_SEPARATOR_STR);
+        let root = std::env::temp_dir().join("initd-none").join("shop");
+        let other = root.with_file_name("review");
+        let top = root.join("config.py");
+        let inner = root.join("shop").join("config.py");
+        let moved = |path: &Path| Some(other.join(path.strip_prefix(&root).ok()?));
+        for text in [
+            system("Compare `config.py` with `shop/config.py`"),
+            system("Compare `shop/config.py` with `config.py`"),
+            "Compare @config.py with @shop/config.py".into(),
+            format!("Move @config.py to {}", system("`shop/config.py`")),
+        ] {
+            let roots = std::slice::from_ref(&root);
+            let find = |file: &PathBuf| Some((restored(&text, file, roots)?, file.clone()));
+            let mut draft = Draft {
+                text: text.clone(),
+                references: [&top, &inner].into_iter().filter_map(find).collect(),
+                ..Draft::default()
+            };
+            assert_eq!(draft.inputs(), [top.clone(), inner.clone()], "{text}");
+            draft.remap_references(std::slice::from_ref(&other), moved);
+            assert_eq!(draft.text, text);
+            let after = [&top, &inner].map(|path| moved(path).unwrap());
+            assert_eq!(draft.inputs(), after, "{text}");
+        }
+    }
+
+    #[test]
+    fn quotes_stay_around_a_path_that_no_longer_needs_them() {
+        let dir = std::env::temp_dir().join("initd-none");
+        let roots = |name: &str| [dir.join("notes"), dir.join(name)];
+        let (old, new) = (roots("my app"), roots("my-app"));
+        let file = old[1].join("main.rs");
+        let name = at_reference(&file, &old).unwrap();
+        let mut draft = Draft {
+            text: format!("Avaa {name}n sisältö"),
+            references: vec![(name, file)],
+            ..Draft::default()
+        };
+        let after = new[1].join("main.rs");
+        draft.remap_references(&new, |_| Some(after.clone()));
+        let shown = display_path(&after).into_owned();
+        assert_eq!(draft.text, format!("Avaa @\"{shown}\"n sisältö"));
+        assert_eq!(draft.inputs(), [after]);
+    }
+
+    #[test]
     fn a_reference_counts_wherever_a_sentence_can_hold_it() {
         let path = PathBuf::from("cart.rs");
         let draft = |text: &str| Draft {
@@ -365,10 +435,22 @@ mod tests {
             "@src/cart.rs/[id]",
             "@src/cart.rs/.env",
             "@src/cart.rsä",
+            "@src/cart.rs-signed.pdf",
+            "@src/cart.rs-snapshots/a.png",
             "me@src/cart.rs",
             "lib/@src/cart.rs",
         ] {
             assert!(draft(text).inputs().is_empty(), "{text}");
+        }
+        for (name, text, counts) in [
+            ("@.env", "Copy @.env-example", false),
+            ("@.env", "Copy @.env- now", true),
+            ("@LICENSE", "Read @LICENSE-MIT", false),
+            ("@LICENSE", "Read @LICENSE->@NOTICE", true),
+        ] {
+            let mut draft = draft(text);
+            draft.references[0].0 = name.into();
+            assert_eq!(draft.inputs().len(), usize::from(counts), "{text}");
         }
         let mut quoted = draft("@\"my cart.rs\"를 and more");
         quoted.references[0].0 = "@\"my cart.rs\"".into();

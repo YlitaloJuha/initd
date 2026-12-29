@@ -291,7 +291,7 @@ pub fn addressed(text: &str) -> Option<(Provider, &str)> {
 }
 
 mod references;
-use references::named;
+use references::restored;
 pub(crate) use references::{at_name, at_reference, code_path, display_path, name_in};
 
 impl Draft {
@@ -1240,7 +1240,7 @@ impl Session {
         for file in &self.history[n].files {
             if file.starts_with(media) {
                 self.draft.images.push(file.clone());
-            } else if let Some(reference) = named(&text, file) {
+            } else if let Some(reference) = restored(&text, file, &self.folders) {
                 self.draft.references.push((reference, file.clone()));
             }
         }
