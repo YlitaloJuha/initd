@@ -266,7 +266,8 @@ impl App {
                 let r = ui.max_rect();
                 let strip = r;
                 let drag = ui.interact(r, ui.id().with("drag"), Sense::drag() - Sense::FOCUSABLE);
-                if drag.drag_started() {
+                // Without the button the window would stay on the pointer.
+                if drag.drag_started() && !motion::dialog::lets_go(ctx) {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {

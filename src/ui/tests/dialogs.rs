@@ -1028,6 +1028,27 @@ fn no_click_from_before_a_question_was_seen_answers_it() -> Result<()> {
     Ok(())
 }
 
+/// The clicks from before still wait in the frame that hears the first one for the question.
+#[test]
+fn a_click_on_a_question_counts_in_slow_frames_too() -> Result<()> {
+    let (_dir, mut app, ctx) = find::opened(&[("a.txt", "old")])?;
+    app.explorer.get_mut(&0).unwrap().docs[0].edit(|text| text.push('!'));
+    rest(&mut app, &ctx);
+    app.dialog = Dialog::Closing;
+    let out = next(&mut app, &ctx, vec![]);
+    let to = label_pos(&out, "Discard unsaved edits and close");
+    let click = || [true, false].map(|down| primary(to, down)).to_vec();
+    let mut slow = |events| {
+        let time = ctx.input(|i| i.time) + 0.4;
+        frame(&mut app, &ctx, SIZE, time, events);
+        app.ready_to_close
+    };
+    assert!(!slow([hover(to), click(), click()].concat()));
+    assert!(!slow(click()), "it waits for the ones from before");
+    assert!(slow(vec![]));
+    Ok(())
+}
+
 /// The answer to a dialog has its own frame, and what was typed before it comes first.
 #[test]
 fn what_is_typed_right_before_a_click_in_a_dialog_counts() -> Result<()> {

@@ -133,16 +133,19 @@ pub(in crate::ui) fn watch(ctx: &Context, input: &mut egui::RawInput, down: impl
     };
     let mut gone = ctx.input(|i| i.pointer.latest_pos()).is_none();
     let mut cancel = false;
+    // Then the row is dropped, whatever comes after that.
+    let mut up = super::dialog::lets_go(ctx);
     input.events.retain(|event| {
+        up |= super::dialog::ends_drag(event);
         match event {
             Event::PointerGone => gone = true,
             Event::PointerMoved(_) | Event::PointerButton { .. } => gone = false,
-            Event::WindowFocused(false) => cancel = true,
+            Event::WindowFocused(false) => cancel |= !up,
             Event::Key {
                 key: Key::Escape,
                 pressed: true,
                 ..
-            } => {
+            } if !up => {
                 cancel = true;
                 return false;
             }
@@ -150,7 +153,7 @@ pub(in crate::ui) fn watch(ctx: &Context, input: &mut egui::RawInput, down: impl
         }
         true
     });
-    if gone && !down() {
+    if gone && !up && !down() {
         input.events.push(Event::PointerButton {
             pos: live.at,
             button: PointerButton::Primary,

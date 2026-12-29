@@ -207,10 +207,9 @@ impl Comment {
             scroll::keep_place(&ui);
             ui.input_mut(|i| {
                 cancel = i.consume_key(Modifiers::NONE, Key::Escape);
-                add = !i.modifiers.shift
-                    && (i.consume_key(Modifiers::COMMAND, Key::Enter)
-                        || i.consume_key(Modifiers::CTRL, Key::Enter)
-                        || i.consume_key(Modifiers::NONE, Key::Enter));
+                add = [Modifiers::COMMAND, Modifiers::CTRL, Modifiers::NONE]
+                    .into_iter()
+                    .any(|held| chat::enter(i, held));
             });
         }
         let shown = Frame::new()

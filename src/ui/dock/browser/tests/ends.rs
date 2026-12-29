@@ -358,6 +358,38 @@ fn an_agent_on_the_next_page_does_not_hear_where_the_last_one_wanted_to_go() {
     }
 }
 
+/// The page goes on by itself right after the window that initd has stopped.
+#[test]
+fn a_click_tells_of_a_stopped_window_also_when_the_page_goes_on() {
+    let to = "https://ends-login.test/?state=1";
+    let click = every_action().remove(3);
+    assert!(matches!(click, Task::Click { .. }));
+    for (provider, reads) in MODES.into_iter().flat_map(|p| [(p, false), (p, true)]) {
+        let mut way = Way::on("https://ends-with-a-login.test/", provider);
+        shared::let_in_again(&site(way.address), false);
+        let asked = way.begin(&click, By::Mode);
+        for _ in 0..9 {
+            if way.tab.step() != "settle" {
+                way.go_on();
+            }
+        }
+        way.tab.send(Event::Stopped(to.into()));
+        if reads {
+            way.end(End::Reads);
+        }
+        way.tab.send(Event::Loading(true));
+        // It worked in any case.
+        let answer = asked.answer().unwrap();
+        assert_eq!(answer.contains(to), !reads, "{answer}");
+        way.tab.open("https://ends-with-a-login.test/next");
+        way.tab.send(Event::Loading(false));
+        way.tab.send(CLEAN);
+        let look = way.begin(&Task::Inspect, By::Mode);
+        way.run_out();
+        assert!(!look.answer().unwrap().contains(to));
+    }
+}
+
 #[test]
 fn local_pages_ask_again_once_the_setting_is_off() {
     for (provider, step) in MODES.into_iter().flat_map(|p| (0..5).map(move |n| (p, n))) {

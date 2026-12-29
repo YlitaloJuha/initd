@@ -357,8 +357,7 @@ impl Suggestions {
             accept = input.consume_key(egui::Modifiers::NONE, Key::Tab)
                 || ((self.navigated
                     || (t.query.len() > 1 && self.rows[self.selected].value != t.query))
-                    && !input.modifiers.shift
-                    && input.consume_key(egui::Modifiers::NONE, Key::Enter));
+                    && chat::enter(input, egui::Modifiers::NONE));
         });
         if self.dismissed {
             // egui drops focus on Escape before the popup sees the key.

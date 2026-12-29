@@ -10,8 +10,8 @@
 
 use super::*;
 use egui::{
-    Area, Color32, Event, Frame, LayerId, Modal, ModalResponse, Order, Popup, Pos2, RawInput, Rect,
-    TextureId, Ui,
+    Area, Color32, Event, Frame, LayerId, Modal, ModalResponse, Order, PointerButton, Popup, Pos2,
+    RawInput, Rect, TextureId, Ui,
     accesskit::Action,
     epaint::{ClippedShape, Shape, TextureHandle},
     layers::{PaintList, ShapeIdx},
@@ -30,6 +30,8 @@ pub(in crate::ui) const PAUSE: f64 = 0.4;
 pub(in crate::ui) const NEAR: f32 = 24.;
 /// What egui still takes for a click and not for a drag.
 const CLICK: f32 = 6.;
+/// Less than half of the space between two buttons.
+const STAYS: f32 = 2.5;
 /// The longest a key is down before it repeats.
 const REPEAT: f64 = 2.;
 /// The keys that answer a question.
@@ -465,8 +467,10 @@ struct Guard {
     /// It takes no click before this, and no key.
     clicks: f64,
     keys: f64,
-    /// What waits for the next frame came while this one drew the question, however long it took.
+    /// This frame drew the question. What the next one gets came meanwhile, however long it took.
     new: bool,
+    /// So what came for this frame or before is not for the question.
+    unseen: Option<u64>,
     /// Whether that is only for clicks near the last one.
     near: bool,
     /// The keys that were down when the question changed.
@@ -475,9 +479,16 @@ struct Guard {
     /// A button went down on another question, and is still down.
     begun: bool,
     /// What egui has to hear in a frame of its own, after the rest.
-    later: Vec<Event>,
-    /// The frame in which the first of it came, or this one.
-    came: u64,
+    later: Vec<(Came, Event)>,
+    /// When the first answer of this frame came.
+    came: Came,
+}
+
+/// The first frame that could have heard an event. It is judged by that, also if it waits.
+#[derive(Clone, Copy, Default)]
+pub(in crate::ui) struct Came {
+    pub(in crate::ui) frame: u64,
+    pub(in crate::ui) time: f64,
 }
 
 #[derive(Clone)]
@@ -505,27 +516,27 @@ impl Down {
 pub(in crate::ui) fn watch(ctx: &Context, input: &mut RawInput, together: bool) {
     let now = input.time.unwrap_or_else(|| ctx.input(|i| i.time));
     // With the window on its way out there may be no next frame.
-    let together = together || input.viewport().close_requested();
-    // One that moved in an earlier frame is a drag for egui already.
-    let origin = ctx.input(|i| {
-        let still = !i.pointer.is_decidedly_dragging();
-        i.pointer.press_origin().filter(|_| still)
+    let closes = input.viewport().close_requested();
+    let from = ctx.input(|i| {
+        let origin = i.pointer.press_origin()?;
+        // Any move belongs to a drag that egui knows.
+        let drags = i.pointer.is_decidedly_dragging();
+        let at = i.pointer.latest_pos().filter(|_| drags);
+        Some(at.map_or((origin, CLICK), |at| (at, 0.)))
     });
-    let frame = ctx.cumulative_frame_nr();
+    let new = Came {
+        frame: ctx.cumulative_frame_nr(),
+        time: now,
+    };
     with(ctx, |stage| {
         let guard = &mut stage.guard;
-        if guard.later.is_empty() {
-            guard.came = frame;
+        if std::mem::take(&mut guard.new) {
+            guard.unseen = Some(new.frame);
         }
-        let new = std::mem::take(&mut guard.new);
-        if new {
-            guard.clicks = guard.clicks.max(now.next_up());
-            if !guard.near {
-                guard.keys = guard.keys.max(now.next_up());
-            }
-        }
-        let mut events = std::mem::take(&mut guard.later);
+        let later = std::mem::take(&mut guard.later);
+        let (mut came, mut events): (Vec<_>, Vec<_>) = later.into_iter().unzip();
         events.append(&mut input.events);
+        came.resize(events.len(), new);
         // One answer in a frame. The next is for what stands there then.
         let answer = events.iter().position(answers).filter(|n| {
             let more = |e| answers(e) || presses(e);
@@ -535,20 +546,22 @@ pub(in crate::ui) fn watch(ctx: &Context, input: &mut RawInput, together: bool) 
         // typed first. A file closed by that press would lose it without a question.
         let press = (events.iter().position(types))
             .and_then(|n| Some(n + events[n..].iter().position(presses)?))
-            .filter(|_| !together);
+            .filter(|_| !together && !closes);
         let ends = [
             answer.map(|n| n + 1),
             press,
-            moves_on(&events).filter(|_| !together),
-            up_after_moves(&events, origin).filter(|_| !together),
+            moves_on(&events).filter(|_| !closes),
+            up_after_moves(&events, from).filter(|_| !closes),
         ];
         if let Some(end) = ends.into_iter().flatten().min() {
-            guard.later = events.split_off(end);
-            // What waits once more still came before anybody saw the question.
-            guard.new |= new;
+            let later = came.split_off(end).into_iter();
+            guard.later = later.zip(events.split_off(end)).collect();
             ctx.request_repaint();
         }
-        events.retain(|event| guard.hears(event, now));
+        let first = events.iter().position(|e| answers(e) || presses(e));
+        guard.came = first.map_or(new, |n| came[n]);
+        let mut came = came.into_iter();
+        events.retain(|event| guard.hears(event, came.next().unwrap_or(new), now));
         let released = |event: &Event| matches!(event, Event::PointerButton { pressed: false, .. });
         if guard.begun
             && let Some(n) = events.iter().position(released)
@@ -577,9 +590,27 @@ pub(in crate::ui) fn turned(ctx: &Context) {
     });
 }
 
-/// The frame for which the oldest of what this one hears came.
-pub(in crate::ui) fn came(ctx: &Context) -> u64 {
+/// When the click or the key came that this frame hears.
+pub(in crate::ui) fn came(ctx: &Context) -> Came {
     with(ctx, |stage| stage.guard.came)
+}
+
+/// Whether the main button went up already, which egui hears in the next frame.
+pub(in crate::ui) fn lets_go(ctx: &Context) -> bool {
+    with(ctx, |stage| {
+        stage.guard.later.iter().any(|(_, e)| ends_drag(e))
+    })
+}
+
+pub(super) fn ends_drag(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::PointerButton {
+            button: PointerButton::Primary,
+            pressed: false,
+            ..
+        }
+    )
 }
 
 fn button(event: &Event) -> Option<Pos2> {
@@ -590,7 +621,7 @@ fn button(event: &Event) -> Option<Pos2> {
 }
 
 /// egui looks for what is under a button where the pointer is at the end of the frame. After a
-/// click on Deny that can be the button beside it.
+/// click on Deny that can be the button beside it, or the nearest one from between them.
 fn moves_on(events: &[Event]) -> Option<usize> {
     let mut from = None;
     events.iter().position(|event| {
@@ -598,17 +629,17 @@ fn moves_on(events: &[Event]) -> Option<usize> {
             Event::PointerMoved(to) => Some(*to),
             event => button(event),
         };
-        let far = matches!((from, at), (Some(from), Some(at)) if Pos2::distance(from, at) > CLICK);
+        let far = matches!((from, at), (Some(from), Some(at)) if Pos2::distance(from, at) > STAYS);
         from = button(event).or(from);
         far
     })
 }
 
-/// egui knows of a drag only after a frame in which it moves with the button still down.
-fn up_after_moves(events: &[Event], origin: Option<Pos2>) -> Option<usize> {
-    let from = origin?;
+/// egui knows of a drag, and of its last moves, only in a frame with the button still down.
+fn up_after_moves(events: &[Event], from: Option<(Pos2, f32)>) -> Option<usize> {
+    let (from, reach) = from?;
     let n = events.iter().position(|e| button(e).is_some())?;
-    let far = |e: &Event| matches!(e, Event::PointerMoved(to) if from.distance(*to) > CLICK);
+    let far = |e: &Event| matches!(e, Event::PointerMoved(to) if from.distance(*to) > reach);
     events[..n].iter().any(far).then_some(n)
 }
 
@@ -651,7 +682,7 @@ impl Guard {
         // It came with the answer, and was for the same question. egui still has to hear of a
         // button that goes up.
         self.later
-            .retain(|event| !chooses(event) && !presses(event));
+            .retain(|(_, event)| !chooses(event) && !presses(event));
         self.begun = self.question.is_some() && ctx.input(|i| i.pointer.any_down());
         self.question = question;
         let time = ctx.input(|i| i.time);
@@ -669,6 +700,7 @@ impl Guard {
         self.down.extend(down);
         self.near = !replaced;
         self.new = question.is_some();
+        self.unseen = None;
         if question.is_none() {
             // Whatever is behind it hears everything at once.
             (self.clicks, self.keys) = (time, time);
@@ -689,14 +721,17 @@ impl Guard {
         ctx.input_mut(|i| i.events.retain(|event| !chooses(event)));
     }
 
-    fn hears(&mut self, event: &Event, now: f64) -> bool {
+    fn hears(&mut self, event: &Event, came: Came, now: f64) -> bool {
+        let unseen = self.unseen.is_some_and(|frame| came.frame <= frame);
+        let keys = came.time >= self.keys && (self.near || !unseen);
         match event {
             // Without its press, letting go is no click.
             Event::PointerButton {
                 pos, pressed: true, ..
             } => {
                 let near = |(_, last): (f64, Pos2)| last.distance(*pos) < NEAR;
-                if now < self.clicks && (!self.near || self.pressed.is_some_and(near)) {
+                let early = unseen || came.time < self.clicks;
+                if early && (!self.near || self.pressed.is_some_and(near)) {
                     return false;
                 }
                 self.pressed = Some((now, *pos));
@@ -704,10 +739,10 @@ impl Guard {
             Event::Key { key, pressed, .. } if ANSWERS.contains(key) => {
                 let n = self.down.iter().position(|down| down.key == *key);
                 let mut down = n.map(|n| self.down.swap_remove(n));
-                let old = down
-                    .as_ref()
-                    .is_some_and(|down| now < down.until || down.held && now - down.heard < REPEAT);
-                let hears = !pressed || !old && now >= self.keys;
+                let old = down.as_ref().is_some_and(|down| {
+                    came.time < down.until || down.held && came.time - down.heard < REPEAT
+                });
+                let hears = !pressed || !old && keys;
                 if !hears {
                     // It goes on repeating.
                     let until = down.as_ref().map_or(now, |down| down.until);
@@ -719,7 +754,7 @@ impl Guard {
                 }
                 return hears;
             }
-            Event::AccessKitActionRequest(_) => return now >= self.keys || !chooses(event),
+            Event::AccessKitActionRequest(_) => return keys || !chooses(event),
             Event::WindowFocused(false) => self.down.clear(),
             _ => {}
         }

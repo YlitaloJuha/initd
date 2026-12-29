@@ -681,11 +681,13 @@ impl Browser {
             return;
         };
         self.keyboard_back();
-        run.request.reply(match run.step {
+        let may = self.may_touch().is_ok() && self.verdict(&run) == Verdict::Allow;
+        match run.step {
             // The click worked, and this is what came of it.
-            Step::Settle(_, result) => result,
-            _ => Err(reason.to_owned()),
-        });
+            Step::Settle(_, result) if may => self.finished(run.request, &run.agent, result),
+            Step::Settle(_, result) => run.request.reply(result),
+            _ => run.request.reply(Err(reason.to_owned())),
+        }
     }
     /// The user takes over, so the page may go anywhere again.
     fn lead_ends(&mut self) {

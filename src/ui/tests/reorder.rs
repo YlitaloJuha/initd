@@ -132,6 +132,58 @@ fn a_prompt_is_dragged_right_after_typing_too() -> Result<()> {
     Ok(())
 }
 
+/// The whole drag is in one slow frame, and the drop waits for the next.
+#[test]
+fn what_comes_after_a_quick_drop_does_not_undo_it() -> Result<()> {
+    for then in [
+        vec![key(Key::Escape)],
+        vec![egui::Event::WindowFocused(false)],
+    ] {
+        let (_dir, mut app, ctx) = waiting("one two three")?;
+        let (from, step) = grip(&mut app, &ctx, "one");
+        let to = from + vec2(0., 2. * step + 6.);
+        let way = [hover(from + vec2(0., step)), hover(to)].concat();
+        for events in [
+            [hover(from), vec![primary(from, true)]].concat(),
+            [way, vec![primary(to, false)]].concat(),
+            then,
+        ] {
+            let time = ctx.input(|i| i.time) + 0.2;
+            frame(&mut app, &ctx, SIZE, time, events);
+        }
+        rest(&mut app, &ctx);
+        assert_eq!(queue(&app), "two three one");
+    }
+    Ok(())
+}
+
+/// The system would move the window until the next click.
+#[test]
+fn the_window_is_not_dragged_once_the_button_is_up() -> Result<()> {
+    let (_dir, mut app, ctx) = app()?;
+    rest(&mut app, &ctx);
+    let from = pos2(SIZE[0] as f32 - 200., 18.);
+    let to = from + vec2(60., 0.);
+    let press = [hover(from), vec![primary(from, true)]].concat();
+    let drop = [hover(to), vec![primary(to, false)]].concat();
+    for (frames, asks) in [
+        (vec![[press.clone(), drop.clone()].concat()], 0),
+        (vec![press, drop], 1),
+    ] {
+        let mut asked = 0;
+        for events in frames.into_iter().chain([vec![], vec![], vec![]]) {
+            let time = ctx.input(|i| i.time) + 0.2;
+            let out = frame(&mut app, &ctx, SIZE, time, events);
+            let commands = out.viewport_output.values().flat_map(|v| &v.commands);
+            asked += commands
+                .filter(|c| matches!(c, egui::ViewportCommand::StartDrag))
+                .count();
+        }
+        assert_eq!(asked, asks);
+    }
+    Ok(())
+}
+
 #[test]
 fn escape_or_a_drop_beside_the_queue_puts_the_prompt_back() -> Result<()> {
     let (_dir, mut app, ctx) = waiting("one two three")?;

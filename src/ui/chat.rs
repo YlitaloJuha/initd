@@ -13,7 +13,7 @@ use crate::model::{format_token_limit, token_count};
 use activity::turn_status;
 pub(super) use activity::{activity_expanded, reset_activity, turn_line};
 use draft::{Intent, draft_field};
-pub(super) use draft::{caret, focus_at, focus_end};
+pub(super) use draft::{caret, enter, focus_at, focus_end};
 use egui::{FontId, Response, vec2};
 pub(super) use queue::{edited, editing_queue, queue_focused};
 

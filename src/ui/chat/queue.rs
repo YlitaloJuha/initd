@@ -363,9 +363,7 @@ fn editor(ui: &mut Ui, s: &Session, edit: &mut Edit, size: f32, keys: bool) -> O
     if keys && ui.memory(|m| m.has_focus(field) || m.had_focus_last_frame(field)) {
         ui.input_mut(|i| {
             cancel = i.consume_key(egui::Modifiers::NONE, Key::Escape);
-            save = !i.modifiers.shift
-                && (i.consume_key(egui::Modifiers::CTRL, Key::Enter)
-                    || i.consume_key(egui::Modifiers::COMMAND, Key::Enter));
+            save = enter(i, egui::Modifiers::CTRL) || draft::enter(i, egui::Modifiers::COMMAND);
         });
     }
     let p = &edit.original;

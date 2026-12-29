@@ -5,6 +5,17 @@ pub(in crate::ui) fn focus_end(ctx: &Context, idx: usize) {
     focus_at(ctx, idx, usize::MAX);
 }
 
+/// Takes Enter without Shift, which adds a line. In a slow frame Shift can be up again, so the
+/// key itself has to tell.
+pub(in crate::ui) fn enter(i: &mut egui::InputState, held: egui::Modifiers) -> bool {
+    let before = i.events.len();
+    i.events.retain(|event| {
+        !matches!(event, egui::Event::Key { key: Key::Enter, pressed: true, modifiers, .. }
+            if !modifiers.shift && modifiers.matches_logically(held))
+    });
+    i.events.len() < before
+}
+
 /// Like [`focus_end`], with the caret at a character index instead.
 pub(in crate::ui) fn focus_at(ctx: &Context, idx: usize, at: usize) {
     let id = egui::Id::new(("prompt", idx));
@@ -232,14 +243,10 @@ impl App {
             }
             // Shift+Enter stays with the text box, which adds a line.
             let enqueue = ctx.input_mut(|i| {
-                !i.modifiers.shift
-                    && (i.consume_key(egui::Modifiers::CTRL, Key::Enter)
-                        || i.consume_key(egui::Modifiers::COMMAND, Key::Enter))
+                enter(i, egui::Modifiers::CTRL) || enter(i, egui::Modifiers::COMMAND)
             });
             let submit = !enqueue
-                && ctx.input_mut(|i| {
-                    !i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, Key::Enter)
-                })
+                && ctx.input_mut(|i| enter(i, egui::Modifiers::NONE))
                 // Pressed for a request that had just gone.
                 && self.returned.is_none_or(|t| t.elapsed() > Duration::from_millis(700));
             if enqueue {

@@ -425,30 +425,64 @@ fn what_is_typed_right_before_a_click_on_send_goes_along() -> Result<()> {
     Ok(())
 }
 
-/// A slow frame can end between the press and the end of a drag.
+/// A slow frame can end between the press and the end of a drag, or before its last moves.
 #[test]
 fn a_drag_right_after_typing_selects_the_same_text() -> Result<()> {
-    let (_dir, mut app, ctx) = find::opened(&[("a.txt", "alpha beta gamma")])?;
-    app.focus_prompt = true;
-    let mut out = Default::default();
-    for _ in 0..4 {
-        out = find::send(&mut app, &ctx, vec![]);
+    for early in [None, Some(20.)] {
+        let (_dir, mut app, ctx) = find::opened(&[("a.txt", "alpha beta gamma")])?;
+        app.focus_prompt = true;
+        let mut out = Default::default();
+        for _ in 0..4 {
+            out = find::send(&mut app, &ctx, vec![]);
+        }
+        let from = label_pos(&out, "alpha beta gamma");
+        let to = from + egui::vec2(45., 0.);
+        let mut frames = vec![[typed("b"), hover(from), vec![primary(from, true)]].concat()];
+        // The press waits for one frame.
+        frames.extend(early.map(|_| vec![]));
+        frames.extend(early.map(|by| hover(from + egui::vec2(by, 0.))));
+        frames.extend([
+            [hover(to), vec![primary(to, false)]].concat(),
+            vec![],
+            vec![],
+            typed("X"),
+            vec![],
+        ]);
+        for events in frames {
+            let time = ctx.input(|i| i.time) + 0.2;
+            frame(&mut app, &ctx, SIZE, time, events);
+        }
+        assert_eq!(draft(&app), "b");
+        let text = app.explorer[&0].docs[0].text();
+        assert_eq!(text, "alpha beXma", "{early:?}");
     }
-    let from = label_pos(&out, "alpha beta gamma");
-    let to = from + egui::vec2(45., 0.);
-    for events in [
-        [typed("b"), hover(from), vec![primary(from, true)]].concat(),
-        [hover(to), vec![primary(to, false)]].concat(),
-        vec![],
-        vec![],
-        typed("X"),
-        vec![],
-    ] {
+    Ok(())
+}
+
+/// Shift goes up, or down, before the slow frame that hears Enter begins.
+#[test]
+fn enter_knows_itself_whether_shift_was_down() -> Result<()> {
+    let shift = egui::Modifiers::SHIFT;
+    for (held, now) in [(shift, Default::default()), (Default::default(), shift)] {
+        let (dir, mut app, ctx) = app()?;
+        let info = &mut app.setup.info[Provider::Claude as usize];
+        info.exe = dir.path().join("unused");
+        info.signed_in = true;
+        let s = app.desk.session_mut();
+        s.folders = vec![dir.path().to_owned()];
+        s.order.route = Route::Single(Provider::Claude);
+        app.focus_prompt = true;
+        settled(&mut app, &ctx, SIZE, 0.);
+        let line = [typed("one"), vec![key_with(Key::Enter, true, held)]].concat();
         let time = ctx.input(|i| i.time) + 0.2;
-        frame(&mut app, &ctx, SIZE, time, events);
+        frame_at_scale(&mut app, &ctx, SIZE, time, line, 1., now);
+        send(&mut app, &ctx, typed("two"));
+        if held.shift {
+            assert_eq!(draft(&app), "one\ntwo");
+        } else {
+            assert_eq!(app.desk.session().history[0].body, "one", "{}", app.notice);
+        }
     }
-    assert_eq!(draft(&app), "b");
-    assert_eq!(app.explorer[&0].docs[0].text(), "alpha beXma");
     Ok(())
 }
 

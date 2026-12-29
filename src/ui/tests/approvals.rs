@@ -175,12 +175,24 @@ fn a_press_too_early_never_answers_a_request() -> Result<()> {
 #[test]
 fn a_click_on_deny_never_allows_what_the_pointer_reaches_after_it() -> Result<()> {
     use provider::interaction::Reply;
-    for (typed, together) in [(true, false), (true, true), (false, true)] {
+    let (space, enter) = (|| stroke(Key::Space), || stroke(Key::Enter));
+    for (n, (key, together, then)) in [
+        (space(), false, vec![]),
+        (space(), true, vec![]),
+        (vec![], true, vec![]),
+        // In the message box.
+        (enter(), true, vec![]),
+        (space(), true, enter()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let (request, answer) = Request::from_initd("cargo test".into(), "note".into(), false);
         let (_dir, mut app, ctx) = asked(vec![request], vec![])?;
+        app.focus_prompt = n > 2;
+        after(&mut app, &ctx, 0.5, vec![]);
         let out = after(&mut app, &ctx, 0.5, vec![]);
         let (deny, allow) = (label_pos(&out, "Deny"), label_pos(&out, "Allow once"));
-        let key = if typed { stroke(Key::Space) } else { vec![] };
         let click = [key, mouse(deny, true), vec![primary(deny, false)]].concat();
         if together {
             after(&mut app, &ctx, 0.5, [click, hover(allow)].concat());
@@ -188,13 +200,55 @@ fn a_click_on_deny_never_allows_what_the_pointer_reaches_after_it() -> Result<()
             after(&mut app, &ctx, 0.3, click);
             after(&mut app, &ctx, 0.2, hover(allow));
         }
+        after(&mut app, &ctx, 0.01, then);
         for _ in 0..3 {
             after(&mut app, &ctx, 0.01, vec![]);
         }
-        assert!(
-            matches!(answer.answer(), Ok(Some(Reply::Decline))),
-            "{typed}"
-        );
+        assert!(matches!(answer.answer(), Ok(Some(Reply::Decline))), "{n}");
+    }
+    Ok(())
+}
+
+/// egui gives a press between two buttons to the nearest one.
+#[test]
+fn a_press_at_the_edge_of_deny_never_allows_as_the_pointer_goes_on() -> Result<()> {
+    use provider::interaction::Reply;
+    for (inside, by) in [(0.5, 4.), (0.5, 5.9), (1.9, 5.), (1.9, 5.9)] {
+        let (request, answer) = Request::from_initd("cargo test".into(), "note".into(), false);
+        let (_dir, mut app, ctx) = asked(vec![request], vec![])?;
+        ctx.enable_accesskit();
+        let out = after(&mut app, &ctx, 0.5, vec![]);
+        let tree = out.platform_output.accesskit_update.unwrap();
+        let mut nodes = tree.nodes.iter().map(|(_, node)| node);
+        let deny = nodes.find(|node| node.label() == Some("Deny")).unwrap();
+        let deny = deny.bounds().unwrap();
+        let at = egui::pos2(deny.x1 as f32 - inside, (deny.y0 + deny.y1) as f32 / 2.);
+        let to = at + egui::vec2(by, 0.);
+        after(&mut app, &ctx, 0.016, hover(at));
+        let press = [vec![primary(at, true)], hover(to)].concat();
+        after(&mut app, &ctx, 0.016, press);
+        after(&mut app, &ctx, 0.016, vec![primary(to, false)]);
+        for _ in 0..3 {
+            after(&mut app, &ctx, 0.016, vec![]);
+        }
+        let answer = answer.answer();
+        assert!(matches!(answer, Ok(Some(Reply::Decline))), "{inside} {by}");
+    }
+    Ok(())
+}
+
+/// What was typed before the press has a frame of its own, and the pause is over after that.
+#[test]
+fn a_press_that_waits_is_as_early_as_it_came() -> Result<()> {
+    for (wait, left) in [(0.33, 1), (0.45, 0)] {
+        let (_dir, mut app, ctx) = asked(vec![approval(1), approval(2)], vec![])?;
+        let button = label_pos(&next_one(&mut app, &ctx, CLAUDE), "Allow once");
+        after(&mut app, &ctx, 0.02, vec![]);
+        let press = [stroke(Key::Space), mouse(button, true)].concat();
+        after(&mut app, &ctx, wait, press);
+        after(&mut app, &ctx, 0.1, mouse(button, false));
+        after(&mut app, &ctx, 0.01, vec![]);
+        assert_eq!(requests(&mut app, CLAUDE).len(), left, "{wait}");
     }
     Ok(())
 }
