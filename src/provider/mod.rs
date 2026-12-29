@@ -178,14 +178,15 @@ fn discover(
 }
 
 /// The catalog of Claude leaves out which level each model uses by itself. The CLI tells it of
-/// the model it is set to, with the settings of the person taken into account. Nothing is sent
-/// to a model or saved.
+/// the model it is set to, with the settings of the person taken into account. Nothing is saved.
+/// Only the names that the CLI knows by heart are asked for, such as `opus`: it looks an exact
+/// one up online first, which takes up to two seconds each, so those go without.
 fn usual_efforts(
     pipe: &mut Pipe,
     models: &mut [Model],
     cancelled: impl Fn() -> bool,
 ) -> Result<()> {
-    let deadline = Some(Instant::now() + Duration::from_secs(4));
+    let deadline = Some(Instant::now() + Duration::from_secs(2));
     let mut n = 0;
     let mut ask = |request: Value| -> Result<Value> {
         n += 1;
@@ -199,7 +200,8 @@ fn usual_efforts(
             }
         }
     };
-    for model in models.iter_mut().filter(|m| !m.efforts.is_empty()) {
+    let known = |m: &&mut Model| !m.efforts.is_empty() && !m.id.starts_with("claude-");
+    for model in models.iter_mut().filter(known) {
         ask(json!({"subtype":"set_model","model":model.id}))?;
         let settings = ask(json!({"subtype":"get_settings"}))?;
         model.default_effort = settings["applied"]["effort"]
@@ -636,7 +638,8 @@ say() {{ printf '{{"type":"control_response","response":{{"request_id":"%s","sub
 while read -r line; do
   id=$(printf %s "$line" | sed 's/.*"request_id":"\([^"]*\)".*/\1/')
   case "$line" in
-    *initialize*) say success '{{"models":[{{"value":"opus","supportedEffortLevels":{levels}}},{{"value":"plain"}},{{"value":"fable","supportedEffortLevels":{levels}}},{{"value":"odd","supportedEffortLevels":{levels}}}]}}' ;;
+    *initialize*) say success '{{"models":[{{"value":"opus","supportedEffortLevels":{levels}}},{{"value":"plain"}},{{"value":"fable","supportedEffortLevels":{levels}}},{{"value":"claude-opus-5","supportedEffortLevels":{levels}}},{{"value":"odd","supportedEffortLevels":{levels}}}]}}' ;;
+    *'"model":"claude-'*) exit 1 ;;
     *'"model":"opus"'*) level='"medium"'; say success null ;;
     *'"model":"fable"'*) level='"high"'; say success null ;;
     *'"model":"odd"'*) level='"other"'; say success null ;;
@@ -649,9 +652,9 @@ done
         };
         let known = r#"say success "{\"applied\":{\"effort\":$level}}""#;
         for (settings, expected) in [
-            (known, [Some("medium"), None, Some("high"), None]),
-            ("say error null", [None; 4]),
-            ("exit 1", [None; 4]),
+            (known, [Some("medium"), None, Some("high"), None, None]),
+            ("say error null", [None; 5]),
+            ("exit 1", [None; 5]),
         ] {
             std::fs::write(&exe, script(settings))?;
             std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755))?;
@@ -669,8 +672,9 @@ done
             let models = discover(p, &exe, &mut vec![], || false)?;
             assert!(!models.is_empty());
             assert!(models.iter().all(|m| !m.id.is_empty()));
-            // Both name the level that stands behind Default.
-            let mut levels = models.iter().filter(|m| m.efforts.len() > 1);
+            // Both name the level that stands behind Default, but not for exact Claude models.
+            let levels = models.iter().filter(|m| m.efforts.len() > 1);
+            let mut levels = levels.filter(|m| !m.id.starts_with("claude-"));
             assert!(levels.all(|m| m.default_effort.is_some()), "{models:?}");
             println!("{} · {} models", p.name(), models.len());
         }
