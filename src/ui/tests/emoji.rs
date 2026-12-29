@@ -127,6 +127,12 @@ fn other_letters_and_signs_come_from_the_fonts_of_the_system() -> Result<()> {
         let (plain, strong) = (width(text, FontFamily::Proportional), width(text, bold()));
         assert!((plain - strong).abs() > 0.5, "{text} {plain} {strong}");
     }
+    #[cfg(windows)]
+    ctx.fonts(|fonts| {
+        let names = &fonts.definitions().families[&FontFamily::Monospace];
+        let at = |name: &str| names.iter().position(|n| n == name).unwrap();
+        assert!(at("consola.ttf") < at("Hack"), "{names:?}");
+    });
     // Signs that test runners print keep the columns of their output.
     let cell = width("x", FontFamily::Monospace);
     let signs = if cfg!(windows) {
