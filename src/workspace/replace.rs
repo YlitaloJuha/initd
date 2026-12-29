@@ -292,22 +292,36 @@ pub(super) fn unsupported(error: &io::Error) -> bool {
 #[cfg(unix)]
 pub(super) fn take_name(from: &Path, to: &Path) -> io::Result<()> {
     if from.symlink_metadata()?.is_dir() {
-        fs::create_dir(to)?;
-        // A folder replaces only an empty one, and only that is removed again.
-        return fs::rename(from, to).inspect_err(|_| {
-            let _ = fs::remove_dir(to);
-        });
+        // The system never puts a folder over a file, a link or a folder with something in
+        // it. An empty one of our own first would be a place for others to put files in.
+        return rename_vacant(from, to);
     }
     match fs::hard_link(from, to) {
-        Ok(()) => fs::remove_file(from).inspect_err(|_| {
-            if same_file(from, to).unwrap_or(false) {
-                let _ = fs::remove_file(to);
-            }
-        }),
+        Ok(()) => leave_name(from, to),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
         // FAT has no second names, and each system has its own error for that.
         Err(_) => copy_name(from, to),
     }
+}
+
+/// Only for what cannot replace the work of others: a folder, or a file of our own.
+#[cfg(unix)]
+fn rename_vacant(from: &Path, to: &Path) -> io::Result<()> {
+    match to.symlink_metadata() {
+        Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::rename(from, to),
+        Err(e) => Err(e),
+    }
+}
+
+/// Removes the old one of two names, or else the new one again.
+#[cfg(unix)]
+fn leave_name(from: &Path, to: &Path) -> io::Result<()> {
+    fs::remove_file(from).inspect_err(|_| {
+        if same_file(from, to).unwrap_or(false) {
+            let _ = fs::remove_file(to);
+        }
+    })
 }
 
 #[cfg(unix)]
@@ -318,7 +332,7 @@ fn copy_name(from: &Path, to: &Path) -> io::Result<()> {
         let target = fs::read_link(from)?;
         symlink(&target, to)?;
         dress_link(from, to, &source).and_then(|()| {
-            remove(from, |aside| {
+            remove_own(from, |aside| {
                 let same = fs::read_link(aside)? == target && fs::read_link(to)? == target;
                 ensure!(same, io::Error::from(io::ErrorKind::AlreadyExists));
                 Ok(())
@@ -343,7 +357,7 @@ fn copy_name(from: &Path, to: &Path) -> io::Result<()> {
             Ok(())
         };
         if part(to).is_ok() {
-            let _ = remove(to, part);
+            let _ = remove_own(to, part);
         }
         let kind = error.downcast_ref().map(io::Error::kind);
         io::Error::new(kind.unwrap_or(io::ErrorKind::Other), format!("{error:#}"))
@@ -357,22 +371,26 @@ fn same_file(one: &Path, two: &Path) -> io::Result<bool> {
     Ok((one.dev(), one.ino()) == (two.dev(), two.ino()))
 }
 
-/// Moves a file into the one that was just created at the new name. The old one goes only
-/// when that is still there with the same contents and nothing else.
+/// Whether the file that we created is still the one at this name.
+#[cfg(unix)]
+fn stands(file: &File, to: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let (made, there) = (file.metadata()?, to.symlink_metadata()?);
+    ensure!(
+        (made.dev(), made.ino()) == (there.dev(), there.ino()),
+        io::Error::from(io::ErrorKind::AlreadyExists)
+    );
+    Ok(())
+}
+
+/// Moves a file into the one that was just created at the new name.
 #[cfg(unix)]
 fn fill(mut file: &File, from: &Path, to: &Path, source: &fs::Metadata) -> Result<()> {
-    use std::os::unix::fs::MetadataExt;
-    let ours = || -> Result<()> {
-        let (made, there) = (file.metadata()?, to.symlink_metadata()?);
-        ensure!(
-            (made.dev(), made.ino()) == (there.dev(), there.ino()),
-            io::Error::from(io::ErrorKind::AlreadyExists)
-        );
-        Ok(())
-    };
-    let taken = || io::Error::from(io::ErrorKind::AlreadyExists);
-    ours()?;
-    ensure!(file.metadata()?.len() == 0, taken());
+    stands(file, to)?;
+    ensure!(
+        file.metadata()?.len() == 0,
+        io::Error::from(io::ErrorKind::AlreadyExists)
+    );
     let mut input = File::open(from)?;
     io::copy(&mut input, &mut file)?;
     file.set_modified(source.modified()?)?;
@@ -383,9 +401,18 @@ fn fill(mut file: &File, from: &Path, to: &Path, source: &fs::Metadata) -> Resul
         copy_rules(file, &input)?;
     }
     flush(file)?;
-    remove(from, |aside| {
-        ensure!(same_bytes(aside, to)?, taken());
-        ours()
+    leave(file, from, to)
+}
+
+/// The old one goes only when the new one still has the same contents and nothing else.
+#[cfg(unix)]
+fn leave(file: &File, from: &Path, to: &Path) -> Result<()> {
+    remove_own(from, |aside| {
+        ensure!(
+            same_bytes(aside, to)?,
+            io::Error::from(io::ErrorKind::AlreadyExists)
+        );
+        stands(file, to)
     })
 }
 
@@ -422,6 +449,23 @@ fn swap(one: &Path, two: &Path) -> bool {
 
 /// Removes a file or link unless `check` fails for what has just been taken away.
 pub(crate) fn remove(path: &Path, check: impl Fn(&Path) -> Result<()>) -> Result<()> {
+    take(path, check, back)
+}
+
+/// The same for a name that we made ourselves or are about to leave. It goes back even if
+/// the disk cannot refuse a taken name.
+#[cfg(unix)]
+fn remove_own(path: &Path, check: impl Fn(&Path) -> Result<()>) -> Result<()> {
+    take(path, check, |aside, path, reason| {
+        returned(rename_vacant(&aside, path), aside, reason)
+    })
+}
+
+fn take(
+    path: &Path,
+    check: impl Fn(&Path) -> Result<()>,
+    back: impl Fn(TempPath, &Path, Error) -> Error,
+) -> Result<()> {
     let folder = path.parent().context("No folder")?;
     let temp = tempfile::Builder::new().make_in(folder, |at| fs::rename(path, at))?;
     let aside = temp.into_temp_path();
@@ -430,11 +474,24 @@ pub(crate) fn remove(path: &Path, check: impl Fn(&Path) -> Result<()>) -> Result
     gone.map_err(|e| back(aside, path, e))
 }
 
-/// Returns a file to its place. When something else is there by now it stays beside it.
-fn back(mut aside: TempPath, path: &Path, reason: Error) -> Error {
-    aside.disable_cleanup(true);
+/// Returns a file to its place. When something else is there by now it stays beside it, and
+/// also if the disk could only copy it: a program may have it open and go on writing.
+fn back(aside: TempPath, path: &Path, reason: Error) -> Error {
     // On Windows `persist` would make a read-only file writable, under all of its names.
-    match super::loose::rename_new(&aside, path) {
+    let result = super::loose::rename_only(&aside, path);
+    #[cfg(unix)]
+    let result = match result {
+        Err(e) if unsupported(&e) => {
+            fs::hard_link(&aside, path).and_then(|()| leave_name(&aside, path))
+        }
+        result => result,
+    };
+    returned(result, aside, reason)
+}
+
+fn returned(result: io::Result<()>, mut aside: TempPath, reason: Error) -> Error {
+    aside.disable_cleanup(true);
+    match result {
         Ok(()) => reason,
         Err(_) => reason.context(format!("What was there is now in {}", aside.display())),
     }
@@ -640,6 +697,30 @@ mod tests {
             assert_eq!(fs::read(at("to"))?, b"theirs");
             assert_eq!(fs::read(at("from"))?, b"ours");
             assert_eq!(fs::read_dir(dir.path())?.count(), 2);
+        }
+        Ok(())
+    }
+
+    /// The same while our contents are on their way, or just after that.
+    #[cfg(unix)]
+    #[test]
+    fn what_others_add_to_a_copy_keeps_the_file_it_came_from() -> Result<()> {
+        for text in ["ours and theirs", "theirs", ""] {
+            let dir = tempfile::tempdir()?;
+            let at = |name: &str| dir.path().join(name);
+            fs::write(at("from"), "ours")?;
+            fs::write(at("to"), "ours")?;
+            let file = File::open(at("to"))?;
+            fs::write(at("to"), text)?;
+            let error = leave(&file, &at("from"), &at("to")).unwrap_err();
+            let error = error.downcast_ref::<io::Error>().unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read_to_string(at("to"))?, text);
+            assert_eq!(fs::read(at("from"))?, b"ours");
+            assert_eq!(fs::read_dir(dir.path())?.count(), 2);
+            fs::write(at("to"), "ours")?;
+            leave(&file, &at("from"), &at("to"))?;
+            assert!(!at("from").exists());
         }
         Ok(())
     }

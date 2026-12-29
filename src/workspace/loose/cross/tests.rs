@@ -274,6 +274,54 @@ fn an_original_edited_after_the_comparison_stays() -> Result<()> {
     Ok(())
 }
 
+/// The copy is a pipe here, so that the comparison waits for the edit.
+#[cfg(unix)]
+#[test]
+fn an_original_edited_during_its_last_comparison_stays() -> Result<()> {
+    use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
+    use std::{ffi::CString, time::Duration};
+    let home = tempfile::tempdir()?;
+    let dir = normalise(home.path())?;
+    let (from, to) = (dir.join("chat"), dir.join("project"));
+    fs::create_dir(&from)?;
+    fs::create_dir(&to)?;
+    let (path, pipe) = (from.join("notes"), to.join("notes"));
+    fs::write(&path, "first")?;
+    let name = CString::new(pipe.as_os_str().as_bytes())?;
+    // SAFETY: the name lives through the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let entry = Entry {
+        relative: "notes".into(),
+        source: path.symlink_metadata()?,
+        copy: pipe.symlink_metadata()?,
+        #[cfg(target_os = "macos")]
+        rules: false,
+    };
+    let mut program = File::options().write(true).open(&path)?;
+    let when = entry.source.modified()? + Duration::from_secs(1);
+    let error = std::thread::scope(|scope| {
+        let edit = scope.spawn(|| -> io::Result<()> {
+            // Opens once the other end is open too.
+            let mut pipe = File::options().write(true).open(&pipe)?;
+            io::Write::write_all(&mut program, b"later")?;
+            program.set_modified(when)?;
+            io::Write::write_all(&mut pipe, b"later")
+        });
+        let error = entry.remove(&from, &to, Side::Originals);
+        // Without a comparison nobody else would let the program go on.
+        let mut options = File::options();
+        let _end = options
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&pipe)?;
+        edit.join().unwrap().map(|()| error)
+    })?;
+    assert!(error.is_err());
+    assert_eq!(names(&from)?, ["notes"]);
+    assert_eq!(fs::read_to_string(&path)?, "later");
+    Ok(())
+}
+
 /// The comparison of all files comes first. By the time that an original goes, its copy
 /// can be another one.
 #[test]

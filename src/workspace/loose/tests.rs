@@ -148,6 +148,27 @@ fn keep_files_on_a_second_volume() -> Result<()> {
         assert!(!a.exists());
         remove(&b)?;
     }
+    // Whatever the disk can do, a program that has a file open goes on with the same one.
+    {
+        use std::io::Write;
+        let path = to.join("log");
+        fs::write(&path, "one ")?;
+        let mut program = fs::File::options().append(true).open(&path)?;
+        let error = crate::workspace::replace::remove(&path, |_| {
+            (&program).write_all(b"two ")?;
+            anyhow::bail!("It was changed since.")
+        });
+        let error = format!("{:#}", error.unwrap_err());
+        program.write_all(b"three")?;
+        drop(program);
+        let beside = error
+            .strip_prefix("What was there is now in ")
+            .and_then(|at| at.strip_suffix(": It was changed since."));
+        let now = beside.map_or(path, PathBuf::from);
+        assert_eq!(fs::read_to_string(&now)?, "one two three", "{error}");
+        fs::remove_file(now)?;
+        assert!(seen(&to)?.is_empty());
+    }
 
     fs::write(to.join("notes.md"), "Mine")?;
     assert!(keep(&dir, &to).is_err());

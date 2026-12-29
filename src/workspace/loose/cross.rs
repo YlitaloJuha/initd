@@ -231,6 +231,8 @@ impl Entry {
             // The disk of the copies can have a coarse clock.
             same_contents(aside, &peer, before)?;
             stands()?;
+            // A program that has it open can have written to it during the comparison.
+            unchanged(aside, before, Check::Renamed)?;
             #[cfg(windows)]
             if side == Side::Copies {
                 staging::writable(aside)?;
