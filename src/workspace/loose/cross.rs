@@ -77,9 +77,12 @@ fn publish(from: &Path, to: &Path, mut staging: Staging, copies: Vec<Tree>) -> R
         for entry in placed.iter_mut().flat_map(|tree| &mut tree.entries) {
             staging::copy_rules(entry, from, to);
         }
-        staging::flush(to).context(
-            "The disk could not save the copies. The originals are still in the temporary folder.",
-        )?;
+        staging::flush(to).with_context(|| {
+            format!(
+                "The disk could not save the copies in {}. The originals are still in the temporary folder.",
+                to.display()
+            )
+        })?;
     }
     clean(&placed, from, to, Side::Originals)
 }

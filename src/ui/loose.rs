@@ -425,7 +425,7 @@ fn left_behind(names: &[OsString], from: &Path) -> Option<String> {
         _ => String::new(),
     };
     Some(format!(
-        "Some originals are locked, in use or changed just now, and stay in {}: {}{more}.",
+        "Some originals could not be compared or removed, and stay in {}: {}{more}.",
         from.display(),
         shown.join(", ")
     ))
