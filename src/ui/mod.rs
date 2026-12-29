@@ -1961,7 +1961,18 @@ impl eframe::App for App {
         motion::reorder::watch(ctx, raw_input, || true);
         // In the message box Stop wins, also over Enter in the same frame.
         let message = egui::Id::new(("prompt", self.desk.active));
-        motion::dialog::watch(ctx, raw_input, ctx.memory(|m| m.has_focus(message)));
+        let enter = raw_input.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::Key {
+                    key: Key::Enter,
+                    pressed: true,
+                    ..
+                }
+            )
+        });
+        let together = enter && ctx.memory(|m| m.has_focus(message));
+        motion::dialog::watch(ctx, raw_input, together);
         if raw_input.viewport().close_requested() {
             closing::keep_edits(raw_input);
             return;

@@ -385,6 +385,37 @@ fn stop_in_the_same_frame_as_queue_keeps_the_draft() -> Result<()> {
 }
 
 #[test]
+fn what_is_typed_right_before_a_click_on_send_goes_along() -> Result<()> {
+    for typed in [
+        egui::Event::Text(" old".into()),
+        egui::Event::Paste(" old".into()),
+    ] {
+        let (dir, mut app, ctx) = app()?;
+        let info = &mut app.setup.info[Provider::Claude as usize];
+        info.exe = dir.path().join("unused");
+        info.signed_in = true;
+        let s = app.desk.session_mut();
+        s.folders = vec![dir.path().to_owned()];
+        s.draft.text = "Delete the folder".into();
+        s.order.route = Route::Single(Provider::Claude);
+        ctx.enable_accesskit();
+        app.focus_prompt = true;
+        let out = settled(&mut app, &ctx, SIZE, 0.);
+        let to = button_pos(&out, "Send");
+        let click = [
+            egui::Event::PointerMoved(to),
+            primary(to, true),
+            primary(to, false),
+        ];
+        send(&mut app, &ctx, [vec![typed], click.into()].concat());
+        send(&mut app, &ctx, vec![]);
+        assert!(draft(&app).is_empty(), "{}", app.notice);
+        assert_eq!(app.desk.session().history[0].body, "Delete the folder old");
+    }
+    Ok(())
+}
+
+#[test]
 fn stepping_past_a_prompt_for_the_other_provider_keeps_this_one() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     app.desk.session_mut().history = ["@Codex check the tests", "Newest"]

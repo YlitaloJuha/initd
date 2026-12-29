@@ -256,11 +256,13 @@ fn claim<'a>(
 }
 
 /// What a text calls a file, and whether that can be no other one. The longest comes first, as
-/// "README.md" can be another file than "docs/README.md".
+/// "README.md" can be another file than "docs/README.md". The end of a path only counts in a
+/// text that has no name of the file itself.
 fn spellings(text: &str, file: &Path, roots: &[PathBuf]) -> Vec<(String, bool)> {
+    // Outside the first folder `shop/plan.csv` can also be a file that is still to be made there.
     let short = name_in(file, roots).ok().map(|name| {
-        let first = roots[0].join(&name);
-        (code_path(&name), first == file || !first.exists())
+        let sure = roots[0].join(&name) == file;
+        (code_path(&name), sure)
     });
     let relatives: Vec<_> = file
         .ancestors()
@@ -271,8 +273,10 @@ fn spellings(text: &str, file: &Path, roots: &[PathBuf]) -> Vec<(String, bool)> 
         .into_iter()
         .chain(written(text, file));
     let mut names: Vec<_> = whole.map(|name| (name, true)).chain(short).collect();
-    for path in relatives.into_iter().rev() {
-        names.extend(written(text, path).into_iter().map(|name| (name, false)));
+    if !names.iter().any(|(name, _)| included(text, name)) {
+        for path in relatives.into_iter().rev() {
+            names.extend(written(text, path).into_iter().map(|name| (name, false)));
+        }
     }
     let mut seen = HashSet::new();
     names.retain(|(name, _)| included(text, name) && seen.insert(name.clone()));
@@ -614,13 +618,14 @@ mod tests {
                 }
             }
         }
-        // One file can have two names, and two files can have been sent with the same one.
-        let text = format!("Compare {at} with {short}");
+        // One file can have two names. The short one may be a file that is still to be made.
+        let text = format!("Compare {at} with {whole}, then write {short}");
         let twice = restored(&text, std::slice::from_ref(&second), &roots);
         assert_eq!(
             twice,
-            [&at, &short].map(|name| (name.clone(), second.clone()))
+            [&at, &whole].map(|name| (name.clone(), second.clone()))
         );
+        // Two files can have been sent with the same one.
         let files = [first.clone(), second.clone()];
         let mut draft = Draft {
             text: short.clone(),
@@ -632,6 +637,36 @@ mod tests {
         let new = [roots[0].clone(), base.join("linked").join("shop")];
         draft.remap_references(&new, |path| (*path == second).then(|| after.clone()));
         assert_eq!((draft.inputs(), draft.text), (vec![first, after], short));
+    }
+
+    #[test]
+    fn files_that_share_a_name_do_not_take_that_of_a_third() {
+        let system = |text: &str| text.replace('/', std::path::MAIN_SEPARATOR_STR);
+        let base = std::env::temp_dir().join("initd-none");
+        let roots = ["proj", "a/web", "b/web"].map(|dir| base.join(system(dir)));
+        let files = [1, 2, 0].map(|n: usize| roots[n].join("plan.csv"));
+        let (web, own) = (system("`web/plan.csv`"), "`plan.csv`");
+        // Older versions wrote the same name for both.
+        let text = format!("Compare {web} {web} with {own}");
+        let draft = |text: &str| Draft {
+            text: text.into(),
+            references: restored(&format!("Compare {web} {web} with {own}"), &files, &roots),
+            ..Draft::default()
+        };
+        assert_eq!(draft(&text).inputs(), files);
+        assert_eq!(draft(own).inputs(), files[2..]);
+        assert_eq!(draft(&web).inputs(), files[..2]);
+        let new = [roots[0].clone(), base.join("web-1"), base.join("web-2")];
+        let mut draft = draft(&text);
+        draft.remap_references(&new, |path| {
+            (1..3).find_map(|n| Some(new[n].join(path.strip_prefix(&roots[n]).ok()?)))
+        });
+        assert!(
+            draft.text.ends_with(&format!(" with {own}")),
+            "{}",
+            draft.text
+        );
+        assert!(draft.inputs().contains(&files[2]));
     }
 
     #[test]
