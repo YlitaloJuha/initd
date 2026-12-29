@@ -468,7 +468,7 @@ struct Guard {
     pressed: Option<(f64, Pos2)>,
     /// A button went down on another question, and is still down.
     begun: bool,
-    /// What came after an answer in the same frame.
+    /// What came after an answer in the same frame, or from a press after something was typed.
     later: Vec<Event>,
 }
 
@@ -492,9 +492,12 @@ impl Down {
     }
 }
 
-/// Takes out what is not meant for the question in front. Called before the frame.
-pub(in crate::ui) fn watch(ctx: &Context, input: &mut RawInput) {
+/// Takes out what is not meant for the question in front. Called before the frame. What was
+/// typed before a press has its own frame first, unless they have to stay `together`.
+pub(in crate::ui) fn watch(ctx: &Context, input: &mut RawInput, together: bool) {
     let now = input.time.unwrap_or_else(|| ctx.input(|i| i.time));
+    // With the window on its way out there may be no next frame.
+    let together = together || input.viewport().close_requested();
     with(ctx, |stage| {
         let guard = &mut stage.guard;
         if std::mem::take(&mut guard.new) {
@@ -511,6 +514,14 @@ pub(in crate::ui) fn watch(ctx: &Context, input: &mut RawInput) {
             && events[n + 1..].iter().any(|e| answers(e) || presses(e))
         {
             guard.later = events.split_off(n + 1);
+            ctx.request_repaint();
+        } else if !together
+            && let Some(n) = events.iter().position(types)
+            && let Some(press) = events[n..].iter().position(presses)
+        {
+            // A press elsewhere takes the focus from a text box in egui before the box gets what
+            // was typed first. A file closed by that press would lose it without a question.
+            guard.later = events.split_off(n + press);
             ctx.request_repaint();
         }
         events.retain(|event| guard.hears(event, now));
@@ -544,6 +555,15 @@ pub(in crate::ui) fn turned(ctx: &Context) {
 
 fn presses(event: &Event) -> bool {
     matches!(event, Event::PointerButton { pressed: true, .. })
+}
+
+/// Can change a text box that has the focus.
+fn types(event: &Event) -> bool {
+    use Event::{Cut, Ime, Key, Paste, Text};
+    matches!(
+        event,
+        Text(_) | Paste(_) | Cut | Ime(_) | Key { pressed: true, .. }
+    )
 }
 
 fn answers(event: &Event) -> bool {

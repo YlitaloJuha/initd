@@ -1959,7 +1959,9 @@ impl eframe::App for App {
         motion::reorder::watch(ctx, raw_input, webview::button_down);
         #[cfg(any(not(target_os = "macos"), test))]
         motion::reorder::watch(ctx, raw_input, || true);
-        motion::dialog::watch(ctx, raw_input);
+        // In the message box Stop wins, also over Enter in the same frame.
+        let message = egui::Id::new(("prompt", self.desk.active));
+        motion::dialog::watch(ctx, raw_input, ctx.memory(|m| m.has_focus(message)));
         if raw_input.viewport().close_requested() {
             closing::keep_edits(raw_input);
             return;

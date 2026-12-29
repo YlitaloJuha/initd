@@ -138,21 +138,31 @@ fn launcher_opens_the_keyboard_selection_instead_of_the_first_match() -> Result<
 
 #[test]
 fn closing_a_note_keeps_the_first_edit_from_the_same_frame() -> Result<()> {
-    let (_dir, mut app, ctx) = app()?;
-    let size = [990, 650];
-    app.dock.launch(dock::Launch::Notes);
-    let out = settled(&mut app, &ctx, size, 0.);
-    click(&mut app, &ctx, size, label_pos(&out, "Write a note…"));
-    let mut events = typed("first words");
-    events.push(key_with(Key::W, true, command()));
-    frame_at_scale(&mut app, &ctx, size, 0.6, events, 1., command());
-    let out = settled(&mut app, &ctx, size, 1.);
-    let Dialog::DiscardNote(id) = app.dialog else {
-        panic!("The new note must wait for an explicit discard");
-    };
-    assert_eq!(app.dock.note(id), Some("first words"));
-    click(&mut app, &ctx, size, label_pos(&out, "Keep editing"));
-    assert_eq!(app.dock.note(id), Some("first words"));
+    for by_click in [false, true] {
+        let (_dir, mut app, ctx) = app()?;
+        ctx.enable_accesskit();
+        let size = [990, 650];
+        app.dock.launch(dock::Launch::Notes);
+        let out = settled(&mut app, &ctx, size, 0.);
+        let out = click(&mut app, &ctx, size, label_pos(&out, "Write a note…"));
+        let mut events = typed("first words");
+        if by_click {
+            let x = button_pos(&out, &format!("Close tab · {}", theme::shortcut("W")));
+            events.extend([primary(x, true), primary(x, false)]);
+            events.insert(0, egui::Event::PointerMoved(x));
+            frame(&mut app, &ctx, size, 0.6, events);
+        } else {
+            events.push(key_with(Key::W, true, command()));
+            frame_at_scale(&mut app, &ctx, size, 0.6, events, 1., command());
+        }
+        let out = settled(&mut app, &ctx, size, 1.);
+        let Dialog::DiscardNote(id) = app.dialog else {
+            panic!("The new note must wait for an explicit discard");
+        };
+        assert_eq!(app.dock.note(id), Some("first words"));
+        click(&mut app, &ctx, size, label_pos(&out, "Keep editing"));
+        assert_eq!(app.dock.note(id), Some("first words"));
+    }
     Ok(())
 }
 

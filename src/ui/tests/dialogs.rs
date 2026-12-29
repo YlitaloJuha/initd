@@ -548,7 +548,7 @@ impl Small {
             ..Default::default()
         };
         let ctx = self.ctx.clone();
-        watch(&ctx, &mut input);
+        watch(&ctx, &mut input, false);
         ctx.run(input, |ctx| self.draw(ctx))
     }
 
