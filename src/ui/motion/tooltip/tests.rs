@@ -280,6 +280,23 @@ fn waiting_costs_one_frame_and_a_tooltip_at_rest_none() {
     assert_eq!(w.calm().wait, Duration::MAX);
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn letters_of_another_script_are_there_as_soon_as_it_opens() {
+    let mut w = toolbar();
+    w.buttons[0].1 = "文件";
+    let mut seen = w.on(0);
+    while seen.none() {
+        seen = w.after(seen.wait.as_secs_f64().max(0.01), vec![]);
+    }
+    let there = |f: &mut egui::epaint::FontsView<'_>| {
+        f.has_glyphs(&egui::FontId::proportional(14.), "文件")
+    };
+    assert!(w.ctx.fonts_mut(there));
+    let first = seen.only();
+    assert_eq!(w.rest(seen).0.only(), first);
+}
+
 #[test]
 fn it_glides_to_the_neighbour_and_takes_its_width() {
     let mut w = toolbar();

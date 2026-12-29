@@ -224,6 +224,10 @@ export function total(cart: Cart) {
     if filter.is_some_and(|v| v.starts_with("emoji-")) {
         return emoji::shots(&mut draw);
     }
+    #[cfg(any(windows, target_os = "macos"))]
+    if filter.is_some_and(|v| v.starts_with("scripts-")) {
+        return scripts::shots(&mut draw);
+    }
     if filter.is_some_and(|v| v.starts_with("jump-")) {
         return jump::shots(&mut draw);
     }

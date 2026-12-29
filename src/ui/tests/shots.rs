@@ -103,6 +103,7 @@ fn renderer<'a>(
             || name.starts_with("slider")
             || name.starts_with("tooltip")
             || name.starts_with("emoji")
+            || name.starts_with("scripts")
             || name.starts_with("dialog-")
             || name.starts_with("agent-")
             || matches!(

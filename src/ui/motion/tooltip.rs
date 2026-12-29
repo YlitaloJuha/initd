@@ -190,6 +190,8 @@ impl egui::Plugin for Tooltip {
             self.button = None;
         }
         match self.button.take() {
+            // Its size is known once the letters are there.
+            Some(button) if letters::check(ctx, &button.text) => {}
             Some(button) => self.arrive(ctx, now, button),
             None => self.leave(ctx, now),
         }

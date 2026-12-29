@@ -57,6 +57,8 @@ mod requests;
 mod running_signs;
 #[cfg(unix)]
 mod saving;
+#[cfg(any(windows, target_os = "macos"))]
+mod scripts;
 mod search;
 #[cfg(unix)]
 mod send_comments;
