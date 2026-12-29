@@ -34,15 +34,25 @@ own_identifier() {
     }
 }
 
+mark() {
+    printf '%s\n' "$id" > "$1/.initd-notices-test"
+}
+
+# Whether this script made and marked the folder.
+marked() {
+    marker="$1/.initd-notices-test"
+    [ ! -L "$1" ] && [ ! -L "$marker" ] && [ -f "$marker" ] && [ "$(cat "$marker")" = "$id" ]
+}
+
+exists() {
+    [ -e "$1" ] || [ -L "$1" ]
+}
+
 check_folders() {
     for folder in "$project" "$data"; do
-        if [ -e "$folder" ] || [ -L "$folder" ]; then
-            marker="$folder/.initd-notices-test"
-            if [ -L "$folder" ] || [ -L "$marker" ] || [ ! -f "$marker" ] ||
-                [ "$(cat "$marker")" != "$id" ]; then
-                echo "This folder was not created by this test. Leaving it alone: $folder" >&2
-                exit 1
-            fi
+        if exists "$folder" && ! marked "$folder"; then
+            echo "This folder was not created by this test. Leaving it alone: $folder" >&2
+            exit 1
         fi
     done
 }
@@ -64,6 +74,7 @@ case "${1:-}" in
     # The app gets its place only when all of it is right.
     work=$(mktemp -d "$dest/work-XXXXXX")
     trap 'rm -rf "$work"' EXIT
+    mark "$work"
     source="$work/source"
     new="$work/new.app"
     mkdir -p "$source" "$new/Contents/MacOS" "$new/Contents/Resources"
@@ -83,7 +94,12 @@ case "${1:-}" in
     sed -i '' 's/^fn main() {$/& if std::env::args().any(|a| a == "--data-folder") { return initd::data_folder(); }/' \
         "$source/src/main.rs"
     grep -q -- --data-folder "$source/src/main.rs"
-    target=${CARGO_TARGET_DIR:-"$dest/target"}
+    if ! exists "$dest/target" && [ -z "${CARGO_TARGET_DIR:-}" ]; then
+        mkdir "$dest/target"
+        mark "$dest/target"
+    fi
+    # Cargo keeps its cache out of backups only when it makes the folder itself.
+    target=${CARGO_TARGET_DIR:-"$dest/target/cargo"}
     CARGO_TARGET_DIR="$target" cargo build --manifest-path "$source/Cargo.toml" --locked --release
     cp "$target/release/initd" "$new/Contents/MacOS/initd"
     if [ "$("$new/Contents/MacOS/initd" --data-folder)" != "$data" ]; then
@@ -109,7 +125,7 @@ case "${1:-}" in
     for folder in "$project" "$data"; do
         if [ ! -d "$folder" ]; then
             mkdir "$folder"
-            printf '%s\n' "$id" > "$folder/.initd-notices-test"
+            mark "$folder"
         fi
     done
     open "$app" --args "$project"
@@ -119,11 +135,18 @@ case "${1:-}" in
     check_bundle
     check_folders
     library="$HOME/Library"
-    # What Cargo built for it is as large as the rest together.
-    rm -rf "$app" "$dest/target" "$dest"/work-?????? "$data" "$project" \
+    rm -rf "$app" "$data" "$project" \
         "$library/WebKit/$id" "$library/Caches/$id" "$library/HTTPStorages/$id" \
         "$library/Saved Application State/$id.savedState" \
         "$library/Preferences/$id.plist"
+    # What Cargo built is as large as the rest together, and a stopped build leaves its work.
+    for folder in "$dest/target" "$dest"/work-??????; do
+        if marked "$folder"; then
+            rm -rf "$folder"
+        elif exists "$folder"; then
+            echo "This was not created by this test. Leaving it alone: $folder"
+        fi
+    done
     rmdir "$dest" 2>/dev/null || :
     echo 'Removed the test app, its data and its project folder.'
     ;;
