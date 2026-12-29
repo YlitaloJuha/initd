@@ -333,7 +333,7 @@ A question from Claude or Codex appears above the message box and names the agen
 - **Clicking, typing and answering a page’s question** ask every time, except in Bypass and Full access on macOS. The question shows the control in the page's own words, such as “Show password”, and where a link or form leads. A page can choose misleading words, and its code can do something else with a click, so check the page too. If the control, its words or that address changes while the question is open, nothing is clicked or typed.
 - An address with a `?` or `#` part can carry data to a site, so it asks even on an allowed site, unless the open page links to it. The path of an address can carry data too, and that does not ask. Allow a site for the session only if you trust it with what the agent reads elsewhere.
 - A **screenshot** of a page that shows a frame from a site the agent may not read asks each time and names that site, except in Bypass and Full access. Before macOS 27, initd can miss a frame that the page keeps in a closed shadow root, and then it does not ask. If a site in a frame is closed after a password, there is no screenshot.
-- On a page where a card number or one-time code is filled in, every action asks.
+- On a page where a card number or one-time code is filled in, every action asks. That also counts if you fill it in while the agent is reading.
 
 What happens without a question depends on the permission mode:
 
@@ -344,7 +344,7 @@ What happens without a question depends on the permission mode:
 | Modes that deny prompts | Only what you allowed earlier in the session | Refused |
 | All others | Ask | Ask each time |
 
-If you choose a stricter mode during a reply, it counts from the next action, also for a question that is already open. A looser one counts from the next prompt.
+If you choose a stricter mode during a reply, it counts at once, also for a question that is already open and an action that is still running. The same goes for a site that you remove in **Browser settings**. If the agent may not go on then, it does not get what it has just read, and you are asked again unless the mode never asks. What it has already clicked, typed or scrolled stays done. A looser mode counts from the next prompt.
 
 **In Bypass and Full access a web page or file could trick an agent** into opening one of your signed-in sites, passing on what it reads there and, on macOS, clicking and typing there as you. It could send a message or buy something without a question. Share a tab in these modes only if you accept that. A site where you entered a password still [closes to agents](#passwords-and-agents) in these modes, and agents cannot click or type on a page that shows a password field.
 

@@ -362,6 +362,8 @@ struct Running {
     frames: BTreeSet<String>,
     /// The pointer is at the control, and the page knows which one that was.
     aimed: bool,
+    /// What was read, until it is sure that the agent still gets it.
+    read: Option<Reply<String>>,
     step: Step,
 }
 impl Running {
@@ -373,6 +375,7 @@ impl Running {
             approved,
             frames: BTreeSet::new(),
             aimed: false,
+            read: None,
             step: Step::Act,
         }
     }
@@ -392,6 +395,12 @@ enum Step {
     /// A click may still take the page somewhere, or the keyboard to the page.
     Settle(Instant, Reply<String>),
 }
+impl Step {
+    /// The user is asked about this very action, as on a page with a card number.
+    fn ask() -> Self {
+        Self::Probed(Ok(json!({"guarded":true})))
+    }
+}
 /// One action that waits for the user's answer in the chat.
 struct Asking {
     request: Request,
@@ -406,6 +415,8 @@ const WAITS: &str =
     "The page waits for the user's answer to a dialog. Nothing works in it until then.";
 const GONE: &str =
     "This dialog is no longer open. The user may have answered it. Inspect the page again.";
+const ENDED: &str = "Your permission for this ended while it ran, so you do not get the result. Inspect the page before \
+     you try again.";
 const SETTLE: Duration = Duration::from_millis(250);
 const CHECK: Duration = Duration::from_secs(1);
 #[cfg(target_os = "macos")]
@@ -775,7 +786,9 @@ impl Browser {
             self.shown_at = area.filter(|_| visible);
             self.on_screen = webview::pixels(ctx, area.filter(|_| visible)).is_some();
         }
-        if !visible {
+        // What comes for an action waits for `tend`, which knows the mode that is
+        // selected now.
+        if !visible && self.running.is_none() {
             let _ = self.events(ctx, false);
         }
         // Also one that is not on show yet, and would take the keyboard as it
@@ -1047,6 +1060,9 @@ impl Browser {
         };
         self.keyboard_back();
         let reads = matches!(run.request.action, Task::Inspect | Task::Screenshot);
+        if reads && self.verdict(&run) != Verdict::Allow {
+            return self.start(run, Step::ask());
+        }
         let told = self.told(&run.agent, reads && run.approved.is_some());
         let result = match (&run.request.action, &run.step) {
             (Task::Inspect | Task::Screenshot, _) => told,
@@ -1331,6 +1347,7 @@ impl Browser {
         };
         let picture = matches!(run.request.action, Task::Screenshot);
         let foreign = result.as_ref().is_ok_and(|seen| seen.foreign);
+        let verdict = self.verdict(&run);
         let refusal = match result {
             Err(e) => Some(e),
             Ok(seen) if seen.password => {
@@ -1353,47 +1370,53 @@ impl Browser {
                 let refusal = self.may_touch().err().map(|r| r.to_string());
                 refusal
                     .or_else(|| seen.refusal(action, cfg!(windows)).map(str::to_owned))
-                    .or_else(|| self.no_picture(&run, seen))
+                    // Without access the user is asked, also about the frames.
+                    .or_else(|| {
+                        self.no_picture(&run, seen)
+                            .filter(|_| verdict == Verdict::Allow)
+                    })
             }
         };
         if let Some(reason) = refusal {
             run.request.reply(Err(reason));
             return;
         }
-        match run.step {
-            Step::Check(_) => {
-                run.frames = self.framed.clone();
-                // The user can restrict the session while the page is answering,
-                // even after approving this action or watching the pointer arrive.
-                // What was approved for once is not covered by access to the site.
-                let (need, address) = self.need(&run.request.action);
-                let once = run.approved.as_ref().is_some_and(|yes| !yes.session);
-                if let Verdict::Refuse(reason) = run.agent.decide(need, &address, once) {
-                    return run.request.reply(Err(reason));
-                }
-                let allowed = match need {
-                    Need::Use => run.agent.rights.uses_freely(cfg!(windows)),
-                    _ => run.agent.rights.free,
-                };
-                let next = if run.approved.is_some() || allowed {
-                    if self.goes_there(&run) {
-                        Step::Aim(Instant::now())
-                    } else {
-                        Step::Act
-                    }
-                } else if picture && foreign && !self.frames_of_others(&run.agent).is_empty() {
-                    Step::Probed(Ok(json!({"guarded":true})))
-                } else {
-                    Step::Probe(Instant::now())
-                };
-                self.start(run, next);
-            }
-            Step::CheckAgain(_, result) => {
-                self.learns(run.agent.provider);
-                self.finished(run.request, &run.agent, result);
-            }
-            _ => {}
+        match std::mem::replace(&mut run.step, Step::Act) {
+            Step::Check(_) => run.frames = self.framed.clone(),
+            Step::CheckAgain(_, result) => run.read = Some(result),
+            _ => return,
         }
+        let need = self.need(&run.request.action).0;
+        // Access to the site alone does not cover a page with a card number.
+        let sure = run.approved.is_some() || need == Need::Use || run.agent.rights.free;
+        let next = match verdict {
+            Verdict::Refuse(reason) => return run.request.reply(Err(reason)),
+            Verdict::Allow if sure => match run.read.take() {
+                Some(result) => return self.hand_over(run, result),
+                None if self.goes_there(&run) => Step::Aim(Instant::now()),
+                None => Step::Act,
+            },
+            _ if picture && foreign && !self.frames_of_others(&run.agent).is_empty() => Step::ask(),
+            // Also before the user is asked again. What was read goes no further then.
+            _ => Step::Probe(Instant::now()),
+        };
+        self.start(run, next);
+    }
+    /// What the user allows of this action now. They can restrict the session or
+    /// remove a site at any time, also after approving the action. Their yes to
+    /// it counts in every mode that asks, and one for the session as long as the
+    /// site is allowed.
+    fn verdict(&self, run: &Running) -> Verdict {
+        let (need, address) = self.need(&run.request.action);
+        let once = run.approved.as_ref().is_some_and(|yes| !yes.session);
+        match run.agent.decide(need, &address, once) {
+            Verdict::Ask { .. } if once => Verdict::Allow,
+            verdict => verdict,
+        }
+    }
+    fn hand_over(&mut self, run: Running, read: Reply<String>) {
+        self.learns(run.agent.provider);
+        self.finished(run.request, &run.agent, read);
     }
     /// Hands over a result, with what the agent has to know about the page.
     fn finished(&mut self, request: Request, agent: &Agent, result: Reply<String>) {
@@ -1435,6 +1458,9 @@ impl Browser {
             run.request.reply(Err(reason.to_string()));
         } else if let Some(step) = next {
             self.start(run, step(Instant::now(), result));
+        } else if self.verdict(&run) != Verdict::Allow {
+            // An error tells something about the page too.
+            run.request.reply(Err(ENDED.into()));
         } else {
             self.finished(run.request, &run.agent, result);
         }
@@ -1479,13 +1505,14 @@ impl Browser {
                 ..agent.clone()
             });
         }
+        // What got stricter counts at once, also for what the page says next.
+        if let Some(Running { agent, .. }) = &mut self.running {
+            let now = scene.modes[agent.provider as usize];
+            agent.rights = agent.rights.stricter(now);
+            agent.local &= scene.local;
+        }
         if !scene.visible {
             let _ = self.events(ctx, false);
-        }
-        // A mode that got stricter counts from the next check on.
-        if let Some(run) = &mut self.running {
-            let now = scene.modes[run.agent.provider as usize];
-            run.agent.rights = run.agent.rights.stricter(now);
         }
         self.writes = self.writes(ctx);
         self.advance(ctx, scene);
@@ -1519,12 +1546,21 @@ impl Browser {
             return;
         };
         let (need, address) = self.need(&run.request.action);
+        let verdict = self.verdict(&run);
         let step = std::mem::replace(&mut run.step, Step::Act);
         match (step, &run.request.action) {
             (Step::Glide, _) => self.landed(run, scene),
             (Step::Settle(_, result), _) => {
                 self.keyboard_back();
-                self.finished(run.request, &run.agent, result);
+                if verdict == Verdict::Allow {
+                    self.finished(run.request, &run.agent, result);
+                } else {
+                    // It is done, and the agent hears no more than that.
+                    run.request.reply(result);
+                }
+            }
+            (Step::Probed(_), _) if matches!(verdict, Verdict::Refuse(_)) => {
+                self.follow(run.request, run.agent, verdict, scene);
             }
             (Step::Probed(found), Task::Click { .. } | Task::Type { .. }) => match found {
                 // Only an agent that may read here learns what is not there.
@@ -1533,15 +1569,18 @@ impl Browser {
                 }
                 found => self.ask(run.request, run.agent, false, found.ok().map(Look), scene),
             },
-            (Step::Probed(Ok(found)), Task::Navigate { .. }) if found["link"] == true => {
+            (Step::Probed(Ok(found)), Task::Navigate { .. })
+                if found["link"] == true && !matches!(verdict, Verdict::Ask { .. }) =>
+            {
                 self.go(run.request, run.agent);
             }
             (
                 Step::Probed(Ok(ref found)),
                 Task::Inspect | Task::Screenshot | Task::Scroll { .. },
-            ) if found["guarded"] == false => {
-                self.start(run, Step::Act);
-            }
+            ) if found["guarded"] == false && verdict == Verdict::Allow => match run.read.take() {
+                Some(result) => self.hand_over(run, result),
+                None => self.start(run, Step::Act),
+            },
             // Without a clear answer the user is asked.
             _ => {
                 let verdict = run.agent.decide(need, &address, true);

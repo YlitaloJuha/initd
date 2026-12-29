@@ -3,6 +3,7 @@
 //! site, because all tabs share the locks.
 mod cursor;
 mod dialogs;
+mod ends;
 
 use super::*;
 use crate::browser_tools::Asked;
@@ -1137,11 +1138,12 @@ fn a_picture_needs_approval_for_the_other_sites_it_actually_shows() {
     // One that never shows does not matter.
     tab.send(frame(other));
     let asked = tab.ask(Task::Screenshot);
-    tab.check("0");
-    tab.script(json!({"link":false, "guarded":false}));
-    tab.tend();
-    shot(&mut tab);
-    tab.check("0");
+    for _ in 0..2 {
+        tab.check("0");
+        tab.script(json!({"link":false, "guarded":false}));
+        tab.tend();
+        shot(&mut tab);
+    }
     assert!(asked.answer().is_ok());
     // Until it does, also while the picture is taken.
     let asked = tab.ask(Task::Screenshot);

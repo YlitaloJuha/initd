@@ -224,14 +224,19 @@ fn only_the_user_answers_sign_ins_files_permissions_and_passwords() {
             }
             // The page works on behind the others, and the result names them.
             let asked = tab.ask(Task::Inspect);
-            if !blocks {
-                tab.check("0");
+            // Access to the site is not enough once there is a card number.
+            let look = |tab: &mut Tab| {
                 if mode == "manual" || mode == "on-request" {
                     tab.script(json!({"link":false, "guarded":false}));
                     tab.tend();
                 }
+            };
+            if !blocks {
+                tab.check("0");
+                look(&mut tab);
                 tab.script(json!({"text":"hello"}));
                 tab.check("0");
+                look(&mut tab);
             }
             let said = asked.answer().unwrap();
             assert!(said.contains(kind) && said.contains("hello") != blocks);
