@@ -1,6 +1,11 @@
 //! Editable file references shared by the composer, history and document conversion.
 use super::*;
-use std::{borrow::Cow, cmp::Reverse, collections::HashSet, ops::Range};
+use std::{
+    borrow::Cow,
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 /// What a prompt calls a file or folder in the working folders.
 pub fn name_in(path: &Path, roots: &[PathBuf]) -> Result<String> {
@@ -22,6 +27,18 @@ pub fn name_in(path: &Path, roots: &[PathBuf]) -> Result<String> {
         ""
     };
     Ok(format!("{}{suffix}", display.display()))
+}
+
+/// How a prompt writes a file as code. `shop/plan.csv` can be in the first folder, or in another
+/// one that is called "shop". Once one of the two has that name, the other gets its whole path.
+fn code_name(path: &Path, roots: &[PathBuf], taken: impl Fn(&str) -> bool) -> Result<String> {
+    let name = name_in(path, roots)?;
+    let short = code_path(&name);
+    if !taken(&short) {
+        return Ok(short);
+    }
+    let end = if name.ends_with('/') { "/" } else { "" };
+    Ok(code_path(&format!("{}{end}", path.display())))
 }
 
 // A backtick in a filename must not end the code span and turn the rest
@@ -51,7 +68,7 @@ pub(crate) fn at_name<'a>(path: &'a Path, roots: &[PathBuf]) -> Option<Cow<'a, s
         .enumerate()
         .find_map(|(i, r)| path.strip_prefix(r).ok().map(|p| (i, p)))?;
     let display = display_path(if n == 0 { relative } else { path });
-    (!display.contains(['\n', '\r', '"'])).then_some(display)
+    (!display.is_empty() && !display.contains(['\n', '\r', '"'])).then_some(display)
 }
 
 pub(crate) fn at_reference(path: &Path, roots: &[PathBuf]) -> Option<String> {
@@ -183,46 +200,102 @@ fn places<'a>(text: &str, names: impl Iterator<Item = &'a String>) -> Vec<(Range
     places
 }
 
-/// What a prompt that is drafted again calls one of its files. Our own spelling comes
-/// first: in the folder "shop", "shop/config.py" is not the file at its top.
-pub(super) fn restored(text: &str, file: &Path, roots: &[PathBuf]) -> Option<String> {
-    let code = name_in(file, roots).ok().map(|name| code_path(&name));
-    [code, at_reference(file, roots)]
+/// The files of a prompt that is drafted again, with what the text calls them. Each gets a name
+/// of its own if the text has one for it.
+pub(super) fn restored(text: &str, files: &[PathBuf], roots: &[PathBuf]) -> Vec<(String, PathBuf)> {
+    let mut names: Vec<_> = files.iter().map(|f| spellings(text, f, roots)).collect();
+    let held: HashSet<_> = places(text, names.iter().flatten().map(|(name, _)| name))
         .into_iter()
-        .flatten()
-        .find(|own| included(text, own))
-        .or_else(|| named(text, file))
+        .map(|(place, _)| &text[place])
+        .collect();
+    for names in &mut names {
+        names.retain(|(name, _)| held.contains(name.as_str()));
+    }
+    // Without a name of its own, a file shares the likeliest one.
+    let mut owners = HashMap::new();
+    let shares: Vec<_> = (0..files.len())
+        .map(|n| !claim(n, &names, &mut owners, &mut HashSet::new()))
+        .collect();
+    // One file can also be written in two ways.
+    for (n, names) in names.iter().enumerate() {
+        for (name, _) in names.iter().filter(|(_, sure)| *sure) {
+            owners.entry(name).or_insert(n);
+        }
+    }
+    let mut references = vec![];
+    for (n, file) in files.iter().enumerate() {
+        let shared = names[n].first().filter(|_| shares[n]);
+        let own = (names[n].iter()).filter(|(name, _)| owners.get(name) == Some(&n));
+        references.extend(
+            own.chain(shared)
+                .map(|(name, _)| (name.clone(), file.clone())),
+        );
+    }
+    references
 }
 
-// A restored prompt can contain relative or absolute references. Check the
-// whole spelling, including any @ or backtick within the directory name.
-fn named(text: &str, file: &Path) -> Option<String> {
-    if !text.contains(file.file_name()?.to_str()?) {
-        return None;
+/// Finds a free name for a file. Another file makes room if the text has one more for it.
+fn claim<'a>(
+    n: usize,
+    names: &'a [Vec<(String, bool)>],
+    owners: &mut HashMap<&'a String, usize>,
+    tried: &mut HashSet<&'a String>,
+) -> bool {
+    for (name, _) in &names[n] {
+        if tried.insert(name)
+            && owners
+                .get(name)
+                .copied()
+                .is_none_or(|other| claim(other, names, owners, tried))
+        {
+            owners.insert(name, n);
+            return true;
+        }
     }
+    false
+}
+
+/// What a text calls a file, and whether that can be no other one. The longest comes first, as
+/// "README.md" can be another file than "docs/README.md".
+fn spellings(text: &str, file: &Path, roots: &[PathBuf]) -> Vec<(String, bool)> {
+    let short = name_in(file, roots).ok().map(|name| {
+        let first = roots[0].join(&name);
+        (code_path(&name), first == file || !first.exists())
+    });
     let relatives: Vec<_> = file
         .ancestors()
         .skip(1)
         .filter_map(|dir| file.strip_prefix(dir).ok())
         .collect();
-    // The longest comes first, as "README.md" can be another file than "docs/README.md".
-    let spellings = std::iter::once(file).chain(relatives.into_iter().rev());
-    spellings.into_iter().find_map(|path| {
-        let name = path.to_str()?;
-        let visible = display_path(path);
-        // A folder is written with a slash at its end, or that of the system.
-        ["", "/", std::path::MAIN_SEPARATOR_STR]
-            .into_iter()
-            .find_map(|end| {
-                [
-                    code_path(&format!("{name}{end}")),
-                    format!("@{visible}{end}"),
-                    format!("@\"{visible}{end}\""),
-                ]
-                .into_iter()
-                .find(|r| included(text, r))
-            })
-    })
+    let whole = at_reference(file, roots)
+        .into_iter()
+        .chain(written(text, file));
+    let mut names: Vec<_> = whole.map(|name| (name, true)).chain(short).collect();
+    for path in relatives.into_iter().rev() {
+        names.extend(written(text, path).into_iter().map(|name| (name, false)));
+    }
+    let mut seen = HashSet::new();
+    names.retain(|(name, _)| included(text, name) && seen.insert(name.clone()));
+    names
+}
+
+// Check the whole spelling, including any @ or backtick within the directory name.
+fn written(text: &str, path: &Path) -> Vec<String> {
+    let last = path.file_name().and_then(|name| name.to_str());
+    if !last.is_some_and(|name| text.contains(name)) {
+        return vec![];
+    }
+    let (name, visible) = (path.to_string_lossy(), display_path(path));
+    // A folder is written with a slash at its end, or that of the system.
+    let forms = ["", "/", std::path::MAIN_SEPARATOR_STR].map(|end| {
+        [
+            code_path(&format!("{name}{end}")),
+            format!("@{visible}{end}"),
+            format!("@\"{visible}{end}\""),
+        ]
+    });
+    let held = |names: &[String; 3]| names.iter().any(|name| included(text, name));
+    forms.into_iter().find(held).into_iter().flatten().collect()
 }
 
 impl Draft {
@@ -249,6 +322,13 @@ impl Draft {
         for (n, target) in targets.iter().enumerate() {
             let Some(target) = target else { continue };
             let (reference, path) = &old[n];
+            // Another file can already have the name that this one would get.
+            let taken = |name: &str| {
+                name != reference
+                    && (self.references.iter().zip(&targets)).any(|((other, path), to)| {
+                        other == name && to.as_ref().unwrap_or(path) != target
+                    })
+            };
             let absolute = || code_path(&target.to_string_lossy());
             let updated = if reference.starts_with('@') {
                 at_reference(target, roots).unwrap_or_else(absolute)
@@ -256,7 +336,7 @@ impl Draft {
                 if *reference == code_path(&path.to_string_lossy()) {
                     absolute()
                 } else {
-                    name_in(target, roots).map_or_else(|_| absolute(), |name| code_path(&name))
+                    code_name(target, roots, taken).unwrap_or_else(|_| absolute())
                 }
             } else {
                 // Older saved drafts can have plain, user-written labels.
@@ -292,8 +372,9 @@ impl Draft {
     // approves, with no hidden file contents or routing instructions.
     pub fn mention(&mut self, path: &Path, roots: &[PathBuf]) -> Result<()> {
         let path = normalise(path)?;
-        let name = name_in(&path, roots)?;
-        self.add_reference(code_path(&name), path);
+        let taken = |name: &str| self.references.iter().any(|(n, p)| n == name && *p != path);
+        let name = code_name(&path, roots, taken)?;
+        self.add_reference(name, path);
         Ok(())
     }
 
@@ -327,6 +408,10 @@ impl Draft {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn named(text: &str, file: &Path) -> Option<String> {
+        Some(spellings(text, file, &[]).into_iter().next()?.0)
+    }
+
     #[test]
     fn referencing_the_working_folder_inserts_a_visible_path() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -425,10 +510,9 @@ mod tests {
             format!("Move @config.py to {}", system("`shop/config.py`")),
         ] {
             let roots = std::slice::from_ref(&root);
-            let find = |file: &PathBuf| Some((restored(&text, file, roots)?, file.clone()));
             let mut draft = Draft {
                 text: text.clone(),
-                references: [&top, &inner].into_iter().filter_map(find).collect(),
+                references: restored(&text, &[top.clone(), inner.clone()], roots),
                 ..Draft::default()
             };
             assert_eq!(draft.inputs(), [top.clone(), inner.clone()], "{text}");
@@ -437,6 +521,117 @@ mod tests {
             let after = [&top, &inner].map(|path| moved(path).unwrap());
             assert_eq!(draft.inputs(), after, "{text}");
         }
+    }
+
+    #[test]
+    fn two_files_that_would_get_one_name_are_told_apart() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let base = normalise(dir.path())?;
+        let work = base.join("work");
+        let shop = base.join("other").join("shop");
+        let review = base.join("linked").join("review");
+        for folder in [&work.join("shop"), &work.join("review"), &shop, &review] {
+            std::fs::create_dir_all(folder.join("plan.pdf"))?;
+            std::fs::write(folder.join("plan.csv"), "")?;
+        }
+        let roots = [work.clone(), shop.clone()];
+        let whole = |path: &Path| code_path(&path.to_string_lossy());
+        let short = |name: &str| code_path(&name.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let first = work.join("shop").join("plan.csv");
+        let second = shop.join("plan.csv");
+        let mut draft = Draft::default();
+        for file in [&first, &second, &second] {
+            draft.mention(file, &roots)?;
+        }
+        let (a, b) = (short("shop/plan.csv"), whole(&second));
+        assert_eq!(draft.text, format!("{a} {b} {b} "));
+        for (text, left) in [(&a, &first), (&b, &second)] {
+            draft.text = text.clone();
+            assert_eq!(draft.documents(), std::slice::from_ref(left));
+        }
+        // A file that was removed does not come back with one that is added later.
+        let mut draft = Draft::default();
+        draft.mention(&first, &roots)?;
+        draft.text.clear();
+        draft.mention(&second, &roots)?;
+        assert_eq!(draft.inputs(), std::slice::from_ref(&second));
+        // A folder keeps its slash, as it is no document even with the name of one.
+        for root in [work.join("shop"), shop.clone()] {
+            draft.mention(&root.join("plan.pdf"), &roots)?;
+        }
+        assert_eq!(
+            (draft.inputs().len(), draft.documents()),
+            (3, vec![second.clone()])
+        );
+
+        // Another checkout can bring the name that the first folder already has.
+        let kept = work.join("review").join("plan.csv");
+        let mut draft = Draft::default();
+        for file in [&kept, &second] {
+            draft.mention(file, &roots)?;
+        }
+        let after = review.join("plan.csv");
+        draft.remap_references(&[work, review], |path| {
+            (*path == second).then(|| after.clone())
+        });
+        let (a, b) = (short("review/plan.csv"), whole(&after));
+        assert_eq!(draft.text, format!("{a} {b} "));
+        assert_eq!(draft.inputs(), [kept, after.clone()]);
+        draft.text = b;
+        assert_eq!(draft.inputs(), [after]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_prompt_drafted_again_gives_each_file_a_name_of_its_own() {
+        let system = |text: &str| text.replace('/', std::path::MAIN_SEPARATOR_STR);
+        let base = std::env::temp_dir().join("initd-none");
+        let roots = [base.join("work"), base.join("other").join("shop")];
+        let first = roots[0].join("shop").join("plan.csv");
+        let second = roots[1].join("plan.csv");
+        let short = system("`shop/plan.csv`");
+        let at = format!("@{}", display_path(&second));
+        let whole = code_path(&second.to_string_lossy());
+        let quoted = format!("@\"{}\"", display_path(&second));
+        for (a, b) in [
+            (&short, &at),
+            (&short, &whole),
+            (&short, &quoted),
+            (&"@shop/plan.csv".to_owned(), &short),
+        ] {
+            for text in [format!("Compare {a} with {b}"), format!("{b}, then {a}.")] {
+                for files in [[&first, &second], [&second, &first]] {
+                    let mut draft = Draft {
+                        text: text.clone(),
+                        references: restored(&text, &files.map(Clone::clone), &roots),
+                        ..Draft::default()
+                    };
+                    assert_eq!(draft.inputs(), files.map(Clone::clone), "{text}");
+                    for (name, left) in [(a, &second), (b, &first)] {
+                        draft.text = text.replace(name.as_str(), "it");
+                        assert_eq!(draft.inputs(), std::slice::from_ref(left), "{text}");
+                    }
+                }
+            }
+        }
+        // One file can have two names, and two files can have been sent with the same one.
+        let text = format!("Compare {at} with {short}");
+        let twice = restored(&text, std::slice::from_ref(&second), &roots);
+        assert_eq!(
+            twice,
+            [&at, &short].map(|name| (name.clone(), second.clone()))
+        );
+        let files = [first.clone(), second.clone()];
+        let mut draft = Draft {
+            text: short.clone(),
+            references: restored(&short, &files, &roots),
+            ..Draft::default()
+        };
+        assert_eq!(draft.inputs(), files);
+        let after = base.join("linked").join("shop").join("plan.csv");
+        let new = [roots[0].clone(), base.join("linked").join("shop")];
+        draft.remap_references(&new, |path| (*path == second).then(|| after.clone()));
+        assert_eq!((draft.inputs(), draft.text), (vec![first, after], short));
     }
 
     #[test]

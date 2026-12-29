@@ -6,7 +6,7 @@
 
 ## Sending and reviewing
 
-The paperclip lets you reference files or folders in the project, attach documents, or add an image from disk or the clipboard. Open the model menu to switch providers or toggle FreeHand for the selected model. Search by model name or ID, star favorites, and set the reasoning. Use the permission button next to the model to review each mode. The most permissive modes require confirmation.
+The paperclip lets you reference files or folders in the project, attach documents, or add an image from disk or the clipboard. If two files would get the same short name, the later one gets its full path. Open the model menu to switch providers or toggle FreeHand for the selected model. Search by model name or ID, star favorites, and set the reasoning. Use the permission button next to the model to review each mode. The most permissive modes require confirmation.
 
 You can also drop files, folders and screenshots anywhere on the window, except on a web page in the side panel. They go to the chat in front, as if you had picked them from the paperclip menu. Images and documents can come from anywhere. Other files and folders have to be inside the project. Nothing is added while a dialog or an image is open, or while you type in a waiting prompt.
 

@@ -1237,13 +1237,10 @@ impl Session {
         if text != "/compact" {
             self.draft.text = text.clone();
         }
-        for file in &self.history[n].files {
-            if file.starts_with(media) {
-                self.draft.images.push(file.clone());
-            } else if let Some(reference) = restored(&text, file, &self.folders) {
-                self.draft.references.push((reference, file.clone()));
-            }
-        }
+        let files = self.history[n].files.iter().cloned();
+        let (images, files): (_, Vec<_>) = files.partition(|file| file.starts_with(media));
+        self.draft.images = images;
+        self.draft.references = restored(&text, &files, &self.folders);
         self.draft.address(p, Some(context));
         self.history[n].body = text;
         self.order.route = Route::Single(p);

@@ -114,6 +114,82 @@ fn documents_of_a_lost_prompt_can_be_converted_again() -> Result<()> {
 }
 
 #[test]
+fn files_with_similar_names_stay_apart_in_a_new_draft_another_checkout_and_the_prompt() -> Result<()>
+{
+    let (f, dir, mut app, ctx) = stand_in()?;
+    let base = model::normalise(dir.path())?;
+    let [shop, review] = ["other/shop", "linked/review"].map(|name| base.join(name));
+    for folder in [&f.root.join("shop"), &shop, &review] {
+        std::fs::create_dir_all(folder)?;
+        for name in ["plan.csv", "report.pdf", "report.pdf[1].pdf"] {
+            std::fs::write(folder.join(name), "")?;
+        }
+    }
+    let old = vec![f.root.clone(), shop.clone()];
+    let new = vec![f.root.clone(), review.clone()];
+    let at = |file: &Path, folders: &[PathBuf]| model::at_reference(file, folders).unwrap();
+    let files = [
+        shop.join("plan.csv"),
+        f.root.join("shop/plan.csv"),
+        shop.join("report.pdf"),
+        shop.join("report.pdf[1].pdf"),
+    ];
+    let code = model::code_path(&Path::new("shop").join("plan.csv").to_string_lossy());
+    let names = |folders: &[PathBuf], files: &[PathBuf]| {
+        [
+            at(&files[0], folders),
+            code.clone(),
+            at(&files[2], folders),
+            at(&files[3], folders),
+        ]
+    };
+    let before = names(&old, &files);
+    let s = app.desk.session_mut();
+    s.folders = old.clone();
+    s.threads[0].id = Some("lost".into());
+    s.draft.references = before.iter().cloned().zip(files.clone()).collect();
+    let prompt = format!("Compare {}.", before.join(" and "));
+    send(&mut app, &ctx, Provider::Claude, &prompt)?;
+    until(&mut app, &ctx, held);
+    let out = settled(&mut app, &ctx, SIZE, 20.);
+    click(&mut app, &ctx, SIZE, label_pos(&out, OFFER));
+    let s = app.desk.session();
+    assert_eq!(s.draft.documents(), files);
+
+    let switched = trees::Outcome::Switched(s.id.clone(), old, new.clone());
+    app.tree_result(&ctx, Ok(switched));
+    let moved = files
+        .clone()
+        .map(|file| model::follow(&file, &shop, &review));
+    let after = names(&new, &moved);
+    let s = app.desk.session_mut();
+    let text = format!("@Claude Compare {}.", after.join(" and "));
+    assert_eq!(s.draft.text, text);
+    assert_eq!(s.draft.documents(), moved);
+
+    // Without the first and the third, only the other two are read and sent.
+    s.draft.text = format!("Compare {} and {}.", after[1], after[3]);
+    let left = [moved[1].clone(), moved[3].clone()];
+    assert_eq!(s.draft.documents(), left);
+    let read = |n: usize| (moved[n].clone(), format!("Text number {n}"));
+    s.draft.markdown = (0..4).map(read).collect();
+    s.paused = false;
+    app.submit(&ctx, false)?;
+    app.dispatch(&ctx);
+    until(&mut app, &ctx, idle);
+    let history = &app.desk.session().history;
+    let [.., asked, reply] = &history[..] else {
+        bail!("Nothing was sent")
+    };
+    assert_eq!(asked.files, left);
+    for n in 0..4 {
+        let sent = reply.body.contains(&format!("Text number {n}"));
+        assert_eq!(sent, n % 2 == 1, "{n}\n{}", reply.body);
+    }
+    Ok(())
+}
+
+#[test]
 fn other_failures_never_offer_to_replace_a_conversation() -> Result<()> {
     for (p, id, prompt) in [
         (Provider::Claude, "claude-thread", "api-failure"),
