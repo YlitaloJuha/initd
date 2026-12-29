@@ -683,9 +683,13 @@ fn modes_that_only_read_or_never_ask_refuse_without_a_question() {
         // What the user allowed earlier still counts.
         let mut tab = Tab::mode(address, provider, mode);
         access::allow(&tab.session, provider, Place::of(address).unwrap());
-        let _asked = tab.ask(Task::Inspect);
-        assert_eq!(tab.step(), "check");
-        tab.browser.cancel();
+        for action in [Task::Inspect, Task::Screenshot] {
+            let asked = tab.ask(action.clone());
+            tab.look(json!({"guarded":false}));
+            assert_eq!(tab.step(), "act", "{mode} {action:?}");
+            assert!(asked.waiting() && tab.questions.is_empty());
+            tab.browser.cancel();
+        }
         let url = format!("{address}?q=1");
         let asked = tab.ask(Task::Navigate { url });
         assert_eq!(tab.step(), "probe");

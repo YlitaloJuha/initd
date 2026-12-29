@@ -1363,8 +1363,10 @@ impl Browser {
                 run.frames = self.framed.clone();
                 // The user can restrict the session while the page is answering,
                 // even after approving this action or watching the pointer arrive.
+                // What was approved for once is not covered by access to the site.
                 let (need, address) = self.need(&run.request.action);
-                if let Verdict::Refuse(reason) = run.agent.decide(need, &address, true) {
+                let once = run.approved.is_some();
+                if let Verdict::Refuse(reason) = run.agent.decide(need, &address, once) {
                     return run.request.reply(Err(reason));
                 }
                 let allowed = match need {
