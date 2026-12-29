@@ -866,6 +866,7 @@ impl Browser {
                 self.known_at.clone_from(&address);
                 self.opened = address;
                 self.tried = None;
+                self.stopped = None;
                 self.framed.clear();
                 self.page = Page::Unknown;
             }

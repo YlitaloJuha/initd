@@ -333,6 +333,31 @@ fn an_agent_hears_only_that_a_click_is_done_once_it_may_not_click() {
     }
 }
 
+/// Where a page wanted to go belongs to that page, and more so once its site is closed.
+#[test]
+fn an_agent_on_the_next_page_does_not_hear_where_the_last_one_wanted_to_go() {
+    let to = "https://ends-elsewhere.test/?code=1";
+    for (provider, closed) in MODES.into_iter().flat_map(|p| [(p, false), (p, true)]) {
+        let mut way = Way::on("https://ends-with-a-stop.test/", provider);
+        shared::let_in_again(&site(way.address), false);
+        let look = |way: &mut Way| {
+            let asked = way.begin(&Task::Inspect, By::Mode);
+            way.run_out();
+            asked.answer()
+        };
+        assert!(tells(&look(&mut way).unwrap()));
+        way.tab.send(Event::Stopped(to.into()));
+        if closed {
+            way.end(End::Closed);
+            assert!(look(&mut way).is_err());
+        }
+        way.tab.open("https://ends-after-a-stop.test/");
+        way.tab.send(CLEAN);
+        let answer = look(&mut way).unwrap();
+        assert!(tells(&answer) && !answer.contains(to), "{answer}");
+    }
+}
+
 #[test]
 fn local_pages_ask_again_once_the_setting_is_off() {
     for (provider, step) in MODES.into_iter().flat_map(|p| (0..5).map(move |n| (p, n))) {
