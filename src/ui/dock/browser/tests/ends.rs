@@ -367,7 +367,7 @@ fn a_click_tells_of_a_stopped_window_also_when_the_page_goes_on() {
     for (provider, reads) in MODES.into_iter().flat_map(|p| [(p, false), (p, true)]) {
         let mut way = Way::on("https://ends-with-a-login.test/", provider);
         shared::let_in_again(&site(way.address), false);
-        let asked = way.begin(&click, By::Mode);
+        let asked = way.begin(&click, By::Once);
         for _ in 0..9 {
             if way.tab.step() != "settle" {
                 way.go_on();
@@ -384,7 +384,7 @@ fn a_click_tells_of_a_stopped_window_also_when_the_page_goes_on() {
         way.tab.open("https://ends-with-a-login.test/next");
         way.tab.send(Event::Loading(false));
         way.tab.send(CLEAN);
-        let look = way.begin(&Task::Inspect, By::Mode);
+        let look = way.begin(&Task::Inspect, By::Once);
         way.run_out();
         assert!(!look.answer().unwrap().contains(to));
     }
