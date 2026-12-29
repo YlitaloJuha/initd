@@ -72,15 +72,27 @@ pub(crate) fn at_reference(path: &Path, roots: &[PathBuf]) -> Option<String> {
     )
 }
 
+/// Letters that would make a word longer. From Thai on, most scripts put no space
+/// between words, so theirs can follow a path at once.
+fn joins(c: char) -> bool {
+    let apart = c >= '\u{e00}' && !('\u{1e00}'..'\u{2000}').contains(&c);
+    c.is_alphanumeric() && !apart
+}
+
 /// Whether what follows a path could still belong to its last name. A line number,
-/// a closing bracket or an apostrophe does not, and neither does the end of a sentence.
-fn goes_on(after: &str) -> bool {
+/// a heading or a bracket does not, and neither does the end of a sentence.
+fn goes_on(reference: &str, after: &str) -> bool {
+    if reference.ends_with('"') {
+        return false;
+    }
+    // "src/" is still the folder, and "src/main.rs" or "app/[id]" is something else.
+    let (after, more) = match after.strip_prefix('/') {
+        Some(inside) => (inside, "-_~@.[({"),
+        None => (after, "-_~@\\/"),
+    };
     // The full stop of "report.pdf." ends a sentence, that of "report.pdf.bak" does not.
-    // In the same way "src/" is still the folder, and "src/main.rs" is something else.
-    let next = after.trim_start_matches(['.', '/']).chars().next();
-    let line = after.strip_prefix("#L").and_then(|n| n.chars().next());
-    !line.is_some_and(|c| c.is_ascii_digit())
-        && next.is_some_and(|c| c.is_alphanumeric() || "-_\\@#+=~%&$^([{".contains(c))
+    let next = after.trim_start_matches('.').chars().next();
+    next.is_some_and(|c| joins(c) || more.contains(c))
 }
 
 // An edited @report.pdf.bak no longer names @report.pdf. Backtick paths
@@ -91,8 +103,8 @@ fn occurrences<'a>(text: &'a str, reference: &'a str) -> impl Iterator<Item = Ra
         if reference.starts_with('@') {
             // It can stand in brackets or quotes, but not in the middle of an address.
             let before = text[..start].chars().next_back();
-            let inside = |c: char| c.is_alphanumeric() || "._-+%/\\@".contains(c);
-            if before.is_some_and(inside) || goes_on(&text[end..]) {
+            let inside = |c: char| joins(c) || "._-+%/\\@".contains(c);
+            if before.is_some_and(inside) || goes_on(reference, &text[end..]) {
                 return None;
             }
         }
@@ -117,16 +129,18 @@ pub(super) fn named(text: &str, file: &Path) -> Option<String> {
     std::iter::once(file).chain(relatives).find_map(|path| {
         let name = path.to_str()?;
         let visible = display_path(path);
-        // A folder is written with a slash at its end.
-        ["", "/"].into_iter().find_map(|end| {
-            [
-                code_path(&format!("{name}{end}")),
-                format!("@{visible}{end}"),
-                format!("@\"{visible}{end}\""),
-            ]
+        // A folder is written with a slash at its end, or that of the system.
+        ["", "/", std::path::MAIN_SEPARATOR_STR]
             .into_iter()
-            .find(|r| included(text, r))
-        })
+            .find_map(|end| {
+                [
+                    code_path(&format!("{name}{end}")),
+                    format!("@{visible}{end}"),
+                    format!("@\"{visible}{end}\""),
+                ]
+                .into_iter()
+                .find(|r| included(text, r))
+            })
     })
 }
 
@@ -310,6 +324,10 @@ mod tests {
             "Is it @src/cart.rs?",
             "Read @src/cart.rs...",
             "Files:@src/cart.rs,@src/b.rs",
+            "@src/cart.rs(12,5): error",
+            "@src/cart.rs#totals",
+            "@src/cart.rs를 고쳐줘",
+            "请看@src/cart.rs的第三行。",
         ] {
             assert_eq!(draft(text).inputs(), std::slice::from_ref(&path), "{text}");
         }
@@ -318,12 +336,17 @@ mod tests {
             "@src/cart.rs2",
             "@src/cart.rs-old",
             "@src/cart.rs/x",
-            "@src/cart.rs#2",
+            "@src/cart.rs/[id]",
+            "@src/cart.rs/.env",
+            "@src/cart.rsä",
             "me@src/cart.rs",
             "lib/@src/cart.rs",
         ] {
             assert!(draft(text).inputs().is_empty(), "{text}");
         }
+        let mut quoted = draft("@\"my cart.rs\"를 and more");
+        quoted.references[0].0 = "@\"my cart.rs\"".into();
+        assert_eq!(quoted.inputs(), std::slice::from_ref(&path));
         // A folder can be written with the slash at its end.
         let mut folder = draft("Look in @src/ now");
         folder.references[0].0 = "@src".into();
@@ -337,6 +360,12 @@ mod tests {
     fn referencing_a_second_drive_preserves_the_drive_letter() -> Result<()> {
         let roots = [PathBuf::from("C:\\work"), PathBuf::from("D:\\")];
         assert_eq!(name_in(Path::new("D:\\plan.txt"), &roots)?, "D:\\plan.txt");
+        // The folder itself is written with the separator of the system.
+        let roots = [PathBuf::from("C:\\work"), PathBuf::from("C:\\shop")];
+        let name = code_path(&name_in(&roots[1], &roots)?);
+        assert_eq!(name, "`shop\\`");
+        let text = format!("Review {name} please");
+        assert_eq!(named(&text, &roots[1]), Some(name));
         Ok(())
     }
 }

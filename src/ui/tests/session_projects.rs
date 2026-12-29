@@ -1033,8 +1033,8 @@ fn a_checkout_switch_updates_the_displayed_path_and_keeps_unrelated_text() -> Re
     s.draft.add_reference(original.clone(), before.clone());
     s.draft.mention(&before, &s.folders)?;
     s.draft.text.push_str(&unrelated);
-    // It is the same file with a line number, or in brackets.
-    let near = |name: &str| format!(" {name}:12 ({name}) {name}'s");
+    // It is the same file with a line number, in brackets or in a script without spaces.
+    let near = |name: &str| format!(" {name}:12 ({name}) {name}'s {name}(12,5) {name}の3行目");
     s.draft.text.push_str(&near(&original));
     let switched = trees::Outcome::Switched(s.id.clone(), old, new.clone());
     app.tree_result(&ctx, Ok(switched));
