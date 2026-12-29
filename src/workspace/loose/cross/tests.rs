@@ -278,15 +278,18 @@ fn an_original_edited_after_the_comparison_stays() -> Result<()> {
 #[cfg(unix)]
 #[test]
 fn an_original_edited_during_its_last_comparison_stays() -> Result<()> {
-    use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
-    use std::{ffi::CString, time::Duration};
+    use std::io::Write;
+    use std::os::unix::{ffi::OsStrExt, fs::FileExt, fs::OpenOptionsExt};
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::{ffi::CString, os::fd::AsRawFd, time::Duration};
     let home = tempfile::tempdir()?;
     let dir = normalise(home.path())?;
     let (from, to) = (dir.join("chat"), dir.join("project"));
     fs::create_dir(&from)?;
     fs::create_dir(&to)?;
     let (path, pipe) = (from.join("notes"), to.join("notes"));
-    fs::write(&path, "first")?;
+    let bytes = vec![b'a'; 256 * 1024];
+    fs::write(&path, &bytes)?;
     let name = CString::new(pipe.as_os_str().as_bytes())?;
     // SAFETY: the name lives through the call.
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
@@ -297,28 +300,48 @@ fn an_original_edited_during_its_last_comparison_stays() -> Result<()> {
         #[cfg(target_os = "macos")]
         rules: false,
     };
-    let mut program = File::options().write(true).open(&path)?;
+    let program = File::options().write(true).open(&path)?;
     let when = entry.source.modified()? + Duration::from_secs(1);
+    let done = AtomicBool::new(false);
     let error = std::thread::scope(|scope| {
         let edit = scope.spawn(|| -> io::Result<()> {
-            // Opens once the other end is open too.
-            let mut pipe = File::options().write(true).open(&pipe)?;
-            io::Write::write_all(&mut program, b"later")?;
+            let open = || {
+                let mut options = File::options();
+                options
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&pipe)
+            };
+            // Without a comparison nobody opens the other end.
+            let mut end = loop {
+                match open() {
+                    Ok(end) => break end,
+                    Err(_) if !done.load(SeqCst) => std::thread::sleep(Duration::from_millis(1)),
+                    Err(e) => return Err(e),
+                }
+            };
+            // SAFETY: the pipe is open.
+            unsafe { libc::fcntl(end.as_raw_fd(), libc::F_SETFL, 0) };
+            // More than fits in, so the first part has been compared after this.
+            end.write_all(&bytes[1..])?;
+            program.write_all_at(b"b", 0)?;
             program.set_modified(when)?;
-            io::Write::write_all(&mut pipe, b"later")
+            end.write_all(b"a")?;
+            drop(end);
+            // macOS can miss that the last writer is gone.
+            while !done.load(SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+                drop(open());
+            }
+            Ok(())
         });
         let error = entry.remove(&from, &to, Side::Originals);
-        // Without a comparison nobody else would let the program go on.
-        let mut options = File::options();
-        let _end = options
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(&pipe)?;
+        done.store(true, SeqCst);
         edit.join().unwrap().map(|()| error)
     })?;
     assert!(error.is_err());
     assert_eq!(names(&from)?, ["notes"]);
-    assert_eq!(fs::read_to_string(&path)?, "later");
+    assert_eq!(fs::read(&path)?[..2], *b"ba");
     Ok(())
 }
 
