@@ -1028,6 +1028,22 @@ fn no_click_from_before_a_question_was_seen_answers_it() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn no_key_from_before_a_question_was_seen_answers_it() -> Result<()> {
+    let (_dir, mut app, ctx) = find::opened(&[("a.txt", "old")])?;
+    app.explorer.get_mut(&0).unwrap().docs[0].edit(|text| text.push('!'));
+    rest(&mut app, &ctx);
+    app.dialog = Dialog::Closing;
+    next(&mut app, &ctx, vec![]);
+    for left in [Dialog::Closing, Dialog::None] {
+        let time = ctx.input(|i| i.time) + 1.;
+        frame(&mut app, &ctx, SIZE, time, stroke(Key::Escape));
+        rest(&mut app, &ctx);
+        assert!(app.dialog == left);
+    }
+    Ok(())
+}
+
 /// The clicks from before still wait in the frame that hears the first one for the question.
 #[test]
 fn a_click_on_a_question_counts_in_slow_frames_too() -> Result<()> {

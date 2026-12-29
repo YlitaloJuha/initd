@@ -537,6 +537,7 @@ pub(in crate::ui) fn watch(ctx: &Context, input: &mut RawInput, together: bool) 
         let (mut came, mut events): (Vec<_>, Vec<_>) = later.into_iter().unzip();
         events.append(&mut input.events);
         came.resize(events.len(), new);
+        stays(&mut events);
         // One answer in a frame. The next is for what stands there then.
         let answer = events.iter().position(answers).filter(|n| {
             let more = |e| answers(e) || presses(e);
@@ -613,10 +614,41 @@ pub(super) fn ends_drag(event: &Event) -> bool {
     )
 }
 
+/// Where the pointer is then.
+fn at(event: &Event) -> Option<Pos2> {
+    match event {
+        Event::PointerMoved(to) => Some(*to),
+        event => button(event),
+    }
+}
+
 fn button(event: &Event) -> Option<Pos2> {
     match event {
         Event::PointerButton { pos, .. } => Some(*pos),
         _ => None,
+    }
+}
+
+/// A whole click with a shaky hand is one at the place of its press. In frames of their own, the
+/// press and the release could be too far apart in time for egui.
+fn stays(events: &mut [Event]) {
+    for n in 0..events.len() {
+        let (from, rest) = match events[n..].split_first_mut() {
+            Some((press, rest)) if presses(press) => (button(press), rest),
+            _ => continue,
+        };
+        let (Some(from), Some(up)) = (from, rest.iter().position(|e| button(e).is_some())) else {
+            continue;
+        };
+        let click = &mut rest[..=up];
+        let near = |e: &Event| at(e).is_none_or(|at| from.distance(at) <= CLICK);
+        if !presses(&click[up]) && click.iter().all(near) {
+            for event in click {
+                if let Event::PointerMoved(at) | Event::PointerButton { pos: at, .. } = event {
+                    *at = from;
+                }
+            }
+        }
     }
 }
 
@@ -625,11 +657,8 @@ fn button(event: &Event) -> Option<Pos2> {
 fn moves_on(events: &[Event]) -> Option<usize> {
     let mut from = None;
     events.iter().position(|event| {
-        let at = match event {
-            Event::PointerMoved(to) => Some(*to),
-            event => button(event),
-        };
-        let far = matches!((from, at), (Some(from), Some(at)) if Pos2::distance(from, at) > STAYS);
+        let far =
+            matches!((from, at(event)), (Some(from), Some(at)) if Pos2::distance(from, at) > STAYS);
         from = button(event).or(from);
         far
     })

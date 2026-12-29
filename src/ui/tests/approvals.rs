@@ -237,6 +237,40 @@ fn a_press_at_the_edge_of_deny_never_allows_as_the_pointer_goes_on() -> Result<(
     Ok(())
 }
 
+/// egui takes nothing for a click that is longer than most of a second.
+#[test]
+fn a_shaky_click_answers_in_slow_frames_too() -> Result<()> {
+    use provider::interaction::Reply;
+    for name in ["Deny", "Allow once"] {
+        let (request, answer) = Request::from_initd("cargo test".into(), "note".into(), false);
+        let (_dir, mut app, ctx) = asked(vec![request], vec![])?;
+        let at = label_pos(&after(&mut app, &ctx, 0.5, vec![]), name);
+        let to = at + egui::vec2(4., 3.);
+        let click = [mouse(at, true), mouse(to, false)].concat();
+        after(&mut app, &ctx, 0.9, click);
+        after(&mut app, &ctx, 0.9, vec![]);
+        let refused = matches!(answer.answer(), Ok(Some(Reply::Decline)));
+        assert_eq!(refused, name == "Deny");
+        assert!(requests(&mut app, CLAUDE).is_empty());
+    }
+    Ok(())
+}
+
+/// The frame that brings the keyboard to a request is the first one that shows it, and is slow.
+#[test]
+fn no_key_from_before_a_request_was_seen_allows_it() -> Result<()> {
+    let (_dir, mut app, ctx) = asked(vec![approval(1), approval(2)], vec![])?;
+    app.focus_request = true;
+    next_one(&mut app, &ctx, CLAUDE);
+    let keys = [stroke(Key::Tab), stroke(Key::Enter)].concat();
+    after(&mut app, &ctx, 0.6, keys);
+    after(&mut app, &ctx, 0.01, vec![]);
+    assert_eq!(requests(&mut app, CLAUDE).len(), 1);
+    after(&mut app, &ctx, 0.01, stroke(Key::Enter));
+    assert!(requests(&mut app, CLAUDE).is_empty());
+    Ok(())
+}
+
 /// What was typed before the press has a frame of its own, and the pause is over after that.
 #[test]
 fn a_press_that_waits_is_as_early_as_it_came() -> Result<()> {

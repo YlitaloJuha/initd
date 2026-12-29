@@ -363,7 +363,7 @@ fn editor(ui: &mut Ui, s: &Session, edit: &mut Edit, size: f32, keys: bool) -> O
     if keys && ui.memory(|m| m.has_focus(field) || m.had_focus_last_frame(field)) {
         ui.input_mut(|i| {
             cancel = i.consume_key(egui::Modifiers::NONE, Key::Escape);
-            save = enter(i, egui::Modifiers::CTRL) || draft::enter(i, egui::Modifiers::COMMAND);
+            save = enter(i, egui::Modifiers::CTRL) || enter(i, egui::Modifiers::COMMAND);
         });
     }
     let p = &edit.original;
@@ -726,6 +726,9 @@ mod tests {
         open(&mut s);
         frame(&mut s, vec![Event::Text(" again".into())], Modifiers::NONE);
         assert_eq!(s.queue[0], expected);
+        // Shift is part of the key, also if it is up again when the frame begins.
+        let other = key(Key::Enter, Modifiers::CTRL | Modifiers::SHIFT);
+        frame(&mut s, vec![other], Modifiers::CTRL);
         assert!(editing_queue(&ctx, &mut s) && s.take_turn().is_none());
         frame(
             &mut s,

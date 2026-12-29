@@ -302,8 +302,8 @@ type Asked = (usize, Provider, u64);
 /// The requests in front of the user.
 #[derive(Clone, Default)]
 struct Front {
-    /// Each with the time when it came there.
-    requests: Vec<(Asked, f64)>,
+    /// Each with the time when it came there, and the frame.
+    requests: Vec<(Asked, f64, u64)>,
     /// When any of them came or went, which moves the others too, and in which frame.
     since: f64,
     frame: u64,
@@ -337,7 +337,7 @@ fn just_changed(ctx: &Context, requests: Vec<Asked>) -> (bool, Vec<Asked>) {
     if hidden || !old.eq(requests.iter().copied()) {
         let came = |new: Asked| {
             let stays = front.requests.iter().find(|r| !hidden && r.0 == new);
-            stays.copied().unwrap_or((new, now))
+            stays.copied().unwrap_or((new, now, frame))
         };
         front = Front {
             requests: requests.into_iter().map(came).collect(),
@@ -353,8 +353,10 @@ fn just_changed(ctx: &Context, requests: Vec<Asked>) -> (bool, Vec<Asked>) {
     front.seen = frame;
     // What the frame after it hears came while the first one was drawn, however long that took.
     let came = motion::dialog::came(ctx);
-    let recent = |since: f64| came.time < since + motion::dialog::PAUSE;
-    let moved = came.frame.min(frame) <= front.frame + 1 || recent(front.since);
+    let recent = |since: f64, first: u64| {
+        came.frame.min(frame) <= first + 1 || came.time < since + motion::dialog::PAUSE
+    };
+    let moved = recent(front.since, front.frame);
     if pressed {
         // The second click of a double-click can come after the pause. Where the first one came
         // too early, nobody had read the request.
@@ -371,7 +373,7 @@ fn just_changed(ctx: &Context, requests: Vec<Asked>) -> (bool, Vec<Asked>) {
     }
     // A key or a screen reader means one request, wherever that has moved.
     let early = released && (moved || front.begun);
-    let unread = front.requests.iter().filter(|r| recent(r.1));
+    let unread = front.requests.iter().filter(|r| recent(r.1, r.2));
     let unread = unread.map(|r| r.0).collect();
     ctx.data_mut(|d| d.insert_temp(id, front));
     (early, unread)

@@ -604,16 +604,15 @@ fn a_written_comment_on_a_quote_outlives_another_selection_and_scrolls_with_its_
         settled(app, &ctx, size, t + 0.1);
         settled(app, &ctx, size, t + 2.)
     };
-    // Shift+Enter starts another line.
+    // Shift+Enter starts another line, also if Shift is up again when the frame begins.
     let (line, name) = text_rect(&wheel(&mut app, 700.), "Line 30 ");
     let out = mark(&mut app, line);
     click(&mut app, &ctx, size, label_pos(&out, "Quote"));
     rest(&mut app);
     let t = ctx.input(|i| i.time);
     frame(&mut app, &ctx, size, t + 0.1, typed("Why?"));
-    let shift = egui::Modifiers::SHIFT;
-    let enter = vec![key_with(Key::Enter, true, shift)];
-    frame_at_scale(&mut app, &ctx, size, t + 0.2, enter, 1., shift);
+    let enter = vec![key_with(Key::Enter, true, egui::Modifiers::SHIFT)];
+    frame(&mut app, &ctx, size, t + 0.2, enter);
     frame(&mut app, &ctx, size, t + 0.3, typed("Really?"));
     let note = "Why?\nReally?";
     let out = rest(&mut app);
