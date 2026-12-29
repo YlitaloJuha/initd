@@ -701,6 +701,33 @@ fn modes_that_only_read_or_never_ask_refuse_without_a_question() {
 }
 
 #[test]
+fn access_given_after_a_switch_to_a_mode_that_never_asks_counts_at_once() {
+    for (provider, asks, never) in [
+        (Provider::Claude, "manual", "dontAsk"),
+        (Provider::Codex, "on-request", "never"),
+    ] {
+        for action in [Task::Inspect, Task::Screenshot] {
+            for said in [Said::ApproveSession, Said::Approve] {
+                let mut tab = Tab::mode("https://late-access.test/", provider, asks);
+                let asked = tab.ask(action.clone());
+                assert_eq!(tab.questions.len(), 1);
+                tab.modes[1] = never;
+                let session = matches!(said, Said::ApproveSession);
+                tab.say(said);
+                tab.check("0");
+                if session {
+                    assert_eq!(tab.step(), "act", "{never} {action:?}");
+                    assert!(asked.waiting());
+                } else {
+                    // A yes to one action does not outlast the switch.
+                    assert!(asked.answer().unwrap_err().contains("Do not retry"));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_stricter_mode_counts_for_the_next_action_of_a_running_reply() {
     let mut tab = Tab::mode(
         "https://stricter-now.test/",

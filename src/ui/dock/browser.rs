@@ -272,6 +272,8 @@ struct Yes {
     look: Option<Look>,
     /// The other sites in frames that the question named.
     frames: BTreeSet<String>,
+    /// It also gave access to the site for this session.
+    session: bool,
 }
 
 /// Every answer that still counts, each with a way to take it back.
@@ -1365,7 +1367,7 @@ impl Browser {
                 // even after approving this action or watching the pointer arrive.
                 // What was approved for once is not covered by access to the site.
                 let (need, address) = self.need(&run.request.action);
-                let once = run.approved.is_some();
+                let once = run.approved.as_ref().is_some_and(|yes| !yes.session);
                 if let Verdict::Refuse(reason) = run.agent.decide(need, &address, once) {
                     return run.request.reply(Err(reason));
                 }
@@ -1590,7 +1592,11 @@ impl Browser {
                 if let Some(place) = asking.place {
                     access::allow(&asking.agent.session, asking.agent.provider, place);
                 }
-                self.consider(asking.request, scene, Some(asking.yes));
+                let yes = Yes {
+                    session: true,
+                    ..asking.yes
+                };
+                self.consider(asking.request, scene, Some(yes));
             }
             Ok(_) => asking.request.reply(Err(
                 "The user declined. Do not retry unless they ask for it.".into(),
@@ -1864,7 +1870,11 @@ impl Browser {
                 agent,
                 place,
                 session,
-                yes: Yes { look, frames },
+                yes: Yes {
+                    look,
+                    frames,
+                    session: false,
+                },
                 asked,
             });
         } else {
