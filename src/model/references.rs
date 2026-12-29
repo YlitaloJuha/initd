@@ -625,6 +625,19 @@ mod tests {
             twice,
             [&at, &whole].map(|name| (name.clone(), second.clone()))
         );
+        // The start of a longer name is no name.
+        let files = ["report.pdf", "report.pdf,v2.pdf"].map(|name| roots[1].join(name));
+        let text = format!(
+            "Compare {} with @{}",
+            system("`shop/report.pdf`"),
+            display_path(&files[1])
+        );
+        let draft = Draft {
+            references: restored(&text, &files, &roots),
+            text,
+            ..Draft::default()
+        };
+        assert_eq!(draft.inputs(), files);
         // Two files can have been sent with the same one.
         let files = [first.clone(), second.clone()];
         let mut draft = Draft {
