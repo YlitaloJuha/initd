@@ -1,6 +1,6 @@
 //! Editable file references shared by the composer, history and document conversion.
 use super::*;
-use std::{borrow::Cow, ops::Range};
+use std::{borrow::Cow, cmp::Reverse, collections::HashSet, ops::Range};
 
 /// What a prompt calls a file or folder in the working folders.
 pub fn name_in(path: &Path, roots: &[PathBuf]) -> Result<String> {
@@ -94,6 +94,9 @@ fn goes_on(reference: &str, after: &str) -> bool {
         let name = Path::new(reference.trim_start_matches('@'));
         return word.contains(['.', '/']) || name.extension().is_none() && !word.is_empty();
     }
+    if after.starts_with(|c| c == '#' || BRACKETS.iter().any(|(open, _)| *open == c)) {
+        return renamed(Path::new(reference), after);
+    }
     // "src/" is still the folder, and "src/main.rs" or "app/[id]" is something else.
     let (after, more) = match after.strip_prefix('/') {
         Some(inside) => (inside, "-_~@.[({"),
@@ -104,25 +107,80 @@ fn goes_on(reference: &str, after: &str) -> bool {
     next.is_some_and(|c| joins(c) || more.contains(c))
 }
 
+const BRACKETS: [(char, char); 5] = [
+    ('[', ']'),
+    ('(', ')'),
+    ('{', '}'),
+    ('（', '）'),
+    ('【', '】'),
+];
+
+/// Whether brackets or "#" lead to a folder or to another extension. "report.pdf[1].pdf" is
+/// another file, but "cart.rs(12,5)", "data.json[0].name" and "guide.html#sec1.2" are not.
+fn renamed(file: &Path, after: &str) -> bool {
+    use crate::markitdown::{EXTENSIONS, extension};
+    let mut rest = after;
+    while let Some((_, close)) = BRACKETS.iter().find(|(open, _)| rest.starts_with(*open))
+        && let Some((_, more)) = rest.split_once(*close)
+    {
+        rest = more;
+    }
+    let brackets = rest.len() < after.len();
+    let rest = rest.trim_start_matches('#');
+    let end = rest.find(|c| !joins(c) && !"-_~./".contains(c));
+    let word = rest[..end.unwrap_or(rest.len())].trim_end_matches(['.', '/']);
+    if word.contains('/') {
+        return brackets;
+    }
+    let known = |part: &str| {
+        let ext = part.split(['-', '_', '~']).next().unwrap_or_default();
+        file.extension()
+            .is_some_and(|own| own.eq_ignore_ascii_case(ext))
+            || EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
+    };
+    // The text of a document can be sent along, so there any extension will do.
+    word.split('.').skip(1).any(known)
+        || brackets && word.contains('.') && extension(file).is_some()
+}
+
 // An edited @report.pdf.bak no longer names @report.pdf. Backtick paths
 // have their own end delimiter and can be followed by other text.
-fn occurrences<'a>(text: &'a str, reference: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
-    text.match_indices(reference).filter_map(move |(start, _)| {
-        let end = start + reference.len();
-        if reference.starts_with('@') {
-            // It can stand in brackets or quotes, but not in the middle of an address.
-            let before = text[..start].chars().next_back();
-            let inside = |c: char| joins(c) || "._+%/\\@".contains(c);
-            if before.is_some_and(inside) || goes_on(reference, &text[end..]) {
-                return None;
-            }
-        }
-        (end > start).then_some(start..end)
-    })
+fn stands(text: &str, place: &Range<usize>) -> bool {
+    let reference = &text[place.clone()];
+    if reference.starts_with('@') {
+        // It can stand in brackets or quotes, but not in the middle of an address.
+        let before = text[..place.start].chars().next_back();
+        let inside = |c: char| joins(c) || "._+%/\\@".contains(c);
+        return !before.is_some_and(inside) && !goes_on(reference, &text[place.end..]);
+    }
+    !reference.is_empty()
 }
 
 fn included(text: &str, reference: &str) -> bool {
-    occurrences(text, reference).next().is_some()
+    text.match_indices(reference)
+        .any(|(start, _)| stands(text, &(start..start + reference.len())))
+}
+
+/// Where a text holds these names, each with its number. The longest one counts, as "@report.pdf"
+/// also begins "@report.pdf[1].pdf". Two files with the same name share its places.
+fn places<'a>(text: &str, names: impl Iterator<Item = &'a String>) -> Vec<(Range<usize>, usize)> {
+    let mut places: Vec<_> = names
+        .enumerate()
+        .flat_map(|(n, name)| {
+            let places = text.match_indices(name.as_str());
+            places.map(move |(start, _)| (start..start + name.len(), n))
+        })
+        .collect();
+    places.sort_by_key(|(place, _)| (place.start, Reverse(place.end)));
+    let mut last = 0..0;
+    places.retain(|(place, _)| {
+        let counts = place.start >= last.end || *place == last;
+        if counts {
+            last = place.clone();
+        }
+        counts && stands(text, place)
+    });
+    places
 }
 
 /// What a prompt that is drafted again calls one of its files. Our own spelling comes
@@ -169,9 +227,11 @@ fn named(text: &str, file: &Path) -> Option<String> {
 
 impl Draft {
     pub(crate) fn active_references(&self) -> impl Iterator<Item = &(String, PathBuf)> {
-        self.references
-            .iter()
-            .filter(|(reference, _)| included(&self.text, reference))
+        let held: HashSet<_> = places(&self.text, self.references.iter().map(|(name, _)| name))
+            .into_iter()
+            .map(|(place, _)| &self.text[place])
+            .collect();
+        (self.references.iter()).filter(move |(name, _)| held.contains(name.as_str()))
     }
 
     // A worktree can have a different parent and a different name. Render
@@ -181,17 +241,22 @@ impl Draft {
         roots: &[PathBuf],
         moved: impl Fn(&Path) -> Option<PathBuf>,
     ) {
-        let mut edits = Vec::new();
-        for (index, (reference, path)) in self.references.iter_mut().enumerate() {
-            let Some(target) = moved(path) else { continue };
+        // All offsets refer to the original draft. A new path must not be
+        // edited again if it happens to contain another old reference.
+        let mut edits = places(&self.text, self.references.iter().map(|(name, _)| name));
+        let old = self.references.clone();
+        let targets: Vec<_> = old.iter().map(|(_, path)| moved(path)).collect();
+        for (n, target) in targets.iter().enumerate() {
+            let Some(target) = target else { continue };
+            let (reference, path) = &old[n];
             let absolute = || code_path(&target.to_string_lossy());
             let updated = if reference.starts_with('@') {
-                at_reference(&target, roots).unwrap_or_else(absolute)
+                at_reference(target, roots).unwrap_or_else(absolute)
             } else if reference.starts_with('`') {
                 if *reference == code_path(&path.to_string_lossy()) {
                     absolute()
                 } else {
-                    name_in(&target, roots).map_or_else(|_| absolute(), |name| code_path(&name))
+                    name_in(target, roots).map_or_else(|_| absolute(), |name| code_path(&name))
                 }
             } else {
                 // Older saved drafts can have plain, user-written labels.
@@ -204,18 +269,12 @@ impl Draft {
                 }
                 _ => updated,
             };
-            *path = target;
-            if *reference != updated {
-                edits.extend(occurrences(&self.text, reference).map(|range| (range, index)));
-                *reference = updated;
-            }
+            self.references[n] = (updated, target.clone());
         }
-        // All offsets refer to the original draft. A new path must not be
-        // edited again if it happens to contain another old reference.
+        edits.retain(|(_, n)| self.references[*n].0 != old[*n].0);
         if edits.is_empty() {
             return;
         }
-        edits.sort_by_key(|(range, _)| (range.start, std::cmp::Reverse(range.end)));
         let text = std::mem::take(&mut self.text);
         let mut end = 0;
         for (range, index) in edits {
@@ -427,6 +486,14 @@ mod tests {
             "-@src/cart.rs",
             "@src/cart.rs를 고쳐줘",
             "请看@src/cart.rs的第三行。",
+            "See @src/cart.rs(12,5).",
+            "See @src/cart.rs[1], then stop",
+            "[@src/cart.rs](https://example.com/a.rs)",
+            "比较@src/cart.rs(12,5)和b.rs",
+            "请看@src/cart.rs（第3行）。",
+            "@src/cart.rs[0].name",
+            "@src/cart.rs#sec1.2",
+            "@src/cart.rs#/a/b.rs",
         ] {
             assert_eq!(draft(text).inputs(), std::slice::from_ref(&path), "{text}");
         }
@@ -439,6 +506,12 @@ mod tests {
             "@src/cart.rsä",
             "@src/cart.rs-signed.pdf",
             "@src/cart.rs-snapshots/a.png",
+            "@src/cart.rs[1].rs",
+            "@src/cart.rs(1)(2).RS, then stop",
+            "(@src/cart.rs{1}-final.pdf)",
+            "@src/cart.rs（最終）.rs를 고쳐줘",
+            "@src/cart.rs[id]/page.tsx",
+            "@src/cart.rs#2.rs",
             "me@src/cart.rs",
             "lib/@src/cart.rs",
         ] {

@@ -246,7 +246,7 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Order, Pending, Provider, Route};
+    use crate::model::{Order, Pending, Provider, Route, at_reference};
 
     #[test]
     fn only_active_document_references_are_converted() -> Result<()> {
@@ -292,6 +292,72 @@ mod tests {
         assert!(item.draft.inputs().is_empty());
         item.draft.text = "Review @report.XLSX, please.".into();
         assert_eq!(item.draft.inputs(), [root.join("report.XLSX")]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_removed_document_is_not_sent_for_one_with_a_longer_name() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = normalise(dir.path())?;
+        let roots = std::slice::from_ref(&root);
+        let short = root.join("report.pdf");
+        let sent = |d: &Draft| {
+            let draft = d.clone();
+            let order = Order::new(Route::Single(Provider::Claude));
+            Pending { draft, order }.for_provider(Provider::Claude).text
+        };
+        for name in [
+            "report.pdf[1].pdf",
+            "report.pdf(1)(2)-signed.docx",
+            "report.pdf（最终）.pdf",
+            "report.pdf#2.pdf",
+            // Only the names that the draft knows tell these from a sentence.
+            "report.pdf,v2.pdf",
+            "report.pdf's.pdf",
+            "report.pdf+notes",
+            "report.pdf的.pdf",
+        ] {
+            let long = root.join(name);
+            let files = [&short, &long].map(|file| (at_reference(file, roots).unwrap(), file));
+            let mut d = Draft {
+                text: format!("Compare {} with {}.", files[1].0, files[0].0),
+                ..Draft::default()
+            };
+            for (reference, file) in &files {
+                d.track_reference(reference.clone(), file.to_path_buf());
+                d.markdown
+                    .push((file.to_path_buf(), format!("Text of {reference}")));
+            }
+            let long = extension(&long).map(|_| long.clone());
+            let both: Vec<_> = [short.clone()].into_iter().chain(long.clone()).collect();
+            assert_eq!(d.documents(), both, "{name}");
+            let left = [vec![short.clone()], long.into_iter().collect()];
+            for (n, left) in left.into_iter().enumerate() {
+                d.text = format!("Read {}.", files[n].0);
+                assert_eq!((d.inputs().len(), &d.documents()), (1, &left), "{name}");
+                let prompt = sent(&d);
+                for (file, (reference, path)) in files.iter().enumerate() {
+                    let text = format!("\nText of {reference}\n");
+                    let kept = file == n && left.contains(path);
+                    assert_eq!(prompt.contains(&text), kept, "{prompt}");
+                }
+            }
+        }
+        // Nor is it for a name that was typed or changed by hand.
+        let mut d = Draft::default();
+        d.track_reference("@report.pdf".into(), short.clone());
+        for (text, counts) in [
+            ("@report.pdf[1].pdf", false),
+            ("@report.pdf(signed).odt", false),
+            ("@report.pdf[1].", true),
+            ("@report.pdf(p. 3)", true),
+            ("@report.pdf#page=3", true),
+        ] {
+            d.text = text.into();
+            d.markdown = vec![(short.clone(), "Total 50".into())];
+            assert_eq!(d.documents().len(), usize::from(counts), "{text}");
+            assert_eq!(sent(&d).contains("Total 50"), counts, "{text}");
+        }
         Ok(())
     }
 
