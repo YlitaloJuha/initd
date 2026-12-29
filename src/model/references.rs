@@ -325,19 +325,21 @@ mod tests {
         assert!(named(&format!("Read {path}.bak"), &file).is_none());
         assert!(named("Read someone@totals.pdf", &file).is_none());
         assert!(named("Read @other/totals.pdf", &file).is_none());
-        // Another file can have the same name.
+        // Another file can have the same name. An @ path has the same slashes everywhere.
         let docs = Path::new("root").join("docs").join("README.md");
+        let top = Path::new("root").join("README.md");
+        let system = |text: &str| text.replace('/', std::path::MAIN_SEPARATOR_STR);
         for (text, own) in [
             (
-                "Compare `README.md` with `docs/README.md`",
-                "`docs/README.md`",
+                system("Compare `README.md` with `docs/README.md`"),
+                system("`docs/README.md`"),
             ),
-            ("Copy `README.md` into @docs/README.md", "@docs/README.md"),
+            (
+                "Copy `README.md` into @docs/README.md".into(),
+                "@docs/README.md".into(),
+            ),
         ] {
-            let text = text.replace('/', std::path::MAIN_SEPARATOR_STR);
-            let own = own.replace('/', std::path::MAIN_SEPARATOR_STR);
             assert_eq!(named(&text, &docs), Some(own));
-            let top = Path::new("root").join("README.md");
             assert_eq!(named(&text, &top), Some("`README.md`".into()));
         }
         let folder = Path::new("root").join("my src");
