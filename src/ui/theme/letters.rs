@@ -83,12 +83,26 @@ fn preferred() -> Vec<String> {
 }
 #[cfg(windows)]
 fn preferred() -> Vec<String> {
-    let mut name = [0; 85];
-    let len = unsafe {
-        windows_sys::Win32::Globalization::GetUserDefaultLocaleName(name.as_mut_ptr(), 85)
+    use windows_sys::Win32::Globalization::{
+        GetUserDefaultLocaleName, GetUserPreferredUILanguages, MUI_LANGUAGE_NAME,
     };
-    let name = &name[..(len as usize).saturating_sub(1)];
-    vec![String::from_utf16_lossy(name)]
+    let mut shown = [0; 512];
+    let (mut count, mut size) = (0, shown.len() as u32);
+    // SAFETY: the system writes no more than this size, and it is that of the list.
+    let done = unsafe {
+        GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, shown.as_mut_ptr(), &mut size)
+    };
+    let shown = if done == 0 { &[] } else { &shown[..] };
+    let mut region = [0; 85];
+    // SAFETY: the same with a name, which has at most 85 characters.
+    unsafe { GetUserDefaultLocaleName(region.as_mut_ptr(), 85) };
+    names(&[shown, &region].concat())
+}
+/// Names that each end with a zero.
+#[cfg(any(windows, test))]
+fn names(list: &[u16]) -> Vec<String> {
+    let names = list.split(|c| *c == 0).filter(|name| !name.is_empty());
+    names.map(String::from_utf16_lossy).collect()
 }
 #[cfg(not(any(target_os = "macos", windows)))]
 fn preferred() -> Vec<String> {
@@ -400,19 +414,29 @@ mod tests {
     #[test]
     fn a_file_that_is_missing_or_has_no_such_face_is_left_out() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("font.ttc");
-        assert!(open(&path, 0).is_none());
-        std::fs::write(&path, "")?;
-        assert!(open(&path, 0).is_none());
-        std::fs::write(&path, b"ttcf\0\x01\0\0\0\0\0\x02")?;
-        assert!(open(&path, 1).is_some());
-        assert!(open(&path, 2).is_none());
-        std::fs::write(&path, b"ttcf\0")?;
-        assert!(open(&path, 0).is_none());
-        std::fs::write(&path, b"\0\x01\0\0 one face")?;
-        assert_eq!(open(&path, 0), Some(&b"\0\x01\0\0 one face"[..]));
-        assert!(open(&path, 1).is_none());
+        assert!(open(&dir.path().join("none"), 0).is_none());
+        // Each has a name of its own. Windows lets nobody write to a file that is open here.
+        let file = |name: &str, bytes: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).map(|()| path)
+        };
+        assert!(open(&file("empty", b"")?, 0).is_none());
+        let two = file("two", b"ttcf\0\x01\0\0\0\0\0\x02")?;
+        assert!(open(&two, 1).is_some());
+        assert!(open(&two, 2).is_none());
+        assert!(open(&file("cut", b"ttcf\0")?, 0).is_none());
+        let one = file("one", b"\0\x01\0\0 one face")?;
+        assert_eq!(open(&one, 0), Some(&b"\0\x01\0\0 one face"[..]));
+        assert!(open(&one, 1).is_none());
         Ok(())
+    }
+
+    #[test]
+    fn the_language_of_windows_comes_before_its_region() {
+        let list = "ja-JP\0en-US\0\0\0\0fi-FI\0\0".encode_utf16();
+        let list = names(&list.collect::<Vec<_>>());
+        assert_eq!(list, ["ja-JP", "en-US", "fi-FI"]);
+        assert_eq!(language(&list), "ja");
     }
 
     #[test]
