@@ -415,6 +415,32 @@ fn what_is_typed_right_before_a_click_on_send_goes_along() -> Result<()> {
     Ok(())
 }
 
+/// A slow frame can end between the press and the end of a drag.
+#[test]
+fn a_drag_right_after_typing_still_selects_elsewhere() -> Result<()> {
+    let (_dir, mut app, ctx) = find::opened(&[("a.txt", "alpha beta gamma")])?;
+    app.focus_prompt = true;
+    let mut out = Default::default();
+    for _ in 0..4 {
+        out = find::send(&mut app, &ctx, vec![]);
+    }
+    let from = label_pos(&out, "alpha beta gamma");
+    let to = from + egui::vec2(45., 0.);
+    for events in [
+        [typed("b"), hover(from), vec![primary(from, true)]].concat(),
+        [hover(to), vec![primary(to, false)]].concat(),
+        vec![],
+        typed("X"),
+        vec![],
+    ] {
+        let time = ctx.input(|i| i.time) + 0.2;
+        frame(&mut app, &ctx, SIZE, time, events);
+    }
+    assert_eq!(draft(&app), "b");
+    assert!(app.explorer[&0].docs[0].text().contains('X'));
+    Ok(())
+}
+
 #[test]
 fn stepping_past_a_prompt_for_the_other_provider_keeps_this_one() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;

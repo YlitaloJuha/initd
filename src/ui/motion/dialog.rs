@@ -28,6 +28,8 @@ const DIM: u8 = 100;
 pub(in crate::ui) const PAUSE: f64 = 0.4;
 /// Farther than the second one lands from the first.
 pub(in crate::ui) const NEAR: f32 = 24.;
+/// What egui still takes for a click and not for a drag.
+const CLICK: f32 = 6.;
 /// The longest a key is down before it repeats.
 const REPEAT: f64 = 2.;
 /// The keys that answer a question.
@@ -511,21 +513,25 @@ pub(in crate::ui) fn watch(ctx: &Context, input: &mut RawInput, together: bool) 
             }
         }
         let mut events = std::mem::take(&mut guard.later);
+        let held = events.len();
         events.append(&mut input.events);
         // One answer in a frame. The next is for what stands there then.
-        if guard.question.is_some()
-            && let Some(n) = events.iter().position(answers)
-            && events[n + 1..].iter().any(|e| answers(e) || presses(e))
-        {
-            guard.later = events.split_off(n + 1);
-            ctx.request_repaint();
-        } else if !together
-            && let Some(n) = events.iter().position(types)
-            && let Some(press) = events[n..].iter().position(presses)
-        {
-            // A press elsewhere takes the focus from a text box in egui before the box gets what
-            // was typed first. A file closed by that press would lose it without a question.
-            guard.later = events.split_off(n + press);
+        let answer = events.iter().position(answers).filter(|n| {
+            let more = |e| answers(e) || presses(e);
+            guard.question.is_some() && events[n + 1..].iter().any(more)
+        });
+        // A press elsewhere takes the focus from a text box in egui before the box gets what was
+        // typed first. A file closed by that press would lose it without a question.
+        let press = (events.iter().position(types))
+            .and_then(|n| Some(n + events[n..].iter().position(presses)?))
+            .filter(|_| !together);
+        let ends = [
+            answer.map(|n| n + 1),
+            press,
+            drag_end(&events, held).filter(|_| !together),
+        ];
+        if let Some(end) = ends.into_iter().flatten().min() {
+            guard.later = events.split_off(end);
             ctx.request_repaint();
         }
         events.retain(|event| guard.hears(event, now));
@@ -555,6 +561,19 @@ pub(in crate::ui) fn turned(ctx: &Context) {
             }
         }
     });
+}
+
+/// Where a drag ends that began with a press held back from the last frame. Were both in one
+/// frame, egui would do nothing with it.
+fn drag_end(events: &[Event], held: usize) -> Option<usize> {
+    let button = |event: &Event| match event {
+        Event::PointerButton { pos, pressed, .. } => Some((*pos, *pressed)),
+        _ => None,
+    };
+    let (from, down) = events[..held].iter().rev().find_map(button)?;
+    let end = held + events[held..].iter().position(|e| button(e).is_some())?;
+    let (to, _) = button(&events[end])?;
+    (down && from.distance(to) > CLICK).then_some(end)
 }
 
 fn presses(event: &Event) -> bool {

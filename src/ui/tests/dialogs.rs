@@ -990,3 +990,35 @@ pub(super) fn last(name: &str) -> usize {
         |(_, enters, n)| if enters { 3 + n } else { LEAVES - 1 + n },
     )
 }
+
+/// The answer to a dialog has its own frame, and what was typed before it comes first.
+#[test]
+fn what_is_typed_right_before_a_click_in_a_dialog_counts() -> Result<()> {
+    for clicks in 1..4 {
+        let (dir, mut app, ctx) = find::opened(&[("a.txt", "old")])?;
+        ctx.enable_accesskit();
+        app.dialog = Dialog::NewFile {
+            folder: model::normalise(dir.path())?,
+            name: "main".into(),
+            error: String::new(),
+            focus: true,
+        };
+        let mut out = Default::default();
+        for _ in 0..8 {
+            out = find::send(&mut app, &ctx, vec![]);
+        }
+        let to = button_pos(&out, "Create file");
+        let click = (0..clicks).flat_map(|_| [true, false].map(|down| primary(to, down)));
+        find::send(
+            &mut app,
+            &ctx,
+            [typed(".rs"), hover(to), click.collect()].concat(),
+        );
+        for _ in 0..4 {
+            find::send(&mut app, &ctx, vec![]);
+        }
+        let made = |name: &str| dir.path().join(name).exists();
+        assert!(made("main.rs") && !made("main"), "{clicks} clicks");
+    }
+    Ok(())
+}
