@@ -89,6 +89,13 @@ fn to_another_disk_the_copy_is_complete_before_the_original_goes() -> Result<()>
     Ok(())
 }
 
+/// A Mac keeps the attributes of a file on exFAT and FAT in one that it hides.
+fn seen(dir: &Path) -> Result<Vec<OsString>> {
+    let mut names = names(dir)?;
+    names.retain(|name| !name.to_string_lossy().starts_with("._"));
+    Ok(names)
+}
+
 #[test]
 #[ignore = "Set INITD_TEST_VOLUME to a writable directory on a second volume"]
 fn keep_files_on_a_second_volume() -> Result<()> {
@@ -102,10 +109,30 @@ fn keep_files_on_a_second_volume() -> Result<()> {
     let to = normalise(dest.path())?;
     let error = rename_new(&dir.join("notes.md"), &to.join("probe")).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::CrossesDevices, "{error}");
+    // Not every disk can refuse a taken name in one step.
+    for kind in ["file", "folder"] {
+        let (a, b) = (to.join(kind), to.join("taken"));
+        for path in [&a, &b] {
+            match kind {
+                "file" => fs::write(path, "")?,
+                _ => fs::create_dir(path)?,
+            }
+        }
+        let error = rename_new(&a, &b).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{kind} {error}");
+        let remove = |path: &Path| match kind {
+            "file" => fs::remove_file(path),
+            _ => fs::remove_dir(path),
+        };
+        remove(&b)?;
+        rename_new(&a, &b)?;
+        assert!(!a.exists());
+        remove(&b)?;
+    }
 
     fs::write(to.join("notes.md"), "Mine")?;
     assert!(keep(&dir, &to).is_err());
-    assert_eq!(names(&to)?, ["notes.md"]);
+    assert_eq!(seen(&to)?, ["notes.md"]);
     assert_eq!(fs::read_to_string(to.join("notes.md"))?, "Mine");
     assert_eq!(fs::read_to_string(dir.join("notes.md"))?, "Notes");
     assert_eq!(fs::read_to_string(dir.join("src/app.py"))?, "print()");
@@ -114,9 +141,37 @@ fn keep_files_on_a_second_volume() -> Result<()> {
     fs::create_dir(dir.join(".empty"))?;
     #[cfg(unix)]
     std::os::unix::fs::symlink("app.py", dir.join("src/link"))?;
-    keep(&dir, &to)?;
+    // What Git and Cargo leave: empty files, and two names of one read-only file.
+    let odd = ["empty", "src/__init__.py", "src/object", "src/again"];
+    for name in &odd[..3] {
+        fs::write(
+            dir.join(name),
+            if *name == "src/object" { "blob" } else { "" },
+        )?;
+    }
+    let mut access = fs::metadata(dir.join("src/object"))?.permissions();
+    access.set_readonly(true);
+    fs::set_permissions(dir.join("src/object"), access)?;
+    fs::hard_link(dir.join("src/object"), dir.join("src/again"))?;
+    assert!(keep(&dir, &to)?.is_empty());
     assert!(!dir.parent().unwrap().exists());
-    assert_eq!(names(&to)?.len(), 4);
+    for name in odd {
+        let text = fs::read_to_string(to.join(name))?;
+        assert_eq!(
+            text,
+            if name.contains("/_") || name == "empty" {
+                ""
+            } else {
+                "blob"
+            }
+        );
+        let mut access = fs::metadata(to.join(name))?.permissions();
+        #[expect(clippy::permissions_set_readonly_false, reason = "a test file")]
+        access.set_readonly(false);
+        fs::set_permissions(to.join(name), access)?;
+        fs::remove_file(to.join(name))?;
+    }
+    assert_eq!(seen(&to)?.len(), 4);
     assert!(to.join(".empty").is_dir());
     assert_eq!(fs::read_to_string(to.join("own.md"))?, "Mine");
     assert_eq!(fs::read_to_string(to.join("notes.md"))?, "Notes");
@@ -206,18 +261,96 @@ fn a_cross_volume_move_keeps_attached_file_data() -> Result<()> {
     Ok(())
 }
 
+/// Cargo links a program under two names, and a clone of a local repository links its
+/// objects to those of the original.
 #[test]
-fn a_cross_volume_move_does_not_break_hard_links() -> Result<()> {
+fn a_file_with_more_names_becomes_one_file_for_each() -> Result<()> {
     let home = tempfile::tempdir()?;
     let dir = filled(home.path())?;
-    let to = tempfile::tempdir()?;
-    let alias = home.path().join("copy");
-    fs::hard_link(dir.join("notes.md"), &alias)?;
-    assert!(across(&dir, to.path(), &names(&dir)?).is_err());
-    assert!(names(to.path())?.is_empty());
-    fs::write(&alias, "updated")?;
-    assert_eq!(fs::read_to_string(dir.join("notes.md"))?, "updated");
-    assert_eq!(fs::read_to_string(dir.join("src/app.py"))?, "print()");
+    let to = home.path().join("disk");
+    fs::create_dir(&to)?;
+    let outside = home.path().join("outside");
+    fs::hard_link(dir.join("notes.md"), dir.join("src/again.md"))?;
+    fs::hard_link(dir.join("notes.md"), dir.join("third.md"))?;
+    fs::hard_link(dir.join("src/app.py"), &outside)?;
+    let time = fs::metadata(&outside)?.modified()?;
+    across(&dir, &to, &names(&dir)?)?;
+    assert!(names(&dir)?.is_empty());
+    for name in ["notes.md", "third.md", "src/again.md"] {
+        assert_eq!(fs::read_to_string(to.join(name))?, "Notes", "{name}");
+    }
+    assert_eq!(fs::read_to_string(to.join("src/app.py"))?, "print()");
+    // The name elsewhere keeps the file, and an edit there stays there.
+    assert_eq!(fs::metadata(&outside)?.modified()?, time);
+    fs::write(&outside, "updated")?;
+    assert_eq!(fs::read_to_string(to.join("src/app.py"))?, "print()");
+    Ok(())
+}
+
+/// Git marks its objects as read-only.
+#[test]
+fn read_only_files_move_and_stay_read_only() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = filled(home.path())?;
+    let to = home.path().join("disk");
+    fs::create_dir(&to)?;
+    let outside = home.path().join("outside");
+    let object = dir.join("src/object");
+    fs::write(&object, "blob")?;
+    fs::hard_link(&object, &outside)?;
+    let mut access = fs::metadata(&object)?.permissions();
+    access.set_readonly(true);
+    fs::set_permissions(&object, access)?;
+    across(&dir, &to, &names(&dir)?)?;
+    assert!(names(&dir)?.is_empty());
+    assert_eq!(fs::read_to_string(to.join("src/object"))?, "blob");
+    for path in [to.join("src/object"), outside] {
+        assert!(fs::metadata(&path)?.permissions().readonly(), "{path:?}");
+    }
+    Ok(())
+}
+
+/// A Go module cache has read-only folders, and a file can be locked in Finder.
+#[cfg(unix)]
+#[test]
+fn an_original_that_cannot_be_deleted_stays_alone() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir()?;
+    let dir = filled(home.path())?;
+    let to = home.path().join("disk");
+    fs::create_dir(&to)?;
+    fs::create_dir_all(dir.join("pkg/a"))?;
+    fs::write(dir.join("pkg/a/f"), "module")?;
+    fs::write(dir.join("pkg/b"), "more")?;
+    let access = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode));
+    access(&dir.join("pkg/a"), 0o555)?;
+    if fs::File::create(dir.join("pkg/a/probe")).is_ok() {
+        return Ok(()); // An administrator can delete anything.
+    }
+    across(&dir, &to, &names(&dir)?)?;
+    assert_eq!(names(&dir)?, ["pkg"]);
+    assert_eq!(names(&dir.join("pkg"))?, ["a"]);
+    // It keeps its own name too.
+    assert_eq!(names(&dir.join("pkg/a"))?, ["f"]);
+    for (name, text) in [
+        ("notes.md", "Notes"),
+        ("src/app.py", "print()"),
+        ("pkg/a/f", "module"),
+        ("pkg/b", "more"),
+    ] {
+        assert_eq!(fs::read_to_string(to.join(name))?, text);
+    }
+    // A failed copy of such a folder leaves nothing in the new place.
+    let other = home.path().join("other");
+    fs::create_dir(&other)?;
+    let socket = home.path().join("socket");
+    let _socket = std::os::unix::net::UnixListener::bind(&socket)?;
+    fs::rename(socket, dir.join("socket"))?;
+    assert!(across(&dir, &other, &["pkg", "socket"].map(OsString::from)).is_err());
+    assert!(names(&other)?.is_empty());
+    for path in [&dir, &to] {
+        access(&path.join("pkg/a"), 0o755)?;
+    }
     Ok(())
 }
 

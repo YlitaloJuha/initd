@@ -1,33 +1,37 @@
 //! Publish a file, folder or link without replacing an existing entry.
+#[cfg(unix)]
+use crate::workspace::replace;
 use std::{io, path::Path};
 
 /// Reserve the destination in the rename itself, for files and directories alike.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(super) fn exclusive(from: &Path, to: &Path) -> io::Result<()> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
-    let from = CString::new(from.as_os_str().as_bytes())?;
-    let to = CString::new(to.as_os_str().as_bytes())?;
+    let old = CString::new(from.as_os_str().as_bytes())?;
+    let new = CString::new(to.as_os_str().as_bytes())?;
     // SAFETY: both paths are NUL-terminated and live through the call.
     let result = unsafe {
         #[cfg(target_os = "macos")]
         {
-            libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL)
+            libc::renamex_np(old.as_ptr(), new.as_ptr(), libc::RENAME_EXCL)
         }
         #[cfg(target_os = "linux")]
         {
             libc::renameat2(
                 libc::AT_FDCWD,
-                from.as_ptr(),
+                old.as_ptr(),
                 libc::AT_FDCWD,
-                to.as_ptr(),
+                new.as_ptr(),
                 libc::RENAME_NOREPLACE,
             )
         }
     };
     if result == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
+        return Ok(());
+    }
+    match io::Error::last_os_error() {
+        e if replace::unsupported(&e) => replace::take_name(from, to),
+        e => Err(e),
     }
 }
 

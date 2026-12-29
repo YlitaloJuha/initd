@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use windows_sys::Win32::{
-    Foundation::{ERROR_HANDLE_EOF, HANDLE, INVALID_HANDLE_VALUE},
+    Foundation::{ERROR_HANDLE_EOF, ERROR_INVALID_PARAMETER, HANDLE, INVALID_HANDLE_VALUE},
     Storage::FileSystem::{
         FindClose, FindFirstStreamW, FindNextStreamW, FindStreamInfoStandard,
         WIN32_FIND_STREAM_DATA,
@@ -26,9 +26,11 @@ impl Drop for Streams {
     }
 }
 
-fn end() -> io::Result<()> {
+/// Accepts the ways in which the system says that there is nothing more.
+fn end(codes: &[u32]) -> io::Result<()> {
     let error = io::Error::last_os_error();
-    if error.raw_os_error() == Some(ERROR_HANDLE_EOF as i32) {
+    let code = error.raw_os_error().map(|code| code as u32);
+    if code.is_some_and(|code| codes.contains(&code)) {
         Ok(())
     } else {
         Err(error)
@@ -57,8 +59,9 @@ fn compare(source: &Path, target: &Path) -> Result<()> {
         )
     };
     if handle == INVALID_HANDLE_VALUE {
-        // A directory without any streams reaches EOF immediately.
-        return Ok(end()?);
+        // A directory without any streams reaches EOF immediately. ExFAT and
+        // FAT have no streams at all, and there this is an invalid request.
+        return Ok(end(&[ERROR_HANDLE_EOF, ERROR_INVALID_PARAMETER])?);
     }
     let streams = Streams(handle);
     loop {
@@ -79,7 +82,7 @@ fn compare(source: &Path, target: &Path) -> Result<()> {
         }
         // SAFETY: the search is still open and uses the same output layout.
         if unsafe { FindNextStreamW(streams.0, std::ptr::from_mut(&mut data).cast()) } == 0 {
-            return Ok(end()?);
+            return Ok(end(&[ERROR_HANDLE_EOF])?);
         }
     }
 }

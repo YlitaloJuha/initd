@@ -3,6 +3,7 @@
 use super::*;
 use crate::workspace::loose;
 use egui::{Popup, Sense, vec2};
+use std::ffi::OsString;
 
 #[derive(Clone, Copy)]
 pub(super) enum Place {
@@ -283,7 +284,7 @@ impl App {
                     let _ = crate::workspace::turns::relocate(&store, &id, &from, &to);
                 }
             }
-            Message::Kept(from, moved.map(|()| to))
+            Message::Kept(from, moved.map(|left| (to, left)))
         });
         Ok(())
     }
@@ -330,16 +331,25 @@ impl App {
         Ok(moving)
     }
 
-    pub(super) fn kept(&mut self, ctx: &Context, from: &Path, result: Reply<PathBuf>) {
+    pub(super) fn kept(
+        &mut self,
+        ctx: &Context,
+        from: &Path,
+        result: Reply<(PathBuf, Vec<OsString>)>,
+    ) {
         self.keeping = None;
-        let to = match result {
-            Ok(to) => to,
+        let (to, left) = match result {
+            Ok(done) => done,
             Err(e) => {
                 self.notice = e;
                 return;
             }
         };
         let name = file_name(&to);
+        let left = left_behind(&left, from);
+        if let Some(left) = &left {
+            self.notice = format!("The files are in {name} now. {left}");
+        }
         let sharers = self.sharers(from);
         for &i in &sharers {
             if let Some(ex) = self.explorer.get_mut(&i) {
@@ -361,6 +371,9 @@ impl App {
             );
             if reset {
                 note += " Permissions are back to Ask first.";
+            }
+            if let Some(left) = &left {
+                note = format!("{note} {left}");
             }
             s.note(note, false);
             let said = s.history.len();
@@ -398,6 +411,24 @@ impl App {
         }
         self.save_now();
     }
+}
+
+/// Says which originals are still there after all of them were copied.
+fn left_behind(names: &[OsString], from: &Path) -> Option<String> {
+    const SHOWN: usize = 3;
+    let shown: Vec<_> = (names.iter().take(SHOWN))
+        .map(|name| name.to_string_lossy())
+        .collect();
+    let more = match names.len() {
+        0 => return None,
+        n if n > SHOWN => format!(" and {} more", n - SHOWN),
+        _ => String::new(),
+    };
+    Some(format!(
+        "Some originals are locked, in use or changed just now, and stay in {}: {}{more}.",
+        from.display(),
+        shown.join(", ")
+    ))
 }
 
 /// A quiet line where a chat has no folder yet.

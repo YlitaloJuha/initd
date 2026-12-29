@@ -27,9 +27,17 @@ struct Tree {
     entries: Vec<Entry>,
 }
 
+/// Copies everything, then removes the originals. An original that cannot be
+/// deleted stays, and is no reason to stay with the chat: all copies are in place.
 pub(super) fn across(from: &Path, to: &Path, files: &[OsString]) -> Result<()> {
     let (from, to) = (normalise(from)?, normalise(to)?);
     let (from, to) = (from.as_path(), to.as_path());
+    // Say so before a long copy, and not after half of it has its place.
+    for name in files {
+        if to.join(name).symlink_metadata().is_ok() {
+            return Err(refused(name, io::ErrorKind::AlreadyExists.into()));
+        }
+    }
     let mut staging = Staging::new(to)?;
     let copies = files
         .iter()
@@ -123,7 +131,7 @@ impl Tree {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Side {
     Originals,
     Copies,
@@ -138,6 +146,33 @@ impl Entry {
             Side::Originals => [original, copy],
             Side::Copies => [copy, original],
         }
+    }
+
+    /// The bytes of both sides have just been compared. From then on an edit
+    /// shows in the identity, size or times.
+    fn remove(&self, from: &Path, to: &Path, side: Side) -> Result<()> {
+        let [(path, before), (peer, after)] = self.paths(from, to, side);
+        unchanged(&path, before, Check::Cleanup)?;
+        unchanged(&peer, after, Check::Cleanup)?;
+        if before.is_dir() {
+            #[cfg(windows)]
+            {
+                streams::check(&path, &peer)?;
+                staging::writable(&path)?;
+            }
+            // Fails if another file arrived since we read the directory.
+            return Ok(fs::remove_dir(&path)?);
+        }
+        replace::remove(&path, |aside| {
+            unchanged(aside, before, Check::Renamed)?;
+            // The disk of the copies can have a coarse clock.
+            if side == Side::Copies {
+                same_contents(aside, &peer, before)?;
+                #[cfg(windows)]
+                staging::writable(aside)?;
+            }
+            Ok(())
+        })
     }
 }
 
@@ -172,18 +207,11 @@ fn clean(trees: &[Tree], from: &Path, to: &Path, side: Side) -> Result<()> {
         verify(trees, from, to, side)?;
         // Recheck each recorded name in order. Never recursively delete a published folder.
         for entry in trees.iter().flat_map(|tree| &tree.entries) {
-            let [(path, before), (peer, after)] = entry.paths(from, to, side);
-            unchanged(&path, before, Check::Cleanup)?;
-            unchanged(&peer, after, Check::Cleanup)?;
-            if before.is_dir() {
-                same_contents(&path, &peer, before)?;
-                // Fails if another file arrived since we read the directory.
-                fs::remove_dir(&path)?;
-            } else {
-                replace::remove(&path, |aside| {
-                    unchanged(aside, before, Check::Renamed)?;
-                    same_contents(aside, &peer, before)
-                })?;
+            let removed = entry.remove(from, to, side);
+            // One original may be locked, in use or edited just now. The rest
+            // still go, as the chat goes on with the copies.
+            if side == Side::Copies {
+                removed?;
             }
         }
         Ok(())
@@ -213,7 +241,9 @@ fn unchanged(path: &Path, old: &Metadata, check: Check) -> Result<Metadata> {
     #[cfg(unix)]
     let same = {
         use std::os::unix::fs::MetadataExt;
-        same && (now.dev(), now.ino()) == (old.dev(), old.ino())
+        // On exFAT and FAT an empty file has a new number after each rename.
+        let empty = old.is_file() && old.len() == 0;
+        same && now.dev() == old.dev() && (now.ino() == old.ino() || empty)
     };
     // Removing our own children changes the directory's timestamp.
     let children_removed = old.is_dir() && check == Check::Cleanup;
@@ -223,8 +253,10 @@ fn unchanged(path: &Path, old: &Metadata, check: Check) -> Result<Metadata> {
     #[cfg(target_os = "macos")]
     let time = {
         use std::os::unix::fs::MetadataExt;
+        // It is also that of all other names of the file, which go one by one.
         time && (children_removed
             || check == Check::Renamed
+            || check == Check::Cleanup && old.nlink() > 1
             || (now.ctime(), now.ctime_nsec()) == (old.ctime(), old.ctime_nsec()))
     };
     ensure!(

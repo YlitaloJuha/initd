@@ -260,12 +260,29 @@ fn a_finished_move_does_not_take_the_keyboard_from_another_chat() -> Result<()> 
         "the editor has the keyboard"
     );
     scratch::keep(&t, &shop)?;
-    app.tx.send(Message::Kept(t, Ok(shop)))?;
+    app.tx.send(Message::Kept(t, Ok((shop, vec![]))))?;
     for n in 0..3 {
         frame(&mut app, &ctx, size, 13. + f64::from(n), vec![]);
     }
     frame(&mut app, &ctx, size, 17., typed("y"));
     assert_eq!(app.desk.session().draft.text, "");
+    Ok(())
+}
+
+#[test]
+fn a_chat_goes_on_in_its_new_folder_when_an_old_copy_has_to_stay() -> Result<()> {
+    let (_f, dir, mut app, ctx) = stand_in()?;
+    let temporary = began(&mut app, &ctx)?;
+    let shop = model::normalise(dir.path())?.join("shop");
+    std::fs::create_dir(&shop)?;
+    app.keeping = Some(Moving::new(&temporary, &shop));
+    let left = ["a", "b", "c", "d"].map(Into::into).to_vec();
+    app.kept(&ctx, &temporary, Ok((shop.clone(), left)));
+    let s = app.desk.session();
+    assert_eq!(s.folders, [shop]);
+    let place = format!("stay in {}: a, b, c and 1 more.", temporary.display());
+    assert!(app.notice.starts_with("The files are in shop now.") && app.notice.ends_with(&place));
+    assert!(s.history.last().unwrap().body.ends_with(&place));
     Ok(())
 }
 

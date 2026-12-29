@@ -82,8 +82,9 @@ pub(crate) fn discard(dir: &Path) {
 }
 
 /// Move only into vacant names. Use the same rule during rollback in case
-/// another writer has taken a name in the meantime.
-pub(crate) fn keep(from: &Path, to: &Path) -> Result<()> {
+/// another writer has taken a name in the meantime. Returns the names that could
+/// not be deleted from the temporary folder after a copy to another disk.
+pub(crate) fn keep(from: &Path, to: &Path) -> Result<Vec<OsString>> {
     ensure!(
         is(from) && normalise(from)? == from,
         "The temporary folder has been moved or replaced."
@@ -98,17 +99,20 @@ pub(crate) fn keep(from: &Path, to: &Path) -> Result<()> {
     );
 
     let mut moved = Vec::new();
-    if let Err(error) = move_entries(from, to, &mut moved) {
-        back(&moved, to, from)?;
-        return Err(error);
-    }
+    let left = match move_entries(from, to, &mut moved) {
+        Ok(left) => left,
+        Err(error) => {
+            back(&moved, to, from)?;
+            return Err(error);
+        }
+    };
     if let Some(own) = from.parent() {
         let _ = fs::remove_dir(own);
     }
-    Ok(())
+    Ok(left)
 }
 
-fn move_entries(from: &Path, to: &Path, moved: &mut Vec<OsString>) -> Result<()> {
+fn move_entries(from: &Path, to: &Path, moved: &mut Vec<OsString>) -> Result<Vec<OsString>> {
     // Writers may still have the folder open. Retry briefly, then fail visibly
     // and put the files back if we cannot remove the empty folder.
     for _ in 0..5 {
@@ -120,17 +124,19 @@ fn move_entries(from: &Path, to: &Path, moved: &mut Vec<OsString>) -> Result<()>
             match rename_new(&from.join(name), &to.join(name)) {
                 Err(e) if e.kind() == io::ErrorKind::CrossesDevices && moved.is_empty() => {
                     cross::across(from, to, &names)?;
-                    return fs::remove_dir(from).with_context(|| format!(
-                        "The copies are in {}. The temporary folder changed and is still in {}.",
-                        to.display(), from.display()
-                    ));
+                    // Everything has its place by now, whatever stays behind.
+                    if fs::remove_dir(from).is_ok() {
+                        return Ok(vec![]);
+                    }
+                    return Ok(self::names(from).unwrap_or_default());
                 }
                 Err(e) => return Err(refused(name, e)),
                 Ok(()) => moved.push(name.clone()),
             }
         }
     }
-    fs::remove_dir(from).context("The temporary folder changed during the move.")
+    fs::remove_dir(from).context("The temporary folder changed during the move.")?;
+    Ok(vec![])
 }
 
 fn names(dir: &Path) -> Result<Vec<OsString>> {

@@ -131,7 +131,8 @@ enum Message {
     ),
     Restored(String, bool, Reply<workspace::turns::Outcome>),
     /// The files of a temporary folder have a place of their own, or stayed.
-    Kept(PathBuf, Reply<PathBuf>),
+    /// The temporary folder, then the new one and what had to stay behind.
+    Kept(PathBuf, Reply<(PathBuf, Vec<std::ffi::OsString>)>),
     Plugins(Provider, plugins::Event),
     /// How the folders and files of a chat look now, and when to look again.
     Glanced(

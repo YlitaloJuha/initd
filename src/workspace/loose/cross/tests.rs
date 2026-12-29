@@ -237,12 +237,73 @@ fn a_late_collision_rolls_back_only_the_published_copies() -> Result<()> {
     fs::create_dir(&to)?;
     fs::write(from.join("src/app"), "code")?;
     fs::write(from.join("notes"), "mine")?;
+    let (from, to) = (normalise(&from)?, normalise(&to)?);
+    let mut stage = Staging::new(&to)?;
+    let copies = ["src", "notes"].map(|name| Tree::stage(&from, &mut stage, OsStr::new(name)));
+    let copies = copies.into_iter().collect::<Result<_>>()?;
     fs::write(to.join("notes"), "theirs")?;
-    let order = ["src", "notes"].map(OsString::from);
-    assert!(across(&from, &to, &order).is_err());
+    let error = publish(&from, &to, stage, copies).unwrap_err().to_string();
+    assert!(error.contains("notes is already"), "{error}");
     assert_eq!(names(&to)?, ["notes"]);
     assert_eq!(fs::read_to_string(to.join("notes"))?, "theirs");
     assert_eq!(fs::read_to_string(from.join("notes"))?, "mine");
     assert_eq!(fs::read_to_string(from.join("src/app"))?, "code");
+    Ok(())
+}
+
+#[test]
+fn an_original_edited_after_the_comparison_stays() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = normalise(home.path())?;
+    let (from, to) = (dir.join("chat"), dir.join("project"));
+    fs::create_dir(&from)?;
+    fs::create_dir(&to)?;
+    fs::write(from.join("notes"), "first")?;
+    let mut stage = Staging::new(&to)?;
+    let mut tree = Tree::stage(&from, &mut stage, OsStr::new("notes"))?;
+    stage.publish(&mut tree, &to)?;
+    fs::write(from.join("notes"), "later edit")?;
+    assert!(tree.entries[0].remove(&from, &to, Side::Originals).is_err());
+    assert_eq!(names(&from)?, ["notes"]);
+    assert_eq!(fs::read_to_string(from.join("notes"))?, "later edit");
+    assert_eq!(fs::read_to_string(to.join("notes"))?, "first");
+    Ok(())
+}
+
+#[test]
+fn copies_of_read_only_files_go_as_easily_as_others() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = normalise(home.path())?;
+    let (from, to) = (dir.join("chat"), dir.join("project"));
+    fs::create_dir_all(from.join("src"))?;
+    fs::create_dir(&to)?;
+    fs::write(from.join("src/object"), "blob")?;
+    for path in ["src/object", "src"] {
+        let mut access = fs::metadata(from.join(path))?.permissions();
+        access.set_readonly(true);
+        fs::set_permissions(from.join(path), access)?;
+    }
+    let mut stage = Staging::new(&to)?;
+    Tree::stage(&from, &mut stage, OsStr::new("src"))?;
+    drop(stage);
+    assert!(names(&to)?.is_empty());
+    assert!(
+        fs::metadata(from.join("src/object"))?
+            .permissions()
+            .readonly()
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(from.join("src"), fs::Permissions::from_mode(0o755))?;
+    }
+    // The same goes for one that had its place already.
+    let mut stage = Staging::new(&to)?;
+    let mut tree = Tree::stage(&from, &mut stage, OsStr::new("src"))?;
+    stage.publish(&mut tree, &to)?;
+    clean(&[tree], &from, &to, Side::Copies)?;
+    drop(stage);
+    assert!(names(&to)?.is_empty());
+    assert_eq!(fs::read_to_string(from.join("src/object"))?, "blob");
     Ok(())
 }

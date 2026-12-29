@@ -51,6 +51,19 @@ pub(super) fn copy_attributes(path: &Path, target: &Path, source: &Metadata) -> 
     replace::copy_attributes(&copy, &original)
 }
 
+/// For folders and our own copies. The attribute belongs to all names of a file,
+/// and an original can have another one elsewhere.
+#[cfg(windows)]
+pub(super) fn writable(path: &Path) -> io::Result<()> {
+    let mut access = path.symlink_metadata()?.permissions();
+    if !access.readonly() {
+        return Ok(());
+    }
+    #[expect(clippy::permissions_set_readonly_false, reason = "Windows only")]
+    access.set_readonly(false);
+    fs::set_permissions(path, access)
+}
+
 pub(super) struct Staging {
     pub(super) root: PathBuf,
     pending: VecDeque<(PathBuf, bool)>,
@@ -114,7 +127,10 @@ impl Staging {
         io::copy(&mut input, &mut file)?;
         file.set_modified(source.modified()?)?;
         file.set_permissions(source.permissions())?;
-        replace::copy_metadata(&file, &input)?;
+        // Another name of the same file, as Cargo and Git make them, becomes a
+        // file of its own. Two disks cannot share one.
+        #[cfg(target_os = "macos")]
+        replace::copy_attributes(&file, &input)?;
         // On a Mac, flush the file here and wait for the physical device once
         // for the whole batch, after every name is in its final location.
         #[cfg(target_os = "macos")]
@@ -138,26 +154,35 @@ impl Staging {
         source: &Metadata,
     ) -> Result<()> {
         use windows_sys::Win32::Storage::FileSystem::CopyFileW;
-        // A read-only original would fail deletion after publication.
-        ensure!(
-            !source.permissions().readonly(),
-            "{} is read-only",
-            path.display()
-        );
-        replace::require_single_link(&File::open(path)?)?;
         // SAFETY: both UTF-16 paths live through the call. Copy alternate data
         // streams as well, and fail if the destination already exists.
         if unsafe { CopyFileW(wide_path(path).as_ptr(), wide_path(target).as_ptr(), 1) } == 0 {
             return Err(io::Error::last_os_error().into());
         }
         self.created(target, false);
+        // Git keeps its objects read-only. Such a copy cannot be flushed.
+        writable(target)?;
         File::options().write(true).open(target)?.sync_all()?;
+        if source.permissions().readonly() {
+            fs::set_permissions(target, source.permissions())?;
+        }
         Ok(())
     }
 }
 
 impl Drop for Staging {
     fn drop(&mut self) {
+        // A copy of a read-only folder has to let go of what is in it, and
+        // FAT on Windows does not delete a read-only file.
+        #[cfg(unix)]
+        for (path, _) in self.pending.iter().filter(|(_, directory)| *directory) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+        }
+        #[cfg(windows)]
+        for (path, _) in &self.pending {
+            let _ = writable(path);
+        }
         for (path, directory) in self.pending.iter().rev() {
             if *directory {
                 let _ = fs::remove_dir(path);

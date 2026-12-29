@@ -1,5 +1,7 @@
 //! Replace a regular file without silently breaking aliases or dropping metadata.
 use anyhow::{Context, Error, Result, ensure};
+#[cfg(unix)]
+use std::io;
 use std::{
     fs::{self, File},
     io::Read,
@@ -7,7 +9,7 @@ use std::{
 };
 use tempfile::{PathPersistError, TempPath};
 
-pub(super) fn require_single_link(source: &File) -> Result<()> {
+fn require_single_link(source: &File) -> Result<()> {
     ensure!(
         links(source)? == 1,
         "This file has multiple hard links. Copy your edits to a new file to avoid separating the linked copies."
@@ -42,7 +44,7 @@ pub(crate) fn dress(tmp: &File, path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn copy_metadata(_tmp: &File, source: &File) -> Result<()> {
+fn copy_metadata(_tmp: &File, source: &File) -> Result<()> {
     require_single_link(source)?;
     #[cfg(target_os = "macos")]
     copy_attributes(_tmp, source)?;
@@ -132,9 +134,47 @@ pub(crate) fn checked(
 
 /// Puts a file or link where there is none.
 pub(crate) fn create(new: TempPath, path: &Path) -> Result<(), PathPersistError> {
-    // If the disk cannot enforce this, leave the original in place. A check
-    // followed by an overwriting rename could remove someone else's new file.
-    new.persist_noclobber(path)
+    match new.persist_noclobber(path) {
+        #[cfg(unix)]
+        Err(mut failed) if unsupported(&failed.error) => match take_name(&failed.path, path) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                failed.error = error;
+                Err(failed)
+            }
+        },
+        result => result,
+    }
+}
+
+/// Whether the disk cannot rename and refuse a name that is taken in one step.
+/// ExFAT and FAT on a Mac cannot, and neither can some network disks.
+#[cfg(unix)]
+pub(super) fn unsupported(error: &io::Error) -> bool {
+    // Linux has one number for the first two.
+    let codes = [libc::ENOTSUP, libc::EOPNOTSUPP, libc::EINVAL, libc::ENOSYS];
+    (error.raw_os_error()).is_some_and(|code| codes.contains(&code))
+}
+
+/// Takes a vacant name with an empty file or folder, which every disk grants only
+/// once, and puts ours over that. A check alone could miss someone else's new file.
+#[cfg(unix)]
+pub(super) fn take_name(from: &Path, to: &Path) -> io::Result<()> {
+    let folder = from.symlink_metadata()?.is_dir();
+    if folder {
+        fs::create_dir(to)?;
+    } else {
+        File::create_new(to)?;
+    }
+    fs::rename(from, to).inspect_err(|_| {
+        // Give the name back, unless someone else has used it by now.
+        let empty = |m: fs::Metadata| m.is_file() && m.len() == 0;
+        if folder {
+            let _ = fs::remove_dir(to);
+        } else if to.symlink_metadata().is_ok_and(empty) {
+            let _ = fs::remove_file(to);
+        }
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -153,10 +193,9 @@ pub(crate) fn remove(path: &Path, check: impl Fn(&Path) -> Result<()>) -> Result
     let folder = path.parent().context("No folder")?;
     let temp = tempfile::Builder::new().make_in(folder, |at| fs::rename(path, at))?;
     let aside = temp.into_temp_path();
-    if let Err(e) = check(&aside) {
-        return Err(back(aside, path, e));
-    }
-    Ok(aside.close()?)
+    // It may be locked or in use. Then it has to keep its own name.
+    let gone = check(&aside).and_then(|()| Ok(fs::remove_file(&aside)?));
+    gone.map_err(|e| back(aside, path, e))
 }
 
 /// Returns a file to its place. When something else is there by now it stays beside it.
@@ -227,6 +266,40 @@ mod tests {
         assert_eq!(fs::read(&path)?, b"New");
         remove(&path, |_| Ok(()))?;
         assert_eq!(names(), 1);
+        Ok(())
+    }
+
+    /// The way of the disks that cannot refuse a taken name in the rename itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_is_taken_before_anything_is_put_there() -> Result<()> {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir()?;
+        let at = |name: &str| dir.path().join(name);
+        let names = || fs::read_dir(dir.path()).unwrap().count();
+        fs::write(at("file"), "Mine")?;
+        fs::create_dir(at("folder"))?;
+        fs::write(at("folder/a"), "a")?;
+        symlink("nowhere", at("link"))?;
+        fs::write(at("taken"), "")?;
+        fs::create_dir(at("empty"))?;
+        symlink("nowhere", at("dangling"))?;
+        for from in ["file", "folder", "link"] {
+            for to in ["taken", "empty", "dangling"] {
+                let error = take_name(&at(from), &at(to)).unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{from} {to}");
+            }
+            take_name(&at(from), &at("new"))?;
+            assert!(at(from).symlink_metadata().is_err());
+            fs::rename(at("new"), at(from))?;
+        }
+        assert_eq!(fs::read(at("file"))?, b"Mine");
+        assert_eq!(fs::read(at("folder/a"))?, b"a");
+        assert_eq!(fs::read_link(at("link"))?, Path::new("nowhere"));
+        // What cannot be renamed leaves no name behind.
+        let inside = at("folder/inside");
+        assert!(take_name(&at("folder"), &inside).is_err() && !inside.exists());
+        assert_eq!(names(), 6);
         Ok(())
     }
 
