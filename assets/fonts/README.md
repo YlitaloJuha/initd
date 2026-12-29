@@ -17,7 +17,7 @@ egui draws one glyph for each character and never joins a sequence into one pict
 - The frame of a key goes around the digit before it, as in 1️⃣.
 - Plain signs that no other bundled font has, such as ℹ ↩ ⏯, lose the black box around them.
 
-The emoji icon font keeps the signs that Noto Emoji puts in a black box, such as ⏺ ⏸ ▶ ➡ ♾ ☯, as programs use them as plain signs. The script lists them. The same input files always give the same fonts, byte for byte.
+The emoji icon font keeps the signs that Noto Emoji puts in a black box, such as ⏺ ⏸ ▶ ➡ ♾ ☯, as programs use them as plain signs. The script lists them. It leaves out full-width signs such as （ and ！, so that they come from the same font of the system as the Chinese or Japanese letters around them. The same input files always give the same fonts, byte for byte.
 
 The [tests](../../src/ui/tests/emoji.rs) check this in every text font.
 

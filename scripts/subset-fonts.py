@@ -23,6 +23,8 @@ TAGS = range(0xE0020, 0xE0080)
 # Noto draws these in white on a black box. The icon font has the plain sign that programs mean,
 # such as the bullet ⏺ and the ⏸ of Claude Code.
 BOXED = set(map(ord, "⏏⏩⏪⏭⏮⏸⏹⏺▶☦☪☮☯☸♾♿⚛✝✡➡⬅⬆⬇"))
+# Signs such as （ ） ！ stand in Chinese and Japanese text, whose fonts come from the system.
+FULL_WIDTH = set(range(0xFF00, 0xFFF0))
 
 
 def chars(path):
@@ -103,7 +105,7 @@ emoji = emoji - both - ubuntu - BOXED | {*VARIATIONS, *TAGS}
 assert BOXED <= icons
 write(fallbacks[0], hack - mono)
 write(fallbacks[1], ubuntu - both)
-write(fallbacks[2], icons - both - ubuntu - emoji)
+write(fallbacks[2], icons - both - ubuntu - emoji - FULL_WIDTH)
 write(FONTS / "NotoEmoji-Regular.ttf", emoji, one_glyph_per_character(instantiateVariableFont(noto, {"wght": 400})))
 for name in ("JetBrainsMono-Regular", "Inter-Regular", "Inter-Medium", "Lucide"):
     write(FONTS / f"{name}.ttf", chars(FONTS / f"{name}.ttf"))

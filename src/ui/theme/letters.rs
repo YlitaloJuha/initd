@@ -280,6 +280,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn full_width_signs_are_as_wide_as_the_letters_around_them() {
+        for language in ["zh", "zh-Hant", "ja"] {
+            let ctx = with(Some(language));
+            for family in [FontFamily::Proportional, FontFamily::Monospace, bold()] {
+                let font = FontId::new(100., family);
+                let wide = |c| ctx.fonts_mut(|f| f.glyph_width(&font, c));
+                for c in "（）！？，５Ａ".chars() {
+                    assert!((wide(c) - wide('中')).abs() < 1., "{c} {font:?} {language}");
+                }
+            }
+        }
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn most_scripts_need_these_fonts() {
