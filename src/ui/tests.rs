@@ -70,6 +70,7 @@ mod text_keys;
 mod together;
 mod tooltips;
 mod turns;
+mod undo;
 use crate::provider::{Signal, StepUpdate};
 use egui::{
     ColorImage, TextureId,

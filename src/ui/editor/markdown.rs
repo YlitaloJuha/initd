@@ -1089,6 +1089,68 @@ mod tests {
     }
 
     #[test]
+    fn closing_waits_for_a_pasted_image_and_undo_takes_it_back() -> Result<()> {
+        for held in [egui::Modifiers::MAC_CMD, egui::Modifiers::CTRL] {
+            let held = held | egui::Modifiers::COMMAND;
+            let (_dir, path, mut app, ctx) = setup("Menu ")?;
+            app.setup.next_poll = Instant::now() + Duration::from_secs(3600);
+            // The whole window, where the shortcuts are.
+            let window = |app: &mut App, events: Vec<egui::Event>| {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(1240., 800.),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                eframe::App::raw_input_hook(app, &ctx, &mut input);
+                ctx.run(input, |ctx| app.render(ctx))
+            };
+            // Down and up again, or egui takes the next press for a key that repeats.
+            let close = || {
+                let mut up = press(Key::W, held);
+                if let egui::Event::Key { pressed, .. } = &mut up {
+                    *pressed = false;
+                }
+                vec![press(Key::W, held), up]
+            };
+            window(&mut app, vec![]);
+            let ex = app.explorer.get_mut(&0).unwrap();
+            let pages = ex.pages.get_mut(&path).unwrap();
+            pages.view = View::Write;
+            pages.return_to_text = true;
+            // The image arrives once the test sends for it.
+            let (send, wait) = mpsc::channel();
+            pages.paste = Some(Paste::start(
+                &ctx,
+                pages.edit_id(0, &path),
+                ex.docs[0].text(),
+                &path,
+                &app.desk.session().folders,
+                move || Ok(wait.recv()?),
+            ));
+            window(&mut app, close());
+            find(&window(&mut app, vec![]), "Unsaved changes");
+            send.send(image::RgbaImage::new(2, 2))?;
+            // Each of these frames closes the file, also the one in which the link comes.
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while app.explorer[&0].pages[&path].paste.is_some() {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+                window(&mut app, close());
+            }
+            let text = app.explorer[&0].docs[0].text();
+            assert!(text.starts_with("Menu ![Image](image-"), "{text}");
+            find(&window(&mut app, vec![]), "Unsaved changes");
+            window(&mut app, [vec![press(Key::Z, held)], close()].concat());
+            assert!(app.explorer[&0].docs.is_empty());
+            assert_eq!(std::fs::read_to_string(path)?, "Menu ");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn grid_menus_align_and_remove_only_the_chosen_row_or_column() -> Result<()> {
         let source = "| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n| 5 | 6 |";
         let (_dir, _, mut app, ctx) = setup(source)?;

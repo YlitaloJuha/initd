@@ -222,7 +222,6 @@ impl App {
         }
         let mut discard = false;
         if ex.close_dirty == Some(i) {
-            close = false;
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(colors().warn, "Unsaved changes");
                 discard = ui.add(danger("Discard")).clicked();
@@ -561,9 +560,9 @@ impl App {
         } else {
             None
         };
-        // Text input and the close shortcut can arrive in the same frame.
+        // Text, an undo and the close can arrive in the same frame.
         // Decide only after the editor has applied all of this frame's edits.
-        if close && (doc.dirty() || pages.paste.is_some()) {
+        if close && !discard && (doc.dirty() || pages.paste.is_some()) {
             ex.close_dirty = Some(i);
             ui.ctx().request_repaint();
         } else if close || discard {
