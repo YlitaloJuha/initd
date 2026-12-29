@@ -81,7 +81,7 @@ impl Move {
 
 /// What was painted in one frame. It can be shown again but not used.
 #[derive(Default)]
-pub(in crate::ui) struct Still(Vec<ClippedShape>);
+pub(in crate::ui) struct Still(Vec<ClippedShape>, bool);
 
 impl Still {
     /// Where the next thing on this layer is painted, as the start of a picture.
@@ -93,6 +93,7 @@ impl Still {
 
     pub fn take(&mut self, ui: &Ui, from: usize) {
         self.0.clear();
+        self.1 = theme::letters::added(ui.ctx());
         ui.ctx().graphics(|layers| {
             let shapes = layers.get(ui.layer_id()).into_iter();
             let shapes = shapes.flat_map(|shapes| shapes.all_entries().skip(from));
@@ -113,6 +114,10 @@ impl Still {
     }
 
     fn part(&self, ui: &Ui, part: Range<usize>, aside: f32, opacity: f32, clip: Rect) {
+        // Its texts are of no use once more fonts have come.
+        if self.1 != theme::letters::added(ui.ctx()) {
+            return;
+        }
         for old in &self.0[part] {
             let by = vec2(aside, 0.);
             let mut shape = old.shape.clone();

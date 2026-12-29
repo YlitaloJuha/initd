@@ -160,6 +160,26 @@ impl Film {
     }
 }
 
+/// More fonts move all letters, so an older picture of a page would show others or none.
+#[test]
+fn a_page_that_leaves_is_gone_once_letters_of_another_script_come() -> Result<()> {
+    for (reply, stays) in [("Done", true), ("完成", false)] {
+        let mut film = Film::new(CODEX.home(), SIZE)?;
+        film.app.open_page(CODEX, None, &film.ctx);
+        film.rest();
+        film.after(0.01, stroke(Key::Escape));
+        film.next();
+        assert!(film.page().is_some());
+        let history = &mut film.app.desk.session_mut().history;
+        history.push(asked("You · Claude", reply));
+        // Closing used up the second pass of the first frame, so the fonts come in the next.
+        film.next();
+        film.next();
+        assert_eq!(film.page().is_some(), stays, "{reply}");
+    }
+    Ok(())
+}
+
 /// Every page that leads back to a section. The notes of one provider lead to its page.
 const PAGES: [Page; 8] = [
     CODEX,

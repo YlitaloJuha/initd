@@ -136,6 +136,26 @@ fn with_reduce_motion_a_dialog_is_there_and_gone_at_once() -> Result<()> {
     Ok(())
 }
 
+/// More fonts move all letters, so an older picture of a text would show others or none.
+#[test]
+fn a_dialog_that_leaves_is_gone_once_letters_of_another_script_come() -> Result<()> {
+    for (reply, stays) in [("Done", true), ("完成", false)] {
+        let (_dir, mut app, ctx) = app()?;
+        ctx.enable_accesskit();
+        app.dialog = terminal();
+        assert!(look(&rest(&mut app, &ctx), TEXT).is_some());
+        app.dialog = Dialog::None;
+        next(&mut app, &ctx, vec![]);
+        let history = &mut app.desk.session_mut().history;
+        history.push(asked("You · Claude", reply));
+        for _ in 0..2 {
+            let out = next(&mut app, &ctx, vec![]);
+            assert_eq!(look(&out, TEXT).is_some(), stays, "{reply}");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn a_dialog_takes_no_frame_after_it_has_moved() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;

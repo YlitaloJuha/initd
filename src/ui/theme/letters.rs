@@ -31,9 +31,9 @@ fn rows(language: &str) -> Vec<Row> {
             ("", "tahomabd.ttf", 0, strong(), 0.),
             ("", "Nirmala.ttf", 0, text(), 0.),
             ("", "NirmalaB.ttf", 0, strong(), 0.),
-            // What Windows 11 has instead since 2024.
+            // What Windows 11 has instead since 2024, with the bold face second.
             ("", "Nirmala.ttc", 0, text(), 0.),
-            ("", "Nirmala.ttc", 0, strong(), 0.),
+            ("", "Nirmala.ttc", 1, strong(), 0.),
         ]
     } else {
         vec![
@@ -169,7 +169,7 @@ pub(super) fn watch(ctx: &Context) {
     ctx.on_end_pass(
         "more letters",
         Arc::new(|ctx| {
-            if ctx.data(|d| d.get_temp::<()>(id()).is_some()) {
+            if added(ctx) {
                 return;
             }
             let mut layers: Vec<_> = ctx.memory(|m| m.layer_ids().collect());
@@ -187,11 +187,17 @@ pub(super) fn watch(ctx: &Context) {
 
 /// The same for a text that is drawn after that. Whether this pass is drawn again.
 pub(in crate::ui) fn check(ctx: &Context, text: &str) -> bool {
-    let found = missing(text) && ctx.data(|d| d.get_temp::<()>(id()).is_none());
+    let found = missing(text) && !added(ctx);
     if found {
         add(ctx);
     }
     found
+}
+
+/// Whether the fonts are there. A text laid out before that points to letters that are no
+/// longer in the same place, so an older picture cannot be painted again.
+pub(in crate::ui) fn added(ctx: &Context) -> bool {
+    ctx.data(|d| d.get_temp::<()>(id()).is_some())
 }
 
 fn add(ctx: &Context) {

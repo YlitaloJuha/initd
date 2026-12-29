@@ -103,9 +103,9 @@ struct Stage {
     shown: Vec<Piece>,
     leaving: Vec<Piece>,
     dim: Way,
-    /// When this was last drawn, and in which size.
+    /// When this was last drawn, in which size and whether with all fonts.
     time: f64,
-    view: Option<(Rect, f32)>,
+    view: Option<(Rect, f32, bool)>,
     guard: Guard,
 }
 
@@ -255,7 +255,11 @@ impl Stage {
         let time = ctx.input(|i| i.time);
         // The last frame can be long ago, when nothing moved.
         let last = std::mem::replace(&mut self.time, time).max(began(ctx));
-        let view = (ctx.content_rect(), ctx.pixels_per_point());
+        let view = (
+            ctx.content_rect(),
+            ctx.pixels_per_point(),
+            theme::letters::added(ctx),
+        );
         let resized = self.view.replace(view).is_some_and(|old| old != view);
         let mut drawn = std::mem::take(&mut self.drawn);
         drawn.extend(self.menus(ctx, &drawn));
