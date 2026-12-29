@@ -85,6 +85,11 @@ fn goes_on(reference: &str, after: &str) -> bool {
     if reference.ends_with('"') {
         return false;
     }
+    // Finnish or German put an ending behind a hyphen, as in "main.rs-tiedosto".
+    // Without an extension it can be another name, such as LICENSE-MIT.
+    if after.starts_with('-') && Path::new(reference).extension().is_some() {
+        return false;
+    }
     // "src/" is still the folder, and "src/main.rs" or "app/[id]" is something else.
     let (after, more) = match after.strip_prefix('/') {
         Some(inside) => (inside, "-_~@.[({"),
@@ -103,7 +108,7 @@ fn occurrences<'a>(text: &'a str, reference: &'a str) -> impl Iterator<Item = Ra
         if reference.starts_with('@') {
             // It can stand in brackets or quotes, but not in the middle of an address.
             let before = text[..start].chars().next_back();
-            let inside = |c: char| joins(c) || "._-+%/\\@".contains(c);
+            let inside = |c: char| joins(c) || "._+%/\\@".contains(c);
             if before.is_some_and(inside) || goes_on(reference, &text[end..]) {
                 return None;
             }
@@ -122,11 +127,14 @@ pub(super) fn named(text: &str, file: &Path) -> Option<String> {
     if !text.contains(file.file_name()?.to_str()?) {
         return None;
     }
-    let relatives = file
+    let relatives: Vec<_> = file
         .ancestors()
         .skip(1)
-        .filter_map(|dir| file.strip_prefix(dir).ok());
-    std::iter::once(file).chain(relatives).find_map(|path| {
+        .filter_map(|dir| file.strip_prefix(dir).ok())
+        .collect();
+    // The longest comes first, as "README.md" can be another file than "docs/README.md".
+    let spellings = std::iter::once(file).chain(relatives.into_iter().rev());
+    spellings.into_iter().find_map(|path| {
         let name = path.to_str()?;
         let visible = display_path(path);
         // A folder is written with a slash at its end, or that of the system.
@@ -295,6 +303,21 @@ mod tests {
         assert!(named(&format!("Read {path}.bak"), &file).is_none());
         assert!(named("Read someone@totals.pdf", &file).is_none());
         assert!(named("Read @other/totals.pdf", &file).is_none());
+        // Another file can have the same name.
+        let docs = Path::new("root").join("docs").join("README.md");
+        for (text, own) in [
+            (
+                "Compare `README.md` with `docs/README.md`",
+                "`docs/README.md`",
+            ),
+            ("Copy `README.md` into @docs/README.md", "@docs/README.md"),
+        ] {
+            let text = text.replace('/', std::path::MAIN_SEPARATOR_STR);
+            let own = own.replace('/', std::path::MAIN_SEPARATOR_STR);
+            assert_eq!(named(&text, &docs), Some(own));
+            let top = Path::new("root").join("README.md");
+            assert_eq!(named(&text, &top), Some("`README.md`".into()));
+        }
         let folder = Path::new("root").join("my src");
         for text in ["`my src/`", "@\"my src/\""] {
             assert_eq!(
@@ -326,6 +349,10 @@ mod tests {
             "Files:@src/cart.rs,@src/b.rs",
             "@src/cart.rs(12,5): error",
             "@src/cart.rs#totals",
+            "@src/cart.rs-tiedosto",
+            "@src/cart.rs- fix it",
+            "@src/cart.rs->@src/b.rs",
+            "-@src/cart.rs",
             "@src/cart.rs를 고쳐줘",
             "请看@src/cart.rs的第三行。",
         ] {
@@ -334,7 +361,6 @@ mod tests {
         for text in [
             "@src/cart.rs.bak",
             "@src/cart.rs2",
-            "@src/cart.rs-old",
             "@src/cart.rs/x",
             "@src/cart.rs/[id]",
             "@src/cart.rs/.env",
@@ -351,8 +377,10 @@ mod tests {
         let mut folder = draft("Look in @src/ now");
         folder.references[0].0 = "@src".into();
         assert_eq!(folder.inputs(), [path]);
-        folder.text = "Look at @src/cart.rs".into();
-        assert!(folder.inputs().is_empty());
+        for text in ["Look at @src/cart.rs", "Look at @src-old"] {
+            folder.text = text.into();
+            assert!(folder.inputs().is_empty(), "{text}");
+        }
     }
 
     #[cfg(windows)]
