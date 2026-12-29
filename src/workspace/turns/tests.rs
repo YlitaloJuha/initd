@@ -53,11 +53,13 @@ impl Project {
             .map(|(n, why)| format!("{} {why}", rows[*n].1))
             .collect())
     }
-    /// What the person has: every name as it is on disk, with the content.
+    /// What the person has: every name as it is on disk, with the content. On exFAT and FAT
+    /// a Mac keeps the attributes of a file in one that it hides.
     fn files(&self) -> BTreeMap<String, String> {
         let entries = walkdir::WalkDir::new(&self.root).into_iter();
         let entries = entries.filter_entry(|e| e.file_name() != ".git").flatten();
-        let files = entries.filter(|e| e.file_type().is_file());
+        let hidden = |e: &walkdir::DirEntry| e.file_name().to_string_lossy().starts_with("._");
+        let files = entries.filter(|e| e.file_type().is_file() && !hidden(e));
         let row = |e: walkdir::DirEntry| {
             let name = e.path().strip_prefix(&self.root).unwrap();
             let text = fs::read_to_string(e.path()).unwrap();
@@ -664,4 +666,64 @@ fn a_file_that_comes_back_keeps_its_attributes() -> Result<()> {
     let id = p.reply("echo Agent > a")?;
     assert!(p.undo(&id, false)?.is_empty());
     p.sh("[ \"$(cat a; xattr -p dev.initd.test a)\" = \"$(printf 'Base\\nMine')\" ]")
+}
+
+/// A chat without a folder makes files, and the person keeps them elsewhere. Then the
+/// changes of the reply can still be taken back there, and made again.
+fn undone_after_a_move(volume: Option<&Path>) -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let top = normalise(home.path())?;
+    let place = match volume {
+        Some(volume) => tempfile::tempdir_in(volume)?,
+        None => tempfile::tempdir_in(&top)?,
+    };
+    let to = normalise(place.path())?;
+    let from = crate::workspace::loose::create(&top)?;
+    fixture_git(&from, &["init", "-q", "-b", "main"])?;
+    let mut p = Project {
+        root: from.clone(),
+        store: top.join("changes"),
+        _dir: home,
+    };
+    p.sh("mkdir src; echo Base > src/a; echo Old > gone; echo Same > same; : > empty")?;
+    fixture_git(&p.root, &["add", "."])?;
+    fixture_git(&p.root, &["commit", "-qm", "Base"])?;
+    let before = p.files();
+    let id = p.reply("echo Agent > src/a; rm gone empty; mkdir new; echo New > new/b; : > none")?;
+    let after = p.files();
+    if volume.is_some() {
+        let error = fs::rename(from.join("same"), to.join("same")).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::CrossesDevices);
+    }
+    assert_eq!(crate::workspace::loose::keep(&from, &to)?, Some(vec![]));
+    relocate(&p.store, &id, &from, &to)?;
+    p.root = to;
+    assert_eq!(p.files(), after);
+    for _ in 0..2 {
+        assert_eq!(p.undo(&id, false)?, [""; 0]);
+        assert_eq!(p.files(), before);
+        assert!(!p.root.join("new").exists());
+        assert_eq!(p.undo(&id, true)?, [""; 0]);
+        assert_eq!(p.files(), after);
+    }
+    // Somebody else has the name of a file that would come back.
+    p.sh("echo Mine > gone")?;
+    let left = p.undo(&id, false)?;
+    assert_eq!(left, ["gone Another file has its name now."]);
+    let now = p.files();
+    assert_eq!((&*now["gone"], &*now["src/a"]), ("Mine\n", "Base\n"));
+    Ok(())
+}
+
+#[test]
+fn a_reply_can_be_undone_and_redone_after_its_files_moved() -> Result<()> {
+    undone_after_a_move(None)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "Set INITD_TEST_VOLUME to a writable directory on a second volume"]
+fn a_reply_can_be_undone_and_redone_on_a_second_volume() -> Result<()> {
+    let (volume, _lock) = crate::test_support::lock_test_volume()?;
+    undone_after_a_move(Some(&volume))
 }

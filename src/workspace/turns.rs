@@ -815,6 +815,21 @@ pub(crate) fn open(store: &Path, id: &str) -> Result<Vec<Repo>> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
+/// ExFAT, FAT and many network disks give every file the same mode. After a move there it
+/// would look as if somebody had changed them all.
+#[cfg(unix)]
+fn only_mode(root: &Path) -> Result<Option<u32>> {
+    use std::os::unix::fs::PermissionsExt;
+    let probe = tempfile::NamedTempFile::new_in(root)?;
+    let given = |wanted| -> Result<u32> {
+        // Such a disk may refuse this, or accept it and do nothing.
+        let _ = (probe.as_file()).set_permissions(fs::Permissions::from_mode(wanted));
+        Ok(mode(&probe.path().symlink_metadata()?))
+    };
+    let one = given(0o600)?;
+    Ok((one == given(0o755)?).then_some(one))
+}
+
 /// The files of a reply are in another folder now, exactly as they were.
 pub(crate) fn relocate(store: &Path, id: &str, from: &Path, to: &Path) -> Result<()> {
     let _busy = PUT_BACK.lock();
@@ -822,8 +837,19 @@ pub(crate) fn relocate(store: &Path, id: &str, from: &Path, to: &Path) -> Result
     let mut changed = false;
     for repo in &mut repos {
         let root = crate::model::follow(&repo.root, from, to);
-        changed |= root != repo.root;
+        if root == repo.root {
+            continue;
+        }
+        changed = true;
         repo.root = root;
+        #[cfg(unix)]
+        if let Ok(Some(mode)) = only_mode(&repo.root) {
+            let files = repo.files.iter_mut();
+            let sides = files.flat_map(|file| [&mut file.before, &mut file.after]);
+            for saved in sides.flatten().filter(|saved| saved.kind() != "120000") {
+                saved.mode = mode;
+            }
+        }
     }
     if changed {
         save(&folder(store, id)?, &repos)?;
