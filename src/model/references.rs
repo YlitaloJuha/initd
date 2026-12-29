@@ -311,7 +311,7 @@ mod tests {
             "Read @src/cart.rs...",
             "Files:@src/cart.rs,@src/b.rs",
         ] {
-            assert_eq!(draft(text).inputs(), [path.clone()], "{text}");
+            assert_eq!(draft(text).inputs(), std::slice::from_ref(&path), "{text}");
         }
         for text in [
             "@src/cart.rs.bak",

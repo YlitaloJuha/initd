@@ -192,7 +192,7 @@ fn keep_files_on_a_second_volume() -> Result<()> {
             let dir = filled(home.path())?;
             fs::write(dir.join(name), "extra")?;
             match keep(&dir, &to) {
-                Ok(()) => {
+                Ok(_) => {
                     assert_eq!(
                         fs::read_to_string(to.join(name)).context("missing stream")?,
                         "extra"
