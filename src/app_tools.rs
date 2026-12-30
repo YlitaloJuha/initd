@@ -112,7 +112,7 @@ impl Grant {
             at_once: self.at_once,
         });
         let how = if self.at_once {
-            "initd moves the files there as soon as your reply is done. If the user stops it, or something still runs or waits in this chat, it shows a button for that above the message box instead. It does the same if the user writes or answers something before your reply is done, so call keep_files again after that if the place still fits".to_owned()
+            "initd moves the files there as soon as your reply is done. If the user stops it, something still runs or waits in this chat, or another chat is busy in the same folder, it shows a button for that above the message box instead. It does the same if the user writes or answers something before your reply is done, so call keep_files again after that if the place still fits".to_owned()
         } else {
             format!(
                 "Once your reply is done, initd shows the button “{}” above the message box, which moves the files there. Ask the user to press it",

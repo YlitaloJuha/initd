@@ -313,6 +313,14 @@ impl App {
                 .set_title("Keep the files in this folder")
                 .pick_folder(),
         };
+        self.keep_chosen(ctx, to, new);
+    }
+
+    /// The person chose a folder, or none. If it cannot be that one yet, the files must not go to
+    /// the one of the agent instead.
+    pub(super) fn keep_chosen(&mut self, ctx: &Context, to: Option<PathBuf>, new: bool) {
+        #[cfg(any(windows, target_os = "macos"))]
+        self.places.ask_first(&self.desk.session().id);
         if let Some(to) = to
             && let Err(e) = self.keep_in(ctx, to, new)
         {
@@ -345,39 +353,40 @@ impl App {
             let mut chats = sessions.iter().filter(|s| s.id == *id);
             chats.any(|s| s.folders.contains(&offer.from))
         });
-        for offer in self.places.offers.values_mut() {
+        let mut offers = std::mem::take(&mut self.places.offers);
+        for offer in offers.values_mut() {
             let i = sessions.iter().position(|s| s.id == offer.chat).unwrap();
             if self.jobs.contains_key(&i) {
                 continue;
             }
             // The reply is done. Now or never without a press: Stop means stop, a message that
-            // waits may say no, and work in the background can go on for days. A stricter mode
-            // counts too, also when it was chosen during the reply.
+            // waits or is being written may say no, and work in the background or in another chat
+            // of the folder can go on for days. A stricter mode counts too, also when it was
+            // chosen during the reply.
             let s = &sessions[i];
             let jobs = model::BOTH.map(|p| self.background_jobs.get(&(i, p)));
             let mut sides = jobs.iter().flatten().flat_map(|job| &job.sides);
+            let others_rest = self.sharers(&offer.from).into_iter().all(|k| {
+                k == i || sessions[k].queue.is_empty() && self.session_jobs(k).next().is_none()
+            });
             let put_away = ctx.data(|d| d.get_temp(later(&s.id)).unwrap_or(false));
             offer.at_once &= !s.paused
                 && s.queue.is_empty()
+                && s.draft == Default::default()
+                && others_rest
                 && sides.all(|side| side.targets.is_empty())
                 && !put_away
                 && s.order.profiles[offer.who as usize].unrestricted();
         }
+        self.places.offers = offers;
         // Someone may be drawing on a picture from there.
         if self.keeping.is_some() || self.covered() {
             return;
         }
         let ready = (0..self.desk.sessions.len()).find(|&i| {
             let offer = self.places.offers.get(&self.desk.sessions[i].id);
-            offer.is_some_and(|offer| {
-                // Others in the same folder go along.
-                let mut chats = self.sharers(&offer.from).into_iter();
-                offer.at_once
-                    && chats.all(|k| {
-                        self.desk.sessions[k].queue.is_empty()
-                            && self.session_jobs(k).next().is_none()
-                    })
-            })
+            // Claude may stay a moment longer.
+            offer.is_some_and(|offer| offer.at_once) && self.session_jobs(i).next().is_none()
         });
         if let Some(i) = ready {
             let s = &self.desk.sessions[i];

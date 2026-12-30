@@ -138,6 +138,11 @@ fn a_mode_that_never_asks_moves_the_files_after_the_reply() -> Result<()> {
     ask(&grant, &shop);
     step(&mut app, &ctx);
     assert!(app.notice.is_empty(), "it waits without a word");
+    // Not hours later either, when that chat is done.
+    let queue = std::mem::take(&mut app.desk.sessions[1].queue);
+    step(&mut app, &ctx);
+    assert!(app.keeping.is_none());
+    app.desk.sessions[1].queue = queue;
     let out = settled(&mut app, &ctx, SIZE, 2.);
     let out = click(&mut app, &ctx, SIZE, button_pos(&out, "Keep in shop"));
     let why = "works in this folder too. Finish active work";
@@ -349,6 +354,31 @@ fn a_correction_or_a_new_message_takes_the_automatic_move_back() -> Result<()> {
         step(&mut app, &ctx);
     }
     assert!(app.keeping.is_none() && from.exists() && !shop.exists());
+
+    // And for what is not sent yet. Enter does nothing while the agent works.
+    ask(&grant, &shop);
+    app.desk.session_mut().draft.text = "No, leave".into();
+    step(&mut app, &ctx);
+    app.desk.session_mut().draft = Default::default();
+    step(&mut app, &ctx);
+    assert!(app.keeping.is_none());
+
+    // Or for another folder, which is chosen too early.
+    send(&mut app, &ctx, claude, "stop")?;
+    let other = shop.with_file_name("other");
+    ask(&grant, &shop);
+    step(&mut app, &ctx);
+    app.keep_chosen(&ctx, Some(other.clone()), true);
+    let why = "Finish active work";
+    assert!(app.notice.starts_with(why), "{}", app.notice);
+    app.jobs[&0].stop();
+    until(&mut app, &ctx, idle);
+    app.desk.session_mut().paused = false;
+    app.notice.clear();
+    for _ in 0..3 {
+        step(&mut app, &ctx);
+    }
+    assert!(app.keeping.is_none() && !shop.exists() && !other.exists());
 
     // The agent has read all that and finds the place again.
     ask(&grant, &shop);
