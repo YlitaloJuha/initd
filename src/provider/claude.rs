@@ -802,7 +802,10 @@ fn attach_servers(
         servers[*name] = host.config.clone();
         servers[*name]["type"] = json!("stdio");
     }
-    let names: Vec<_> = servers.as_object().unwrap().keys().cloned().collect();
+    // A chat goes on without the help about initd, for example where an organisation allows no
+    // servers. What the user shared has to work.
+    let names = runtime.servers.iter().map(|(name, _)| *name);
+    let needed: Vec<_> = names.filter(|name| *name != "initd_app").collect();
     for (id, request) in [
         ("browser-init", json!({"subtype":"initialize"})),
         (
@@ -812,7 +815,11 @@ fn attach_servers(
     ] {
         pipe.send_owned(json!({"type":"control_request","request_id":id,"request":request}))?;
         loop {
-            let frame = pipe.next(deadline, || events.stopped())?;
+            let frame = match pipe.next(deadline, || events.stopped()) {
+                Err(e) if !needed.is_empty() || deadline > Some(Instant::now()) => return Err(e),
+                Err(_) => return Ok(()),
+                Ok(frame) => frame,
+            };
             // Claude reports a lost conversation before it answers anything.
             let errors = frame["errors"].to_string();
             if resume.is_some_and(|id| lost(Provider::Claude, id, &errors)) {
@@ -820,14 +827,13 @@ fn attach_servers(
             }
             let reply = &frame["response"];
             if reply["request_id"] == id {
+                let added = |name: &&str| list(&reply["response"]["added"]).any(|a| a == *name);
                 ensure!(
-                    reply["subtype"] == "success"
-                        && (id == "browser-init"
-                            || names
-                                .iter()
-                                .all(|name| list(&reply["response"]["added"]).any(|a| a == name))),
+                    needed.is_empty()
+                        || reply["subtype"] == "success"
+                            && (id == "browser-init" || needed.iter().all(added)),
                     "Claude could not enable {}. Check MCP support and permissions.",
-                    names.join(", ")
+                    needed.join(", ")
                 );
                 break;
             }
@@ -843,6 +849,7 @@ fn allowed_tools<'a>(servers: impl Iterator<Item = &'a str>) -> Vec<String> {
     let tools = |server: &str| match server {
         "initd_chat" => &["chat_history", "chat_search", "chat_wait"][..],
         "initd_browser" => &crate::browser_tools::TOOLS,
+        "initd_app" => &crate::app_tools::TOOLS,
         _ => &[],
     };
     servers

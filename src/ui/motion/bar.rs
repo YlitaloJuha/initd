@@ -4,8 +4,8 @@
 use super::*;
 use egui::{Rect, Vec2, emath::GuiRounding as _, pos2, vec2};
 
-const DOTS: u8 = 14;
-const DOT: f32 = 3.;
+const DOTS: u8 = 16;
+const DOT: f32 = 4.;
 const GAP: f32 = 2.;
 /// How many dots the light and its tail cover.
 const TAIL: u8 = 6;

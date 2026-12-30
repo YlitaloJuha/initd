@@ -1,4 +1,6 @@
 #[cfg(any(windows, target_os = "macos"))]
+mod app_tools;
+#[cfg(any(windows, target_os = "macos"))]
 mod blocklist;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod browser_tools;

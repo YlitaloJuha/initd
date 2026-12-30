@@ -61,7 +61,8 @@ fn a_check_and_an_update_move_in_the_settings() -> Result<()> {
     }
     let out = render(&mut app, &ctx, SIZE, 1.);
     assert!(shows(&out, "Checking for updates…") && shows(&out, "Installing update…"));
-    assert_eq!(grids(&out).len(), 2, "{:?}", grids(&out));
+    // One beside each name, and the one at the bottom that stays when the settings close.
+    assert_eq!(grids(&out).len(), 3, "{:?}", grids(&out));
     Ok(())
 }
 

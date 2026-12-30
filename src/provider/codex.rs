@@ -929,6 +929,7 @@ fn server_config(name: &str, mut server: Value) -> Value {
     let (tools, mode) = match name {
         "initd_chat" => (&["chat_history", "chat_search", "chat_wait"][..], "writes"),
         "initd_browser" => (&crate::browser_tools::TOOLS[..], "approve"),
+        "initd_app" => (&crate::app_tools::TOOLS[..], "approve"),
         _ => return server,
     };
     for tool in tools {

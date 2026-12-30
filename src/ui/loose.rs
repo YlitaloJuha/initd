@@ -5,10 +5,25 @@ use crate::workspace::loose;
 use egui::{Popup, Sense, vec2};
 use std::ffi::OsString;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum Place {
     New,
     Existing,
+    /// The one that an agent found.
+    There(PathBuf),
+}
+
+/// What agents suggested, until it is taken or the files have moved.
+#[cfg(any(windows, target_os = "macos"))]
+#[derive(Default)]
+pub(super) struct Places {
+    pub asked: crate::app_tools::Offers,
+    offers: HashMap<String, crate::app_tools::Offer>,
+}
+
+/// Remembers that the row above the message box was put away.
+fn later(chat: &str) -> egui::Id {
+    egui::Id::new(("keep files later", chat))
 }
 
 pub(super) struct Moving {
@@ -56,6 +71,48 @@ fn choices(button: &egui::Response, above: bool) -> Option<Place> {
             place
         })
         .and_then(|menu| menu.inner)
+}
+
+/// The place that an agent found, with a button that takes it. What holds the move up stands in
+/// place of the path.
+#[cfg(any(windows, target_os = "macos"))]
+fn suggestion(
+    ui: &mut Ui,
+    offer: &crate::app_tools::Offer,
+    held: Option<String>,
+    later: egui::Id,
+) -> Option<Place> {
+    let mut place = None;
+    ui.horizontal(|ui| {
+        let path = crate::app_tools::shown(&offer.to);
+        let keep = primary(&crate::app_tools::button(&offer.to));
+        let keep = ui.add_enabled(held.is_none(), keep);
+        if keep
+            .clone()
+            .tip(format!("Move the files of this chat to\n{path}"))
+            .clicked()
+        {
+            place = Some(Place::There(offer.to.clone()));
+        }
+        if held.is_none() {
+            place = place.take().or(choices(&ui.button("Elsewhere…"), true));
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if Icon::Close.button(ui, 22., false, "Later").clicked() {
+                ui.data_mut(|d| d.insert_temp(later, true));
+            }
+            let left = egui::Layout::left_to_right(egui::Align::Center);
+            ui.with_layout(left, |ui| {
+                // The place matters more than who found it.
+                let text = held.unwrap_or_else(|| match ui.available_width() > 260. {
+                    true => format!("{} suggests {path}", offer.who.name()),
+                    false => path.clone(),
+                });
+                ui.add(egui::Label::new(label(&text)).truncate());
+            });
+        });
+    });
+    place
 }
 
 impl App {
@@ -156,7 +213,22 @@ impl App {
     pub(super) fn loose_offer(&self, ui: &mut Ui) -> Option<Place> {
         let i = self.desk.active;
         let s = self.desk.session();
-        if !s.loose() || self.keeping.is_some() || self.can_move(i).is_err() {
+        if !s.loose() || self.keeping.is_some() {
+            return None;
+        }
+        let id = later(&s.id);
+        if ui.data(|d| d.get_temp(id).unwrap_or(false)) {
+            return None;
+        }
+        let can = self.can_move(i);
+        #[cfg(any(windows, target_os = "macos"))]
+        if let Some(offer) = self.places.offers.get(&s.id) {
+            if self.session_jobs(i).next().is_some() {
+                return None;
+            }
+            return suggestion(ui, offer, can.err().map(|e| e.to_string()), id);
+        }
+        if can.is_err() {
             return None;
         }
         let files = self.explorer[&i].workspace.files.iter();
@@ -166,8 +238,7 @@ impl App {
                 .any(|d| loose::is(d) && file.starts_with(d))
         };
         let files = files.filter(own).count();
-        let id = egui::Id::new(("keep files later", &s.id));
-        if files == 0 || ui.data(|d| d.get_temp(id).unwrap_or(false)) {
+        if files == 0 {
             return None;
         }
         let text = match files {
@@ -191,8 +262,17 @@ impl App {
     }
 
     pub(super) fn keep_files(&mut self, ctx: &Context, place: Place) {
+        if let Place::There(to) = place {
+            let new = !to.exists();
+            if let Err(e) = self.keep_in(ctx, to, new) {
+                self.notice = e.to_string();
+            }
+            return;
+        }
         let picker = rfd::FileDialog::new();
+        let new = matches!(place, Place::New);
         let to = match place {
+            Place::There(_) => None,
             Place::New => picker
                 .set_title("Keep the files in a new folder")
                 .set_file_name("my-project")
@@ -202,7 +282,7 @@ impl App {
                 .pick_folder(),
         };
         if let Some(to) = to
-            && let Err(e) = self.keep_in(ctx, to, matches!(place, Place::New))
+            && let Err(e) = self.keep_in(ctx, to, new)
         {
             self.notice = e.to_string();
         }
@@ -217,12 +297,59 @@ impl App {
             .collect()
     }
 
+    /// Takes what the agents suggested. In a mode that never asks, the files move as soon as
+    /// nothing in the chat is under way. Otherwise the offer waits above the message box.
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(super) fn suggested_places(&mut self, ctx: &Context) {
+        for offer in self.places.asked.take() {
+            ctx.data_mut(|d| d.remove::<bool>(later(&offer.chat)));
+            self.places.offers.insert(offer.chat.clone(), offer);
+        }
+        if self.places.offers.is_empty() {
+            return;
+        }
+        let sessions = &self.desk.sessions;
+        self.places.offers.retain(|id, offer| {
+            let mut chats = sessions.iter().filter(|s| s.id == *id);
+            chats.any(|s| s.folders.contains(&offer.from))
+        });
+        if self.keeping.is_some() {
+            return;
+        }
+        let ready = (0..self.desk.sessions.len()).find(|&i| {
+            let s = &self.desk.sessions[i];
+            let offer = self.places.offers.get(&s.id);
+            offer.is_some_and(|offer| offer.at_once)
+                && s.queue.is_empty()
+                && self.session_jobs(i).next().is_none()
+        });
+        if let Some(i) = ready {
+            let s = &self.desk.sessions[i];
+            let offer = self.places.offers.get_mut(&s.id).unwrap();
+            // Only once. After that the person decides.
+            offer.at_once = false;
+            // A stricter mode counts at once, also when it was chosen during the reply.
+            if !s.order.profiles[offer.who as usize].unrestricted() {
+                return;
+            }
+            let to = offer.to.clone();
+            let new = !to.exists();
+            if let Err(e) = self.keep_chat_in(ctx, i, to, new) {
+                self.notice = format!("The files of this chat did not move. {e}");
+            }
+        }
+    }
+
     pub(super) fn keep_in(&mut self, ctx: &Context, to: PathBuf, new: bool) -> Result<()> {
+        self.keep_chat_in(ctx, self.desk.active, to, new)
+    }
+
+    fn keep_chat_in(&mut self, ctx: &Context, i: usize, to: PathBuf, new: bool) -> Result<()> {
         ensure!(
             self.keeping.is_none(),
             "Files of another chat are being moved."
         );
-        let s = self.desk.session();
+        let s = &self.desk.sessions[i];
         let from = s.folders.iter().find(|dir| loose::is(dir));
         let from = from.context("This chat has a folder already.")?.clone();
         loose::check_profile(&self.store.dir, &from)?;

@@ -41,6 +41,8 @@ mod onboarding;
 #[cfg(any(windows, target_os = "macos"))]
 mod page_dialogs;
 mod pages;
+#[cfg(target_os = "macos")]
+mod places;
 #[cfg(unix)]
 mod plugins;
 mod preferences;

@@ -39,6 +39,15 @@ CHAT_TOOLS = ["chat_history", "chat_search", "chat_wait"]
 BROWSER_TOOLS = ("tabs", "open_tab", "select_tab", "close_tab", "inspect", "screenshot", "navigate", "click", "type", "scroll", "answer_dialog")
 
 
+APP_TOOLS = ("initd_help", "keep_files")
+
+
+def about_the_app(note):
+    """Every message says how initd works. What is left is for the reason that the test is about."""
+    before, about, after = note.partition("You run inside initd")
+    return bool(about), (before + after if before.strip() or "You are in initd chat" in after else "")
+
+
 def reported_servers():
     return json.loads(Path("servers").read_text()) if Path("servers").exists() else []
 
@@ -291,8 +300,11 @@ def claude():
     if appended and not extras:
         assert not freehand and appended == 1
         note = sys.argv[sys.argv.index("--append-system-prompt") + 1]
-        assert "Use the built-in Browser first" in note
-        assert "Codex CLI consultation" in note or "You are in initd chat" in note
+        about, note = about_the_app(note)
+        assert about or note
+        if note:
+            assert "Use the built-in Browser first" in note
+            assert "Codex CLI consultation" in note or "You are in initd chat" in note
     else:
         assert appended == int(bool(extras) and not freehand)
     if extras:
@@ -325,12 +337,18 @@ def claude():
         if req["request_id"] == "catalog":
             return
         req = read()
+    # A CLI that takes no servers, or an organisation that allows none.
+    refuses = Path("no-servers").exists()
+    if refuses and req.get("type") == "control_request":
+        send(type="control_response", response=dict(request_id=req["request_id"],
+             subtype="error", error="Not allowed here"))
+        req = read()
     if req.get("type") == "control_request" and req["request"]["subtype"] == "mcp_set_servers":
         servers = req["request"]["servers"]
         send(type="control_response", response=dict(request_id=req["request_id"],
              subtype="success", response=dict(added=list(servers))))
         allowed = sys.argv[sys.argv.index("--allowedTools") + 1:] if "--allowedTools" in sys.argv else []
-        tools = dict(initd_chat=CHAT_TOOLS, initd_browser=BROWSER_TOOLS)
+        tools = dict(initd_app=APP_TOOLS, initd_chat=CHAT_TOOLS, initd_browser=BROWSER_TOOLS)
         assert allowed == [f"mcp__{server}__{tool}" for server, names in tools.items()
                            for tool in names if server in servers]
         req = read()
@@ -836,6 +854,9 @@ def codex():
     if browser:
         assert browser["tools"] == {tool: dict(approval_mode="approve") for tool in BROWSER_TOOLS}
         assert browser["tool_timeout_sec"] == 610
+    app = args.get("config", {}).get("mcp_servers", {}).get("initd_app")
+    if app:
+        assert app["tools"] == {tool: dict(approval_mode="approve") for tool in APP_TOOLS}
     expected_thread = "codex-freehand" if freehand else "codex-thread"
     thread_id = args.get("threadId", expected_thread)
     # Servers start on their own time, before the thread is known or after.
@@ -863,7 +884,10 @@ def codex():
             elif "additionalContext" in message["params"]:
                 note = message["params"]["additionalContext"]["initd-application-00000"]
                 assert note["kind"] == "application"
-                assert "Use the built-in Browser first" in note["value"] or "Only perform read-only actions" in note["value"]
+                about, note = about_the_app(note["value"])
+                assert about or note
+                if note:
+                    assert "Use the built-in Browser first" in note or "Only perform read-only actions" in note
         parts = message["params"]["input"]
         if len(parts) == 2:
             assert parts[0]["type"] == "localImage" and Path(parts[0]["path"]).exists()

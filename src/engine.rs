@@ -149,6 +149,8 @@ pub struct Prepared {
     browser: Option<crate::browser_tools::Grant>,
     #[cfg(any(windows, target_os = "macos"))]
     code: Option<crate::intelligence::Grant>,
+    #[cfg(any(windows, target_os = "macos"))]
+    app: Option<crate::app_tools::Grant>,
     installation: Option<crate::process::Fingerprint>,
     /// Where to keep what the turn changes on disk.
     changes: Option<PathBuf>,
@@ -282,9 +284,35 @@ impl Prepared {
             browser,
             #[cfg(any(windows, target_os = "macos"))]
             code: None,
+            #[cfg(any(windows, target_os = "macos"))]
+            app: None,
             installation: installation.fingerprint.clone(),
             changes: None,
         })
+    }
+
+    /// Lets the agent look up how initd works, and find a place for files without a folder.
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn with_app(mut self, chat: &str, offers: &crate::app_tools::Offers) -> Self {
+        let t = &mut self.turn;
+        if t.profile.freehand || t.compact {
+            return self;
+        }
+        if !t.guidance.is_empty() {
+            t.guidance.push('\n');
+        }
+        t.guidance.push_str(crate::app_tools::NOTE);
+        if t.folders.iter().any(|dir| crate::workspace::loose::is(dir)) {
+            t.guidance.push_str(crate::app_tools::LOOSE);
+        }
+        self.app = Some(crate::app_tools::Grant {
+            offers: offers.clone(),
+            chat: chat.into(),
+            who: t.provider,
+            folders: t.folders.clone(),
+            at_once: t.profile.unrestricted(),
+        });
+        self
     }
 
     pub(crate) fn with_code(self, service: Option<&crate::intelligence::Service>) -> Self {
@@ -368,6 +396,8 @@ impl Prepared {
                 self.code,
                 #[cfg(any(windows, target_os = "macos"))]
                 self.chat,
+                #[cfg(any(windows, target_os = "macos"))]
+                self.app,
             )
             .err()
             .map(|e| format!("{e:#}"));

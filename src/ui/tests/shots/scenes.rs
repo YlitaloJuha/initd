@@ -214,6 +214,10 @@ export function total(cart: Cart) {
     if filter.is_some_and(|v| v.starts_with("slider-")) {
         return slider::shots(&ctx, &mut draw);
     }
+    #[cfg(target_os = "macos")]
+    if filter.is_some_and(|v| v.starts_with("loose-place")) {
+        return places::shots(&ctx, &mut draw);
+    }
     #[cfg(unix)]
     if filter.is_some_and(|v| v.starts_with("loose-")) {
         return loose::shots(&ctx, &mut draw);
@@ -456,6 +460,23 @@ export function total(cart: Cart) {
         draw(&mut app, "composer", size)?;
         egui::Popup::open_id(&ctx, egui::Id::new("composer models"));
         draw(&mut app, "model-picker", size)?;
+        let chosen = app.desk.session().order.profiles[0].as_default(Provider::Claude);
+        app.desk.defaults[0] = Some(chosen.clone());
+        draw(&mut app, "model-default", size)?;
+        app.desk.defaults[0] = Some(model::Profile {
+            model: "opus".into(),
+            ..chosen
+        });
+        draw(&mut app, "model-default-other", size)?;
+        draw(&mut app, "model-default-small", [790, 570])?;
+        egui::Popup::close_all(&ctx);
+        app.setup.updating[0] = true;
+        draw(&mut app, "update-running", size)?;
+        draw(&mut app, "update-running-small", [790, 570])?;
+        app.setup.updating[0] = false;
+        app.tell("Claude is updated to 2.1.9.".into(), true);
+        draw(&mut app, "update-done", size)?;
+        app.notice.clear();
         egui::Popup::open_id(&ctx, egui::Id::new("composer permissions"));
         draw(&mut app, "permissions", size)?;
         egui::Popup::close_all(&ctx);

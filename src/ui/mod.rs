@@ -429,6 +429,8 @@ pub struct App {
     info: info::Info,
     /// Both folders stay busy until the move result reaches the UI.
     keeping: Option<loose::Moving>,
+    #[cfg(any(windows, target_os = "macos"))]
+    places: loose::Places,
     session_editor: session_labels::Editor,
     dialog: Dialog,
     documents: documents::Documents,
@@ -546,6 +548,8 @@ impl App {
             chat_find: None,
             notice: String::new(),
             told: Default::default(),
+            #[cfg(any(windows, target_os = "macos"))]
+            places: Default::default(),
             composer_area: None,
             save_at: None,
             tick: 0,
@@ -1435,10 +1439,13 @@ impl App {
     fn prepare(&self, i: usize, pending: &Pending) -> Result<Prepared> {
         let s = &self.desk.sessions[i];
         let ex = self.explorer.get(&i);
-        Ok(Prepared::from(pending, s, &self.setup.info)?
+        let plan = Prepared::from(pending, s, &self.setup.info)?
             .with_shared_folders(&self.shared_roots(i).collect::<Vec<_>>())
             .keep_changes(self.changes_dir())
-            .with_code(ex.and_then(|ex| ex.code.service.as_ref())))
+            .with_code(ex.and_then(|ex| ex.code.service.as_ref()));
+        #[cfg(any(windows, target_os = "macos"))]
+        let plan = plan.with_app(&s.id, &self.places.asked);
+        Ok(plan)
     }
 
     /// Whether a paused chat holds back automations too, not only its queue.
@@ -1862,6 +1869,8 @@ impl App {
         self.follow_click(ctx);
         let before = self.activity();
         self.dispatch(ctx);
+        #[cfg(any(windows, target_os = "macos"))]
+        self.suggested_places(ctx);
         #[cfg(any(windows, target_os = "macos"))]
         self.serve_agents(ctx);
         self.alert(ctx, &before);

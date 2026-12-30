@@ -23,6 +23,8 @@ use uuid::Uuid;
 
 const CHAT_MODE: &str = "--initd-chat-mcp";
 const CHAT_CONNECTION: &str = "INITD_CHAT_CONNECTION";
+const APP_MODE: &str = "--initd-app-mcp";
+const APP_CONNECTION: &str = "INITD_APP_CONNECTION";
 const CODE_MODE: &str = "--initd-code-mcp";
 const CODE_CONNECTION: &str = "INITD_CODE_CONNECTION";
 const MODE: &str = "--initd-browser-mcp";
@@ -392,6 +394,7 @@ pub fn serve_if_requested() -> Option<Result<()>> {
         MODE => Some(mcp::run(mcp::Server::Browser)),
         CHAT_MODE => Some(mcp::run(mcp::Server::Chat)),
         CODE_MODE => Some(mcp::run(mcp::Server::Code)),
+        APP_MODE => Some(mcp::run(mcp::Server::App)),
         _ => None,
     }
 }
@@ -411,13 +414,14 @@ fn host(
     let credential = format!("{port}:{client_key}:{server_key}");
     let executable = std::env::current_exe()?;
     #[cfg(test)]
-    let executable = if mode == CHAT_MODE && std::env::var("INITD_LIVE_CHAT").is_ok() {
-        std::env::var_os("INITD_TEST_MCP_EXE")
-            .map(std::path::PathBuf::from)
-            .unwrap_or(executable)
-    } else {
-        executable
-    };
+    let executable =
+        if [CHAT_MODE, APP_MODE].contains(&mode) && std::env::var("INITD_LIVE_CHAT").is_ok() {
+            std::env::var_os("INITD_TEST_MCP_EXE")
+                .map(std::path::PathBuf::from)
+                .unwrap_or(executable)
+        } else {
+            executable
+        };
     let config = json!({
         "command": executable.to_str().context("Invalid executable path")?,
         "args":[mode],
@@ -468,6 +472,12 @@ fn authenticate(socket: &mut TcpStream, client_key: &Uuid, server_key: &Uuid) ->
     socket.write_all(server_key.as_bytes())?;
 
     Ok(())
+}
+
+pub(crate) fn app_host(grant: crate::app_tools::Grant) -> Result<Host> {
+    request_host(APP_MODE, APP_CONNECTION, move |params, reply, _| {
+        reply.try_send(grant.answer(&params)).is_ok()
+    })
 }
 
 pub(crate) fn code_host(grant: crate::intelligence::Grant) -> Result<Host> {

@@ -558,8 +558,6 @@ fn default_button(
     let resp = ui.interact(r, ui.id().with(("model default", p)), Sense::click());
     let set = default.as_ref().is_some_and(|d| d.same_choice(profile));
     choice_background(ui, r, &resp, set, Color32::TRANSPARENT);
-    let hot = resp.hovered() || resp.has_focus();
-    let ink = if set || hot { c.fg } else { c.muted };
     let gone = default.as_ref().is_some_and(|d| {
         let model = info.models.iter().find(|m| m.id == d.model);
         !d.model.is_empty() && !info.models.is_empty() && model.is_none()
@@ -592,12 +590,12 @@ fn default_button(
             top.translate(vec2(0., 2.)),
             title,
             font(13.),
-            ink,
+            c.fg,
         );
         let bottom = bottom.translate(vec2(0., -2.));
         chrome::line(ui.painter(), bottom, &detail, font(11.5), ink_below);
     } else {
-        chrome::line(ui.painter(), text, title, font(13.), ink);
+        chrome::line(ui.painter(), text, title, font(13.), c.fg);
     }
     let tip = if set {
         format!(

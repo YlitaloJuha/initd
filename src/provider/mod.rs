@@ -266,6 +266,7 @@ impl Turn {
         #[cfg(any(windows, target_os = "macos"))] browser: Option<&crate::browser_tools::Grant>,
         #[cfg(any(windows, target_os = "macos"))] code: Option<crate::intelligence::Grant>,
         #[cfg(any(windows, target_os = "macos"))] chat: Option<crate::coordination::Grant>,
+        #[cfg(any(windows, target_os = "macos"))] app: Option<crate::app_tools::Grant>,
     ) -> Result<()> {
         let cwd = self.folders.first().context("No working folder")?;
         let mut cmd = cli(&self.exe);
@@ -276,7 +277,10 @@ impl Turn {
         let runtime = {
             let mut runtime = runtime;
             if !self.profile.freehand {
-                use crate::browser_tools::{Host, chat_host, code_host};
+                use crate::browser_tools::{Host, app_host, chat_host, code_host};
+                if let Some(grant) = app {
+                    runtime.servers.push(("initd_app", app_host(grant)?));
+                }
                 if let Some(grant) = chat {
                     runtime.servers.push(("initd_chat", chat_host(grant)?));
                 }
