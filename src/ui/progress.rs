@@ -82,7 +82,9 @@ impl App {
     /// Says that something is done which the person may have looked away from.
     pub(super) fn tell(&mut self, text: String, good: bool) {
         let told = &mut self.told;
-        *told = if !told.text.is_empty() && self.notice == told.text {
+        // Longer than this it would be cut off, with the new line at its end.
+        let fits = told.text.chars().count() + text.chars().count() < 500;
+        *told = if !told.text.is_empty() && self.notice == told.text && fits {
             Told {
                 text: format!("{}\n{text}", told.text),
                 good: good && told.good,
@@ -91,6 +93,13 @@ impl App {
             Told { text, good }
         };
         self.notice = told.text.clone();
+    }
+
+    /// Takes back what it said, because the same work starts again.
+    pub(super) fn untell(&mut self) {
+        if self.notice == self.told.text {
+            self.notice.clear();
+        }
     }
 
     /// Whether the notice on show has only good news.
@@ -116,8 +125,10 @@ impl App {
             self.tell(text, false);
         } else if version == provider_status::version(&before) {
             self.tell(
-                format!("The {name} updater finished. The version is still {version}."),
-                true,
+                format!(
+                    "The {name} updater finished, but the version is still {version}. See Settings → Providers."
+                ),
+                false,
             );
         } else {
             self.tell(format!("{name} is updated to {version}."), true);

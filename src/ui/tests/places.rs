@@ -48,8 +48,9 @@ fn a_place_from_an_agent_waits_for_one_press() -> Result<()> {
     let shop = model::normalise(dir.path())?.join("shop");
     ask(&grant, &shop);
     step(&mut app, &ctx);
-    // Another chat has nothing to do with it.
+    // Another chat has nothing to do with it, also when it has no folder of its own.
     app.new_chat(&ctx, false);
+    assert!(app.begin_loose()?);
     let out = settled(&mut app, &ctx, SIZE, 1.);
     assert!(!shows(&out, "Keep in shop"));
     app.activate(&ctx, 0);
@@ -81,6 +82,7 @@ fn a_place_from_an_agent_waits_for_one_press() -> Result<()> {
     step(&mut app, &ctx);
     let out = settled(&mut app, &ctx, SIZE, 40.);
     assert!(!mentions(&out, "suggests") && !shows(&out, "Keep in shop"));
+    assert!(app.places.is_empty());
     Ok(())
 }
 
@@ -99,20 +101,49 @@ fn a_mode_that_never_asks_moves_the_files_after_the_reply() -> Result<()> {
     step(&mut app, &ctx);
     assert!(app.keeping.is_none(), "a person has the last word then");
 
-    // Never under a running agent, or before a message that waits.
+    // Never under a running agent, and not after Stop.
     send(&mut app, &ctx, Provider::Claude, "stop")?;
-    ask(&grant, &root.join("shop"));
+    let shop = root.join("shop");
+    ask(&grant, &shop);
     for _ in 0..5 {
         step(&mut app, &ctx);
     }
     assert!(!app.jobs.is_empty() && app.keeping.is_none());
     app.jobs[&0].stop();
     until(&mut app, &ctx, |app| app.jobs.is_empty());
-    app.desk.session_mut().interrupted = false;
+    for _ in 0..3 {
+        step(&mut app, &ctx);
+    }
+    assert!(app.keeping.is_none() && !shop.exists() && app.notice.is_empty());
+    let out = settled(&mut app, &ctx, SIZE, 1.);
+    assert!(shows(&out, "Keep in shop"));
+
+    // Nor behind something open, or while another chat in the folder still has work.
+    app.desk.session_mut().paused = false;
+    app.desk.new_session(true);
+    app.desk.active = 0;
+    let waiting = model::Pending::plain(app.desk.session().order.clone(), "Later");
+    app.desk.sessions[1].queue.push_back(waiting);
+    ask(&grant, &shop);
     step(&mut app, &ctx);
+    app.desk.sessions[1].queue.clear();
+    app.dialog = Dialog::Setup;
+    step(&mut app, &ctx);
+    assert!(app.keeping.is_none());
+    app.dialog = Dialog::None;
+    // The chat is out of the way, and it stays there.
+    app.hide_chat = true;
+    app.focus_prompt = false;
+    if let Some(id) = ctx.memory(|m| m.focused()) {
+        ctx.memory_mut(|m| m.surrender_focus(id));
+    }
+    step(&mut app, &ctx);
+    assert!(app.keeping.is_some());
     wait_while(&mut app, &ctx, |app| app.keeping.is_some());
+    assert!(app.hide_chat && !app.focus_prompt);
+    assert_eq!(at(&app, 1), shop);
     assert_eq!(app.notice, "");
-    assert_eq!(at(&app, 0), root.join("shop"));
+    assert_eq!(at(&app, 0), shop);
     assert!(!from.exists() && !root.join("first").exists());
     let s = app.desk.session();
     assert!(
@@ -134,7 +165,7 @@ fn what_holds_a_move_up_is_named_and_a_lost_race_says_so() -> Result<()> {
     let out = settled(&mut app, &ctx, SIZE, 1.);
     assert!(mentions(&out, "Finish active work"));
     click(&mut app, &ctx, SIZE, button_pos(&out, "Keep in shop"));
-    assert!(app.keeping.is_none() && from.exists());
+    assert!(app.keeping.is_none() && from.exists() && app.notice.is_empty());
     app.desk.session_mut().interrupted = false;
 
     // Someone else took the name meanwhile.
@@ -156,16 +187,95 @@ fn what_holds_a_move_up_is_named_and_a_lost_race_says_so() -> Result<()> {
     app.desk.session_mut().interrupted = true;
     app.notice.clear();
     step(&mut app, &ctx);
-    assert!(app.notice.contains("did not move"), "{}", app.notice);
+    let why = "The files of this chat did not move. Finish active work";
+    assert!(app.notice.starts_with(why), "{}", app.notice);
     app.desk.session_mut().interrupted = false;
     step(&mut app, &ctx);
     assert!(app.keeping.is_none());
+
+    // Over another chat the notice says which one it is about.
+    app.new_chat(&ctx, false);
+    app.desk.sessions[0].interrupted = true;
+    ask(&grant, &shop);
+    step(&mut app, &ctx);
+    let why = "The files of “Plan a small shop” did not move. Finish active work";
+    assert!(app.notice.starts_with(why), "{}", app.notice);
+    app.desk.sessions[0].interrupted = false;
+    app.notice = "About this one".into();
+    std::fs::write(shop.join("notes.md"), "Mine")?;
+    ask_anyway(&grant, &shop);
+    step(&mut app, &ctx);
+    assert!(app.keeping.is_some() && app.notice == "About this one");
+    wait_while(&mut app, &ctx, |app| app.keeping.is_some());
+    let why = "The files of “Plan a small shop” did not move. notes.md";
+    assert!(app.notice.starts_with(why), "{}", app.notice);
     Ok(())
 }
 
-/// The guidance goes with a message of the window, and only where the tool does.
+/// An offer from before someone took the names in that folder.
+fn ask_anyway(grant: &Grant, to: &Path) {
+    let aside = to.with_extension("aside");
+    std::fs::rename(to, &aside).unwrap();
+    ask(grant, to);
+    std::fs::rename(&aside, to).unwrap();
+}
+
 #[test]
-fn a_message_says_where_the_agent_works() -> Result<()> {
+fn background_work_holds_the_move_up_and_the_row_says_so() -> Result<()> {
+    let (_f, dir, mut app, ctx) = stand_in()?;
+    ctx.enable_accesskit();
+    let (from, grant) = chat(&mut app, &ctx)?;
+    let claude = Provider::Claude;
+    send(&mut app, &ctx, claude, "bg-server")?;
+    let shop = model::normalise(dir.path())?.join("shop");
+    ask(&grant, &shop);
+    step(&mut app, &ctx);
+    let out = settled(&mut app, &ctx, SIZE, 1.);
+    assert!(app.jobs.is_empty() || !shows(&out, "Keep in shop"));
+    until(&mut app, &ctx, |app| {
+        app.jobs.is_empty() && !app.background_jobs.is_empty()
+    });
+    let out = settled(&mut app, &ctx, SIZE, 10.);
+    assert!(shows(&out, "Keep in shop") && mentions(&out, "Finish active work"));
+    app.background_jobs[&(0, claude)].stop();
+    until(&mut app, &ctx, idle);
+    app.notice.clear();
+    let out = settled(&mut app, &ctx, SIZE, 20.);
+    assert!(!mentions(&out, "Finish active work"));
+    click(&mut app, &ctx, SIZE, button_pos(&out, "Keep in shop"));
+    wait_while(&mut app, &ctx, |app| app.keeping.is_some());
+    assert!(!from.exists() && at(&app, 0) == shop, "{}", app.notice);
+    // This was a press, so the next message can follow.
+    assert!(app.focus_prompt);
+    Ok(())
+}
+
+/// The person read a path. The files go there or nowhere.
+#[cfg(unix)]
+#[test]
+fn a_place_that_became_a_link_is_not_taken() -> Result<()> {
+    let (_f, dir, mut app, ctx) = stand_in()?;
+    ctx.enable_accesskit();
+    let (from, grant) = chat(&mut app, &ctx)?;
+    let root = model::normalise(dir.path())?;
+    let (shop, other) = (root.join("shop"), root.join("other"));
+    ask(&grant, &shop);
+    step(&mut app, &ctx);
+    std::fs::create_dir(&other)?;
+    std::os::unix::fs::symlink(&other, &shop)?;
+    let out = settled(&mut app, &ctx, SIZE, 1.);
+    click(&mut app, &ctx, SIZE, button_pos(&out, "Keep in shop"));
+    assert!(app.keeping.is_none() && from.exists());
+    assert_eq!(
+        app.notice,
+        "shop is a link now. Choose the folder yourself."
+    );
+    assert_eq!(other.read_dir()?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn a_chat_works_where_no_servers_are_allowed() -> Result<()> {
     let (f, _dir, mut app, ctx) = stand_in()?;
     // An organisation that allows no servers must not lose its chats.
     std::fs::write(f.root.join("no-servers"), "")?;
@@ -173,6 +283,19 @@ fn a_message_says_where_the_agent_works() -> Result<()> {
     until(&mut app, &ctx, idle);
     let last = app.desk.session().history.last().unwrap();
     assert!(last.author == "Claude" && !last.failed, "{}", last.body);
+    Ok(())
+}
+
+/// Every message waits for the tools first, and that must not hide why Claude gave up.
+#[test]
+fn a_conversation_that_does_not_open_says_why() -> Result<()> {
+    let (_f, _dir, mut app, ctx) = stand_in()?;
+    app.desk.session_mut().threads[0].id = Some("broken".into());
+    send(&mut app, &ctx, Provider::Claude, "Hello")?;
+    until(&mut app, &ctx, |app| app.jobs.is_empty());
+    let last = app.desk.session().history.last().unwrap();
+    let why = "Failed to resume session: broken";
+    assert!(last.failed && last.body.contains(why), "{}", last.body);
     Ok(())
 }
 

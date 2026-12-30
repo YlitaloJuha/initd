@@ -558,9 +558,10 @@ fn default_button(
     let resp = ui.interact(r, ui.id().with(("model default", p)), Sense::click());
     let set = default.as_ref().is_some_and(|d| d.same_choice(profile));
     choice_background(ui, r, &resp, set, Color32::TRANSPARENT);
+    // The same check as sending. The model, its level or Fast may no longer be offered.
     let gone = default.as_ref().is_some_and(|d| {
-        let model = info.models.iter().find(|m| m.id == d.model);
-        !d.model.is_empty() && !info.models.is_empty() && model.is_none()
+        let check = d.as_default(p).check(p, &info.models, false);
+        !info.models.is_empty() && check.is_err()
     });
     let now = default.as_ref().map(|d| choice(d, info, "CLI default"));
     let title = if set {
@@ -569,9 +570,10 @@ fn default_button(
         "Set as default"
     };
     let detail = match &now {
-        _ if set => "Click to clear".to_owned(),
         Some(now) if gone => format!("{now} is gone"),
+        _ if set => "Click to clear".to_owned(),
         Some(now) => format!("Now {now}"),
+        None if profile.fast => "New chats leave out Fast".to_owned(),
         None => "New chats copy this one".to_owned(),
     };
     let mut text = r.shrink2(vec2(8., 0.));
@@ -584,7 +586,7 @@ fn default_button(
     // A low window has no room for the second line, and the tip says the same.
     if r.height() > 36. {
         let (top, bottom) = text.split_top_bottom_at_fraction(0.5);
-        let ink_below = if gone && !set { c.warn } else { c.muted };
+        let ink_below = if gone { c.warn } else { c.muted };
         chrome::line(
             ui.painter(),
             top.translate(vec2(0., 2.)),
@@ -597,7 +599,9 @@ fn default_button(
     } else {
         chrome::line(ui.painter(), text, title, font(13.), c.fg);
     }
-    let tip = if set {
+    let tip = if set && gone {
+        format!("{detail}, so new chats cannot send with it.\nClick to clear it.")
+    } else if set {
         format!(
             "New chats and @{} in them start with this.\nClick to clear it.",
             p.name()

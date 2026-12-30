@@ -1134,6 +1134,49 @@ fn late_reply_after_stop_cannot_restart_a_background_turn() -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn an_agent_knows_the_app_and_whether_its_folder_is_temporary() -> Result<()> {
+    use crate::app_tools::{LOOSE, NOTE, Offers};
+    let f = Fixture::new()?;
+    let data = f._temp.path().join("data");
+    std::fs::create_dir_all(&data)?;
+    let loose = crate::workspace::loose::create(&data)?;
+    for p in BOTH {
+        for (folder, temporary) in [(&f.root, false), (&loose, true)] {
+            let mut s = Session::new(vec![folder.clone()], Route::Single(p));
+            s.thread_mut(p, false).id = Some("earlier".into());
+            let mut task = Pending::plain(s.order.clone(), "Hello");
+            let plan = |task: &Pending| -> Result<_> {
+                let plan = Prepared::from(task, &s, &f.providers)?;
+                Ok(plan.with_app(&s.id, &Offers::default()))
+            };
+            let usual = plan(&task)?;
+            assert!(usual.turn.guidance.contains(NOTE));
+            assert_eq!(usual.turn.guidance.contains(LOOSE), temporary);
+            let grant = usual.app.unwrap();
+            assert!(!grant.at_once && grant.who == p && grant.chat == s.id);
+            assert!(grant.folders.iter().eq([folder]));
+            let free = if p == Provider::Claude {
+                "bypassPermissions"
+            } else {
+                "danger-full-access"
+            };
+            task.order.profiles[p as usize].mode = free.into();
+            assert!(plan(&task)?.app.unwrap().at_once);
+            // Neither has use for it.
+            task.order.compact = true;
+            let compact = plan(&task)?;
+            task.order.compact = false;
+            task.order.profiles[p as usize].freehand = true;
+            for plan in [compact, plan(&task)?] {
+                assert!(plan.app.is_none() && !plan.turn.guidance.contains(NOTE));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn code_and_browser_share_one_provider_setup_and_revoke_separately() -> Result<()> {

@@ -28,7 +28,7 @@ pub(crate) const INSTRUCTIONS: &str = "Tools of the initd app that you run in. C
 
 /// The short version, which goes with every message.
 pub(crate) const NOTE: &str = "You run inside initd, a desktop app with chats, files, an editor, Git, a browser and terminals. Its views follow your file changes on their own. The initd_app tool initd_help says what you can do here and where the person finds each feature. Discover it via tool search if needed. Call it before you explain initd, or say that something is not possible in it.";
-pub(crate) const LOOSE: &str = " This chat has no project folder yet. You work in a temporary folder that initd keeps. If the user wants to keep the files or names a place for them, call keep_files of initd_app with the full path. Never copy or move them yourself. The files, the Files list, undo and this chat then move there together once your reply is done.";
+pub(crate) const LOOSE: &str = " This chat has no project folder yet. You work in a temporary folder that initd keeps. If the user wants to keep the files or names a place for them, call keep_files of initd_app with the full path. Do not move them there yourself. All files, the Files list and this chat then go there together once your reply is done, so it has to be a folder for this project alone. If the user only wants a copy of a file somewhere, copy it as usual. If you do not have that tool, tell the user to choose “Keep these files…” above the file list.";
 
 pub(crate) fn tools() -> Value {
     let tool = |name: &str, description: &str, properties: Value, required: Value, only: bool| {
@@ -41,7 +41,7 @@ pub(crate) fn tools() -> Value {
     json!({"tools":[
         tool(TOOLS[0],"How initd works: what you can do in it yourself, and where the person finds chats, folders, Git, worktrees, the browser, terminals, automations and settings. With search it returns the matching parts of the manual.",
             json!({"search":{"type":"string","maxLength":160,"description":"A few words, such as: worktree, push, automation. Leave it out for the overview."}}),json!([]),true),
-        tool(TOOLS[1],"Give the files of a chat without a folder a home of their own. Call it when the user wants to keep the files or names a place. initd moves them once your reply is done, after the user agrees where that is needed, and switches this chat, the Files list and open files to that folder. Nothing is replaced.",
+        tool(TOOLS[1],"Give the files of a chat without a folder a home of their own. Call it when the user wants to keep the files or names a place. initd moves them once your reply is done, after the user agrees where that is needed, and switches this chat, the Files list and open files to that folder. It moves everything, so do not call it when the user only wants a copy of one file. Nothing is replaced.",
             json!({"folder":{"type":"string","minLength":1,"maxLength":1024,"description":"Full path of the project folder. ~ is the home folder. A new folder is created if the one around it exists."}}),json!(["folder"]),false)
     ]})
 }
@@ -114,7 +114,7 @@ impl Grant {
             )
         };
         Ok(format!(
-            "{} is free to use. {how}. Until then keep working in the current folder, and do not copy or move the files yourself. Then the chat, the Files list and open files switch to the new folder, and the next message starts there. The files have not moved yet, so do not say that they have.",
+            "{} is free to use. {how}. Until then keep working in the current folder, and do not move the files yourself. Then the chat, the Files list and open files switch to the new folder, and the next message starts there. The files have not moved yet, so do not say that they have.",
             to.display()
         ))
     }
@@ -130,6 +130,17 @@ fn place(folder: &str, from: &Path) -> Result<PathBuf> {
         _ => PathBuf::from(folder),
     };
     ensure!(to.is_absolute(), "Give the full path of the folder");
+    // Looking at a network path already signs in to that computer, with nobody asked.
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        let drive = matches!(to.components().next(), Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)));
+        ensure!(
+            drive,
+            "Give a folder on a drive. The user can choose a network folder with Keep these files…"
+        );
+    }
     let to = if to.try_exists()? {
         ensure!(to.is_dir(), "{} is a file, not a folder", to.display());
         crate::model::normalise(&to)?
@@ -153,16 +164,22 @@ fn place(folder: &str, from: &Path) -> Result<PathBuf> {
         !to.starts_with(from) && !from.starts_with(&to),
         "Choose a folder outside of the temporary one"
     );
-    let names = |dir: &Path| -> Result<BTreeSet<_>> {
-        let names = dir.read_dir()?.map(|entry| Ok(entry?.file_name()));
-        names.collect()
-    };
+    let home = std::env::home_dir().and_then(|home| crate::model::normalise(&home).ok());
+    ensure!(
+        to.parent().is_some() && home.as_deref() != Some(&to),
+        "Give the project a folder of its own, for example {}",
+        to.join("my-project").display()
+    );
     if to.exists() {
-        let there = names(&to)?;
-        let taken: Vec<_> = (names(from)?.intersection(&there))
-            .take(5)
-            .map(|name| name.to_string_lossy().into_owned())
-            .collect();
+        // The disk knows whether Readme.md and README.md are the same.
+        let mut taken = vec![];
+        for entry in from.read_dir()? {
+            let name = entry?.file_name();
+            if taken.len() < 5 && to.join(&name).symlink_metadata().is_ok() {
+                taken.push(name.to_string_lossy().into_owned());
+            }
+        }
+        taken.sort();
         if !taken.is_empty() {
             bail!(
                 "{} has these names already: {}. Nothing is replaced. Choose another folder or ask the user",
@@ -200,11 +217,31 @@ fn help(search: Option<&str>) -> String {
     let words: BTreeSet<String> = search
         .to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.chars().count() > 2 && !["the", "and", "how", "can", "initd"].contains(w))
-        // One form for `worktree` and `worktrees`.
-        .map(|w| w.strip_suffix('s').unwrap_or(w).to_owned())
+        .map(|w| match w {
+            "pr" | "prs" | "mr" | "mrs" => "request",
+            _ => w,
+        })
+        .filter(|w| {
+            let little = [
+                "the", "and", "how", "can", "initd", "where", "what", "does", "for",
+            ];
+            w.chars().count() > 2 && !little.contains(w)
+        })
+        // One form for `worktree` and `worktrees`, and also for `blocker` and `blocked`.
+        .map(|w| {
+            let w = w.strip_suffix('s').unwrap_or(w);
+            let known = |w: &str| MANUAL.iter().any(|page| page.to_lowercase().contains(w));
+            match w.char_indices().nth(5) {
+                Some((end, _)) if !known(w) => w[..end].to_owned(),
+                _ => w.to_owned(),
+            }
+        })
         .collect();
-    // The heading of a line counts too, but less.
+    if words.is_empty() {
+        return GUIDE.into();
+    }
+    // The heading of a line counts too, and most where the section is about nothing else. A name
+    // in bold counts more, because that line explains the control.
     let mut lines = vec![];
     let mut heading = "";
     for line in MANUAL.iter().flat_map(|page| page.lines()) {
@@ -213,11 +250,19 @@ fn help(search: Option<&str>) -> String {
             heading = line.trim_start_matches('#').trim();
             continue;
         }
-        let layout = line.starts_with(['<', '!']) || line.starts_with("| ---") || line == "---";
+        let layout = line.starts_with(['<', '!'])
+            || line.starts_with("| ---")
+            || line == "---"
+            || line.contains(") · [");
         if !line.is_empty() && !layout {
             let (text, above) = (line.to_lowercase(), heading.to_lowercase());
-            let has =
-                |w: &String| 2 * usize::from(text.contains(w)) + usize::from(above.contains(w));
+            let asked = |part: &str| words.iter().any(|w| part.contains(w));
+            let title = if above.split(' ').all(asked) { 3 } else { 1 };
+            let has = |w: &String| {
+                2 * usize::from(text.contains(w))
+                    + 2 * usize::from(text.contains(&format!("**{w}")))
+                    + title * usize::from(above.contains(w))
+            };
             let hits: Vec<_> = words.iter().map(has).collect();
             lines.push((heading, line, hits));
         }
@@ -316,7 +361,17 @@ mod tests {
         assert_eq!(grant.offers.take()[0].to, shop);
 
         fs::write(shop.join("notes.md"), "Mine")?;
+        fs::write(from.join("Readme.md"), "")?;
+        // Only the disk knows whether that is the README.md which is there.
+        let same = shop.join("Readme.md").exists();
+        let names = if same {
+            "Readme.md, notes.md"
+        } else {
+            "notes.md"
+        };
+        let names = format!("these names already: {names}.");
         fs::write(root.join("file"), "")?;
+        let home = std::env::home_dir().context("No home folder")?;
         let deep = root.join("new/deep");
         let odd = root.join("shop\u{202e}gnp");
         let inside = from.join("sub");
@@ -325,7 +380,10 @@ mod tests {
             ("../shop", "full path"),
             ("~other/shop", "full path"),
             (" ", "Name the folder"),
-            (shop.to_str().unwrap(), "these names already: notes.md"),
+            ("~", "folder of its own"),
+            (home.to_str().unwrap(), "folder of its own"),
+            (if cfg!(windows) { "C:\\" } else { "/" }, "folder"),
+            (shop.to_str().unwrap(), &*names),
             (root.join("file").to_str().unwrap(), "is a file"),
             (deep.to_str().unwrap(), "does not exist"),
             (odd.to_str().unwrap(), "do not show"),
@@ -335,6 +393,14 @@ mod tests {
         ] {
             let error = keep(&grant, folder).unwrap_err();
             assert!(error.contains(why), "{folder}: {error}");
+        }
+        #[cfg(windows)]
+        for share in [
+            r"\\192.0.2.1\s\shop",
+            r"\\?\UNC\192.0.2.1\s\shop",
+            r"\\.\pipe\shop",
+        ] {
+            assert!(keep(&grant, share).unwrap_err().contains("on a drive"));
         }
         assert_eq!(grant.offers.take(), []);
         assert_eq!(fs::read_to_string(shop.join("notes.md"))?, "Mine");
@@ -369,11 +435,20 @@ mod tests {
             ("automation weekdays", "Schedule draft"),
             ("keep the temporary folder", "Keep these files…"),
             ("default model", "Set as default"),
+            ("terminal", "**Terminal** opens"),
+            ("browser", "**Browser** uses"),
+            ("open side panel", "split rectangle on the right rail"),
+            ("PR", "## Pull and merge requests"),
+            (
+                "Is there an ad blocker?",
+                "Local addresses are never blocked",
+            ),
         ] {
             let found = ask(json!(search));
             assert!(found.contains(part), "{search}: {found}");
             assert!(found.len() < ANSWER + 200, "{search}: {}", found.len());
         }
+        assert_eq!(ask(json!("How does initd do?")), GUIDE);
         assert!(ask(json!("xylophone")).ends_with(GUIDE));
         assert!(grant.answer(&json!({"name":"other"})).is_err());
     }

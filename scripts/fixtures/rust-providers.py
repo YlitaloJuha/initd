@@ -327,6 +327,11 @@ def claude():
         send(type="result", subtype="error_during_execution", is_error=True, errors=[missing], session_id=resumed)
         read()
         sys.exit("Closing")
+    if resumed == "broken":
+        send(type="result", subtype="error_during_execution", is_error=True,
+             errors=["Failed to resume session: broken"], session_id=resumed)
+        read()
+        sys.exit("Closing")
     servers = {}
     req = read()
     if req.get("type") == "control_request":

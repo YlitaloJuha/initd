@@ -84,6 +84,7 @@ fn a_default_is_cleared_with_the_same_button_and_a_lost_model_is_named() -> Resu
     app.desk.session_mut().order.profiles[0].fast = true;
     egui::Popup::open_id(&ctx, egui::Id::new("composer models"));
     let mut out = settled(&mut app, &ctx, SIZE, 0.);
+    label_pos(&out, "New chats leave out Fast");
     for set in [true, false, true] {
         let name = if set {
             "Set as default"
@@ -104,6 +105,21 @@ fn a_default_is_cleared_with_the_same_button_and_a_lost_model_is_named() -> Resu
     app.setup.info[0].models = models[1..].to_vec();
     let out = settled(&mut app, &ctx, SIZE, 12.);
     label_pos(&out, "opus · High · Fast is gone");
+    // The model may stay while its level or Fast goes. New chats could not send then.
+    app.desk.session_mut().order.profiles[0].fast = true;
+    for (gone, time) in [("level", 12.5), ("fast", 13.)] {
+        app.setup.info[0].models = models.clone();
+        let model = &mut app.setup.info[0].models[0];
+        match gone {
+            "level" => model.efforts.retain(|level| level != "high"),
+            _ => model.fast = None,
+        }
+        let out = settled(&mut app, &ctx, SIZE, time);
+        label_pos(&out, "Default for new chats");
+        assert!(mentions(&out, " is gone"), "{gone}");
+    }
+    app.setup.info[0].models = models;
+    app.desk.session_mut().order.profiles[0].fast = false;
     // The smallest window has the button too, above the reasoning it belongs to.
     let out = settled(&mut app, &ctx, [790, 570], 14.);
     let (title, button) = (

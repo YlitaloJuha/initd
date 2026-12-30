@@ -380,6 +380,7 @@ impl App {
                 let info = self.setup.info[i].clone();
                 self.setup.updating[i] = true;
                 self.setup.confirm_update = None;
+                self.untell();
                 self.background(ctx, move || {
                     Message::Updated(p, provider::update(p, &info).map_err(|e| format!("{e:#}")))
                 });

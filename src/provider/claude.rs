@@ -825,6 +825,10 @@ fn attach_servers(
             if resume.is_some_and(|id| lost(Provider::Claude, id, &errors)) {
                 bail!(errors);
             }
+            // Or that it could not start, with the reason.
+            if frame["type"] == "result" {
+                check_result(&frame, events)?;
+            }
             let reply = &frame["response"];
             if reply["request_id"] == id {
                 let added = |name: &&str| list(&reply["response"]["added"]).any(|a| a == *name);

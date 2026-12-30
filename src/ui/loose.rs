@@ -21,6 +21,13 @@ pub(super) struct Places {
     offers: HashMap<String, crate::app_tools::Offer>,
 }
 
+#[cfg(all(test, target_os = "macos"))]
+impl Places {
+    pub fn is_empty(&self) -> bool {
+        self.offers.is_empty()
+    }
+}
+
 /// Remembers that the row above the message box was put away.
 fn later(chat: &str) -> egui::Id {
     egui::Id::new(("keep files later", chat))
@@ -29,6 +36,8 @@ fn later(chat: &str) -> egui::Id {
 pub(super) struct Moving {
     from: PathBuf,
     to: PathBuf,
+    /// Someone pressed for it. A move by itself leaves the keyboard where it is.
+    pressed: bool,
 }
 
 impl Moving {
@@ -36,12 +45,24 @@ impl Moving {
         Self {
             from: from.into(),
             to: to.into(),
+            pressed: false,
         }
     }
 
     pub(super) fn affects(&self, path: &Path) -> bool {
         trees::overlap(&self.from, path) || trees::overlap(&self.to, path)
     }
+}
+
+/// Whether the folder that an agent found has to be made. The person saw its path, so it may not
+/// lead anywhere else by now.
+fn still_there(to: &Path) -> Result<bool> {
+    ensure!(
+        !to.is_symlink(),
+        "{} is a link now. Choose the folder yourself.",
+        file_name(to)
+    );
+    Ok(!to.exists())
 }
 
 /// The two ways out, in a menu below or above what was pressed.
@@ -223,7 +244,8 @@ impl App {
         let can = self.can_move(i);
         #[cfg(any(windows, target_os = "macos"))]
         if let Some(offer) = self.places.offers.get(&s.id) {
-            if self.session_jobs(i).next().is_some() {
+            // Background work can go on for days. It holds the move up, and the row says so.
+            if self.jobs.contains_key(&i) {
                 return None;
             }
             return suggestion(ui, offer, can.err().map(|e| e.to_string()), id);
@@ -263,8 +285,8 @@ impl App {
 
     pub(super) fn keep_files(&mut self, ctx: &Context, place: Place) {
         if let Place::There(to) = place {
-            let new = !to.exists();
-            if let Err(e) = self.keep_in(ctx, to, new) {
+            let kept = still_there(&to).and_then(|new| self.keep_in(ctx, to, new));
+            if let Err(e) = kept {
                 self.notice = e.to_string();
             }
             return;
@@ -313,35 +335,55 @@ impl App {
             let mut chats = sessions.iter().filter(|s| s.id == *id);
             chats.any(|s| s.folders.contains(&offer.from))
         });
-        if self.keeping.is_some() {
+        // Someone may be drawing on a picture from there.
+        if self.keeping.is_some() || self.covered() {
             return;
         }
         let ready = (0..self.desk.sessions.len()).find(|&i| {
-            let s = &self.desk.sessions[i];
-            let offer = self.places.offers.get(&s.id);
-            offer.is_some_and(|offer| offer.at_once)
-                && s.queue.is_empty()
-                && self.session_jobs(i).next().is_none()
+            let offer = self.places.offers.get(&self.desk.sessions[i].id);
+            offer.is_some_and(|offer| {
+                // Others in the same folder go along.
+                let mut chats = self.sharers(&offer.from).into_iter();
+                offer.at_once
+                    && chats.all(|k| {
+                        self.desk.sessions[k].queue.is_empty()
+                            && self.session_jobs(k).next().is_none()
+                    })
+            })
         });
         if let Some(i) = ready {
             let s = &self.desk.sessions[i];
             let offer = self.places.offers.get_mut(&s.id).unwrap();
             // Only once. After that the person decides.
             offer.at_once = false;
-            // A stricter mode counts at once, also when it was chosen during the reply.
-            if !s.order.profiles[offer.who as usize].unrestricted() {
+            // Stop means stop. A stricter mode counts at once, also when it was chosen during
+            // the reply.
+            if s.paused || !s.order.profiles[offer.who as usize].unrestricted() {
                 return;
             }
             let to = offer.to.clone();
-            let new = !to.exists();
-            if let Err(e) = self.keep_chat_in(ctx, i, to, new) {
-                self.notice = format!("The files of this chat did not move. {e}");
+            let moves = still_there(&to).and_then(|new| self.keep_chat_in(ctx, i, to, new));
+            if let Err(e) = moves {
+                self.notice = format!("The files of {} did not move. {e}", self.which(i));
             }
         }
     }
 
     pub(super) fn keep_in(&mut self, ctx: &Context, to: PathBuf, new: bool) -> Result<()> {
-        self.keep_chat_in(ctx, self.desk.active, to, new)
+        self.keep_chat_in(ctx, self.desk.active, to, new)?;
+        if let Some(moving) = &mut self.keeping {
+            moving.pressed = true;
+        }
+        Ok(())
+    }
+
+    /// The chat for a notice, which stands over the one in front.
+    fn which(&self, i: usize) -> String {
+        if i == self.desk.active {
+            "this chat".into()
+        } else {
+            format!("“{}”", self.desk.sessions[i].name())
+        }
     }
 
     fn keep_chat_in(&mut self, ctx: &Context, i: usize, to: PathBuf, new: bool) -> Result<()> {
@@ -392,7 +434,9 @@ impl App {
         };
         let to = moving.to.clone();
         self.keeping = Some(moving);
-        self.notice.clear();
+        if sharers.contains(&self.desk.active) {
+            self.notice.clear();
+        }
         // The changes of earlier replies stay with their files.
         let replies = sharers.iter().flat_map(|&i| &self.desk.sessions[i].history);
         let replies = replies.filter_map(|e| Some(e.changes.as_ref()?.id.clone()));
@@ -464,11 +508,17 @@ impl App {
         from: &Path,
         result: Reply<(PathBuf, loose::Left)>,
     ) {
-        self.keeping = None;
+        let pressed = self.keeping.take().is_some_and(|moving| moving.pressed);
         let (to, left) = match result {
             Ok(done) => done,
             Err(e) => {
-                self.notice = e;
+                let sharers = self.sharers(from);
+                self.notice = match sharers.first() {
+                    Some(&i) if !sharers.contains(&self.desk.active) => {
+                        format!("The files of {} did not move. {e}", self.which(i))
+                    }
+                    _ => e,
+                };
                 return;
             }
         };
@@ -530,7 +580,8 @@ impl App {
         }
         // Pictures are looked up again, where they are now.
         self.stacks = Default::default();
-        if sharers.contains(&self.desk.active)
+        if pressed
+            && sharers.contains(&self.desk.active)
             && !self.covered()
             && ctx.memory(|m| m.focused().is_none())
         {

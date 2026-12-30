@@ -134,6 +134,15 @@ fn send(id: &Value, response: Value) -> Result<()> {
     Ok(())
 }
 
+/// How many calls of one agent may be open. Only the browser and what initd says about itself
+/// answer several.
+fn at_once(server: Server) -> usize {
+    match server {
+        Server::Browser | Server::App => 8,
+        Server::Chat | Server::Code => 1,
+    }
+}
+
 fn initialize(params: &Value, server: Server) -> Value {
     let version = params["protocolVersion"]
         .as_str()
@@ -218,8 +227,10 @@ pub(super) fn run(server: Server) -> Result<()> {
             "tools/call" if initialized => {
                 let mut pending = active.lock().unwrap();
                 let start = || -> Result<_> {
-                    let limit = if server == Server::Browser { 8 } else { 1 };
-                    ensure!(pending.len() < limit, "Another request is waiting");
+                    ensure!(
+                        pending.len() < at_once(server),
+                        "Another request is waiting"
+                    );
                     if server != Server::Browser {
                         let socket = call(&target, params).context("Tool access expired")?;
                         if server == Server::Chat {
@@ -309,6 +320,12 @@ mod tests {
                 ("answer_dialog", "only for the user"),
             ],
         );
+    }
+
+    #[test]
+    fn several_things_can_be_looked_up_at_once() {
+        let servers = [Server::App, Server::Browser, Server::Chat, Server::Code];
+        assert_eq!(servers.map(at_once), [8, 8, 1, 1]);
     }
 
     #[test]

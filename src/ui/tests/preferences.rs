@@ -815,12 +815,14 @@ fn the_updater_waits_for_running_tasks() -> Result<()> {
     // Without the task it starts. There is no such program here.
     app.jobs.clear();
     app.setup.info[1].exe = "/absent/codex".into();
+    app.tell("The Codex update failed.".into(), false);
     let time = ctx.input(|i| i.time);
     let out = settled(&mut app, &ctx, size, time + 0.5);
     click(&mut app, &ctx, size, label_pos(&out, "Run updater"));
     // It may have failed already.
     let started = app.setup.updating[1] || app.setup.update_result[1].is_some();
     assert!(started && app.setup.confirm_update.is_none());
+    assert!(app.notice.is_empty(), "that was the last time");
     Ok(())
 }
 

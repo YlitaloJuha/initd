@@ -74,10 +74,9 @@ fn a_finished_update_says_what_came_of_it() -> Result<()> {
     assert!(app.cheerful());
     // The second one joins the first.
     ends(&mut app, &ctx, Codex, "0.180.0");
-    let text =
-        "Claude is updated to 2.1.9.\nThe Codex updater finished. The version is still 0.180.0.";
+    let text = "Claude is updated to 2.1.9.\nThe Codex updater finished, but the version is still 0.180.0. See Settings → Providers.";
     assert_eq!(app.notice, text);
-    assert!(app.cheerful());
+    assert!(!app.cheerful());
     app.tx
         .send(Message::Updated(Codex, Err("offline".into())))?;
     app.messages(&ctx);
@@ -100,6 +99,28 @@ fn a_finished_update_says_what_came_of_it() -> Result<()> {
     app.dialog = Dialog::Setup;
     ends(&mut app, &ctx, Claude, "2.2.0");
     assert!(app.notice.is_empty() && app.setup.replaced[0].is_none());
+    // A long notice would cut off what comes after it.
+    app.dialog = Dialog::None;
+    app.tell("No room. ".repeat(60), false);
+    ends(&mut app, &ctx, Claude, "2.3.0");
+    assert_eq!(app.notice, "Claude is updated to 2.3.0.");
+    assert!(app.cheerful());
+    Ok(())
+}
+
+#[test]
+fn a_new_try_takes_back_what_the_last_one_said() -> Result<()> {
+    let (_dir, mut app, _) = app()?;
+    app.tell("The Claude update failed.".into(), false);
+    app.untell();
+    assert!(app.notice.is_empty());
+    app.tell("Claude is updated to 2.1.9.".into(), true);
+    assert_eq!(app.notice, "Claude is updated to 2.1.9.");
+    assert!(app.cheerful());
+    // Only its own words.
+    app.notice = "Could not save.".into();
+    app.untell();
+    assert_eq!(app.notice, "Could not save.");
     Ok(())
 }
 
