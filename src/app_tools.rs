@@ -66,6 +66,12 @@ impl Offers {
     pub fn take(&self) -> Vec<Offer> {
         std::mem::take(&mut self.0.lock().unwrap())
     }
+
+    pub fn ask_first(&self, chat: &str) {
+        for offer in self.0.lock().unwrap().iter_mut() {
+            offer.at_once &= offer.chat != chat;
+        }
+    }
 }
 
 /// What one provider process may ask for.
@@ -106,7 +112,7 @@ impl Grant {
             at_once: self.at_once,
         });
         let how = if self.at_once {
-            "initd moves the files there as soon as your reply is done. If the user stops it, or something still runs or waits in this chat, it shows a button for that above the message box instead".to_owned()
+            "initd moves the files there as soon as your reply is done. If the user stops it, or something still runs or waits in this chat, it shows a button for that above the message box instead. It does the same if the user writes something before your reply is done, so call keep_files again after that if the place still fits".to_owned()
         } else {
             format!(
                 "Once your reply is done, initd shows the button “{}” above the message box, which moves the files there. Ask the user to press it",
@@ -352,6 +358,22 @@ mod tests {
             at_once: false,
         };
         assert_eq!(grant.offers.take(), [offer]);
+
+        // A correction in one chat leaves the move of another alone.
+        let calls = ["a", "b"].map(|chat| Grant {
+            chat: chat.into(),
+            at_once: true,
+            ..grant.clone()
+        });
+        for call in &calls {
+            keep(call, shop.to_str().unwrap()).unwrap();
+        }
+        grant.offers.ask_first("a");
+        let left = grant.offers.take();
+        assert_eq!(
+            left.iter().map(|o| o.at_once).collect::<Vec<_>>(),
+            [false, true]
+        );
         assert_eq!(grant.offers.take(), []);
 
         // A folder that is there will do, also through another way to write it.

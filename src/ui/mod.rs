@@ -1562,7 +1562,13 @@ impl App {
             let s = &mut self.desk.sessions[i];
             if let Some(j) = self.jobs.get_mut(&i) {
                 let before = (s.history.len(), s.ledger.records.len());
+                let steering = s.steering.is_some();
                 let ended = ended || j.drain(s, ctx);
+                // The agent may have found a place just before it read the correction.
+                #[cfg(any(windows, target_os = "macos"))]
+                if steering && s.steering.is_none() {
+                    self.places.ask_first(&s.id);
+                }
                 self.setup.sync_auth(j);
                 if ended {
                     chat::reset_activity(ctx, i);

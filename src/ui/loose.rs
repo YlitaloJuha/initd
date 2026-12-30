@@ -26,6 +26,7 @@ impl Places {
     /// The person wrote something after the agent found the place. That may say no, and the agent
     /// cannot take its offer back. If it still fits, it finds the place again.
     pub fn ask_first(&mut self, chat: &str) {
+        self.asked.ask_first(chat);
         if let Some(offer) = self.offers.get_mut(chat) {
             offer.at_once = false;
         }

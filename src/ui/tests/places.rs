@@ -313,21 +313,30 @@ fn a_correction_or_a_new_message_takes_the_automatic_move_back() -> Result<()> {
     let claude = Provider::Claude;
     app.desk.session_mut().order.profiles[0].mode = "bypassPermissions".into();
     let shop = model::normalise(dir.path())?.join("shop");
-    send(&mut app, &ctx, claude, "steer-read")?;
-    ask(&grant, &shop);
-    step(&mut app, &ctx);
-    // The only correction that the stand-in reads.
-    app.desk.session_mut().draft.text = "Use dry run".into();
-    until(&mut app, &ctx, |app| {
-        let job = app.jobs.get(&0);
-        job.is_some_and(|job| job.steer_input(app.desk.session(), None).is_ok())
-    });
-    app.steer_now()?;
-    until(&mut app, &ctx, idle);
-    for _ in 0..3 {
-        step(&mut app, &ctx);
+    // The agent finds the place before the correction, or while that is on its way.
+    for before in [true, false] {
+        send(&mut app, &ctx, claude, "steer-read")?;
+        if before {
+            ask(&grant, &shop);
+            step(&mut app, &ctx);
+        }
+        // The only correction that the stand-in reads.
+        app.desk.session_mut().draft.text = "Use dry run".into();
+        until(&mut app, &ctx, |app| {
+            let job = app.jobs.get(&0);
+            job.is_some_and(|job| job.steer_input(app.desk.session(), None).is_ok())
+        });
+        app.steer_now()?;
+        if !before {
+            ask(&grant, &shop);
+        }
+        until(&mut app, &ctx, idle);
+        for _ in 0..3 {
+            step(&mut app, &ctx);
+        }
+        assert!(!app.desk.session().paused && !app.places.is_empty());
+        assert!(app.keeping.is_none() && from.exists(), "{before}");
     }
-    assert!(!app.desk.session().paused && app.keeping.is_none());
 
     // The same for a message that is sent while something open holds the move back.
     ask(&grant, &shop);
@@ -340,6 +349,12 @@ fn a_correction_or_a_new_message_takes_the_automatic_move_back() -> Result<()> {
         step(&mut app, &ctx);
     }
     assert!(app.keeping.is_none() && from.exists() && !shop.exists());
+
+    // The agent has read all that and finds the place again.
+    ask(&grant, &shop);
+    step(&mut app, &ctx);
+    wait_while(&mut app, &ctx, |app| app.keeping.is_some());
+    assert_eq!((at(&app, 0), app.notice.as_str()), (&*shop, ""));
     Ok(())
 }
 
