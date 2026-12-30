@@ -443,6 +443,7 @@ impl App {
                                 .shrink(4.),
                         );
                     }
+                    self.progress(ui);
                     let ex = &self.explorer[&self.desk.active];
                     let doc = ex
                         .active

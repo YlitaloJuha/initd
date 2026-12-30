@@ -260,8 +260,6 @@ pub(super) struct View {
     stop: Arc<AtomicBool>,
     /// Where the keyboard was before the question that a change came from.
     asker: Option<egui::Id>,
-    /// The last notice of this page, which a second one joins.
-    told: String,
     /// Counts the changes of the lists, so that rows are only sorted when something changed.
     version: u64,
     pairs: [HashMap<usize, (usize, String)>; 2],
@@ -317,6 +315,20 @@ impl View {
 
     pub(super) fn changing(&self) -> bool {
         BOTH.into_iter().any(|p| self.changes(p))
+    }
+
+    /// What is being changed right now, for the bar at the bottom.
+    pub(super) fn under_way(&self, p: Provider) -> Option<String> {
+        let (change, item) = self.sides[p as usize].changing.as_ref()?;
+        let doing = match change {
+            Change::Install => "Installing",
+            Change::Remove => "Removing",
+            Change::TurnOn => "Turning on",
+            Change::TurnOff => "Turning off",
+            Change::Update => "Updating",
+        };
+        let name = chrome::short(item.read.plugin.title(), 24);
+        Some(format!("{doing} {name}…"))
     }
 
     pub(super) fn changes(&self, p: Provider) -> bool {
@@ -1099,14 +1111,7 @@ impl App {
                     if !shown {
                         let (Ok(text) | Err(text)) = &result;
                         let text = format!("{title} · {} · {text}", p.name());
-                        // Both CLIs can finish while the page is closed.
-                        let told = &mut self.plugins.told;
-                        *told = if !told.is_empty() && self.notice == *told {
-                            format!("{told}\n{text}")
-                        } else {
-                            text
-                        };
-                        self.notice = told.clone();
+                        self.tell(text, result.is_ok());
                     }
                     // The row already shows what went as expected.
                     if result != Ok(done(change).into()) {

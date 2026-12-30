@@ -524,6 +524,100 @@ pub(super) fn toggle(ui: &mut Ui, icon: Icon, name: &str, active: bool) -> Respo
     selectable(resp, active, text)
 }
 
+/// The model with its reasoning and Fast, such as `Opus 5.6 · High`.
+fn choice(profile: &model::Profile, info: &Installation, unset: &str) -> String {
+    let known = info.models.iter().find(|m| m.id == profile.model);
+    let mut text = match known {
+        Some(m) => m.name.clone(),
+        None if profile.model.is_empty() => unset.to_owned(),
+        None => profile.model.clone(),
+    };
+    if !profile.effort.is_empty() {
+        text = format!("{text} · {}", model::effort_name(&profile.effort));
+    }
+    if profile.fast {
+        text += " · Fast";
+    }
+    text
+}
+
+/// What new chats start with for this provider, at the foot of its choices. Returns whether it
+/// was set or cleared.
+fn default_button(
+    ui: &mut Ui,
+    rect: Rect,
+    p: Provider,
+    profile: &model::Profile,
+    default: &mut Option<model::Profile>,
+    info: &Installation,
+) -> bool {
+    let c = colors();
+    ui.painter()
+        .hline(rect.x_range(), rect.top(), Stroke::new(1_f32, c.edge));
+    let r = rect.shrink(4.);
+    let resp = ui.interact(r, ui.id().with(("model default", p)), Sense::click());
+    let set = default.as_ref().is_some_and(|d| d.same_choice(profile));
+    choice_background(ui, r, &resp, set, Color32::TRANSPARENT);
+    let hot = resp.hovered() || resp.has_focus();
+    let ink = if set || hot { c.fg } else { c.muted };
+    let gone = default.as_ref().is_some_and(|d| {
+        let model = info.models.iter().find(|m| m.id == d.model);
+        !d.model.is_empty() && !info.models.is_empty() && model.is_none()
+    });
+    let now = default.as_ref().map(|d| choice(d, info, "CLI default"));
+    let title = if set {
+        "Default for new chats"
+    } else {
+        "Set as default"
+    };
+    let detail = match &now {
+        _ if set => "Click to clear".to_owned(),
+        Some(now) if gone => format!("{now} is gone"),
+        Some(now) => format!("Now {now}"),
+        None => "New chats copy this one".to_owned(),
+    };
+    let mut text = r.shrink2(vec2(8., 0.));
+    if set {
+        let center = egui::pos2(text.left() + 6., text.center().y);
+        Icon::Check.draw(ui.painter(), center, 14., c.accent);
+        text.min.x += 20.;
+    }
+    let font = |size| FontId::proportional(size);
+    // A low window has no room for the second line, and the tip says the same.
+    if r.height() > 36. {
+        let (top, bottom) = text.split_top_bottom_at_fraction(0.5);
+        let ink_below = if gone && !set { c.warn } else { c.muted };
+        chrome::line(
+            ui.painter(),
+            top.translate(vec2(0., 2.)),
+            title,
+            font(13.),
+            ink,
+        );
+        let bottom = bottom.translate(vec2(0., -2.));
+        chrome::line(ui.painter(), bottom, &detail, font(11.5), ink_below);
+    } else {
+        chrome::line(ui.painter(), text, title, font(13.), ink);
+    }
+    let tip = if set {
+        format!(
+            "New chats and @{} in them start with this.\nClick to clear it.",
+            p.name()
+        )
+    } else {
+        let chosen = choice(profile, info, "CLI default");
+        let name = p.name();
+        format!("Start new chats and @{name} in them with {chosen}.\n{detail}.")
+    };
+    let clicked = selectable(resp, set, &format!("{title} · {}", p.name()))
+        .tip(tip)
+        .clicked();
+    if clicked {
+        *default = (!set).then(|| profile.as_default(p));
+    }
+    clicked
+}
+
 #[derive(Default, Clone)]
 struct Filter {
     query: String,
@@ -535,6 +629,7 @@ pub(super) struct Picker<'a> {
     pub folders: &'a [PathBuf],
     pub info: &'a [Installation; 2],
     pub stars: &'a mut [BTreeSet<String>; 2],
+    pub defaults: &'a mut [Option<model::Profile>; 2],
     pub freehand_models: &'a mut [BTreeSet<String>; 2],
     pub dialog: &'a mut Dialog,
     pub edit_macro: &'a mut Option<Provider>,
@@ -543,27 +638,8 @@ impl Picker<'_> {
     pub fn show(&mut self, ui: &mut Ui, available: f32) -> bool {
         let caption = {
             let p = self.order.primary();
-            let prof = &self.order.profiles[p as usize];
-            let name = self.info[p as usize]
-                .models
-                .iter()
-                .find(|m| m.id == prof.model)
-                .map_or_else(
-                    || {
-                        if prof.model.is_empty() {
-                            p.name()
-                        } else {
-                            &prof.model
-                        }
-                    },
-                    |m| m.name.as_str(),
-                );
-            let effort = if prof.effort.is_empty() {
-                String::new()
-            } else {
-                format!(" · {}", model::effort_name(&prof.effort))
-            };
-            format!("{name}{effort}{}", if prof.fast { " · Fast" } else { "" })
+            let i = p as usize;
+            choice(&self.order.profiles[i], &self.info[i], p.name())
         };
         let mut name = caption.clone();
         let font = FontId::proportional(13.5);
@@ -687,6 +763,9 @@ impl Picker<'_> {
                             }
                         }
                     });
+                let height = if h < 220. { 34. } else { 50. };
+                let default = right.with_min_y(right.bottom() - height);
+                let right = right.with_max_y(default.top());
                 let mut efforts = pane(ui, "reasoning", list_area(right));
                 ScrollArea::vertical()
                     .id_salt(("effort", p, &profile.model))
@@ -699,6 +778,7 @@ impl Picker<'_> {
                             info.models.iter().find(|m| m.id == profile.model),
                         );
                     });
+                changed |= default_button(ui, default, p, profile, &mut self.defaults[i], info);
                 let foot = area.with_min_y(body.bottom()).shrink2(vec2(8., 0.));
                 changed |= self.controls(ui, foot, p);
             });

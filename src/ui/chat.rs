@@ -586,6 +586,7 @@ impl App {
                                 },
                                 info: &self.setup.info,
                                 stars: &mut self.desk.favorite_models,
+                                defaults: &mut self.desk.defaults,
                                 freehand_models: &mut self.desk.freehand_models,
                                 dialog: &mut self.dialog,
                                 edit_macro: &mut edit_macro,

@@ -33,6 +33,7 @@ mod paint;
 mod panels;
 mod plugins;
 mod preferences;
+mod progress;
 mod prompt_preview;
 mod provider_status;
 mod providers;
@@ -238,6 +239,8 @@ struct Setup {
     updating: [bool; 2],
     confirm_update: Option<Provider>,
     update_result: [Option<Reply<String>>; 2],
+    /// The version before an update that is not looked at yet.
+    replaced: [Option<String>; 2],
     next_poll: Instant,
     feed_busy: [bool; 2],
     versions: [VersionCheck; 2],
@@ -271,6 +274,7 @@ impl Default for Setup {
             updating: [false; 2],
             confirm_update: None,
             update_result: Default::default(),
+            replaced: Default::default(),
             next_poll: Instant::now(),
             feed_busy: [false; 2],
             versions: Default::default(),
@@ -433,6 +437,7 @@ pub struct App {
     stacks: stacks::Stacks,
     chat_find: Option<transcript::Find>,
     notice: String,
+    told: progress::Told,
     /// Where the main chat's composer was drawn this frame, for the notice
     /// popover. Empty while the composer is hidden.
     composer_area: Option<egui::Rect>,
@@ -540,6 +545,7 @@ impl App {
             stacks: Default::default(),
             chat_find: None,
             notice: String::new(),
+            told: Default::default(),
             composer_area: None,
             save_at: None,
             tick: 0,
@@ -876,9 +882,11 @@ impl App {
                         ..Default::default()
                     });
                     self.set_provider(ctx, p, info);
+                    self.updated(p);
                 }
                 Message::Updated(p, res) => {
-                    self.setup.updating[p as usize] = false;
+                    let i = p as usize;
+                    self.setup.updating[i] = false;
                     let result = res.map(|msg| {
                         if msg.is_empty() {
                             "Update finished.".into()
@@ -886,19 +894,16 @@ impl App {
                             msg
                         }
                     });
-                    if self.dialog != Dialog::Setup {
-                        self.notice = match &result {
-                            Ok(_) => format!(
-                                "{} updater finished. Checking the installed version…",
-                                p.name()
-                            ),
-                            Err(_) => format!(
-                                "{} update failed. See Settings → Providers for details.",
-                                p.name()
-                            ),
-                        };
+                    if result.is_ok() {
+                        self.setup.replaced[i] = Some(self.setup.info[i].version.clone());
+                    } else if self.dialog != Dialog::Setup {
+                        let name = p.name();
+                        let text = format!(
+                            "The {name} update failed. See Settings → Providers for details."
+                        );
+                        self.tell(text, false);
                     }
-                    self.setup.update_result[p as usize] = Some(result);
+                    self.setup.update_result[i] = Some(result);
                     self.inspect(p, true, ctx);
                     self.check_versions(p, ctx);
                 }

@@ -18,6 +18,7 @@ mod commit_files;
 mod commits;
 mod compose;
 mod context;
+mod defaults;
 mod dialogs;
 mod diff_comments;
 mod emoji;
@@ -43,6 +44,7 @@ mod pages;
 #[cfg(unix)]
 mod plugins;
 mod preferences;
+mod progress;
 #[cfg(target_os = "macos")]
 mod project_commands;
 mod prompt_preview;

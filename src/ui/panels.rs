@@ -193,6 +193,7 @@ impl App {
         };
         let width = room.clamp(200., 620.);
         let text: String = self.notice.chars().take(500).collect();
+        let good = self.cheerful();
         let mut dismiss = false;
         egui::Area::new(egui::Id::new("notice"))
             .order(egui::Order::Foreground)
@@ -211,9 +212,17 @@ impl App {
                     .inner_margin(margin)
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
+                            if good {
+                                let (r, _) = ui.allocate_exact_size(
+                                    egui::vec2(16., 20.),
+                                    egui::Sense::hover(),
+                                );
+                                Icon::Check.draw(ui.painter(), r.center(), 15., colors().accent);
+                            }
                             ui.scope(|ui| {
-                                ui.set_max_width(width - 44.);
-                                let text = RichText::new(text).color(colors().warn);
+                                ui.set_max_width(width - if good { 68. } else { 44. });
+                                let ink = if good { colors().fg } else { colors().warn };
+                                let text = RichText::new(text).color(ink);
                                 ui.add(egui::Label::new(text).wrap());
                             });
                             let size = egui::vec2(20., 20.);

@@ -104,6 +104,19 @@ impl Profile {
             project_rules: vec![],
         }
     }
+    /// What new chats take over from here: the model, its reasoning and Fast. Permissions, a
+    /// macro and the rest belong to one chat.
+    pub fn as_default(&self, p: Provider) -> Self {
+        Self {
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            fast: self.fast,
+            ..Self::new(p)
+        }
+    }
+    pub fn same_choice(&self, other: &Self) -> bool {
+        (&self.model, &self.effort, self.fast) == (&other.model, &other.effort, other.fast)
+    }
     pub fn includes_project(&self, folders: &[PathBuf]) -> bool {
         !folders.is_empty()
             && self.project_rules == folders
