@@ -358,6 +358,35 @@ fn a_correction_or_a_new_message_takes_the_automatic_move_back() -> Result<()> {
     Ok(())
 }
 
+/// So may an answer to a question of the agent.
+#[test]
+fn an_answer_takes_the_automatic_move_back() -> Result<()> {
+    let (_f, dir, mut app, ctx) = stand_in()?;
+    ctx.enable_accesskit();
+    let (from, mut grant) = chat(&mut app, &ctx)?;
+    grant.at_once = true;
+    app.desk.session_mut().order.profiles[0].mode = "bypassPermissions".into();
+    let shop = model::normalise(dir.path())?.join("shop");
+    send(&mut app, &ctx, Provider::Claude, "question")?;
+    ask(&grant, &shop);
+    step(&mut app, &ctx);
+    until(&mut app, &ctx, |app| {
+        app.jobs.get(&0).is_some_and(Job::waiting_on_user)
+    });
+    settled(&mut app, &ctx, SIZE, 1.);
+    let mut out = settled(&mut app, &ctx, SIZE, 2.);
+    for button in ["Src", "Tests", "Send answers"] {
+        out = click(&mut app, &ctx, SIZE, label_pos(&out, button));
+    }
+    until(&mut app, &ctx, idle);
+    for _ in 0..3 {
+        step(&mut app, &ctx);
+    }
+    assert!(!app.desk.session().paused && !app.places.is_empty());
+    assert!(app.keeping.is_none() && from.exists() && !shop.exists());
+    Ok(())
+}
+
 /// The person read a path. The files go there or nowhere.
 #[cfg(unix)]
 #[test]

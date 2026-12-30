@@ -23,7 +23,7 @@ pub(super) struct Places {
 
 #[cfg(any(windows, target_os = "macos"))]
 impl Places {
-    /// The person wrote something after the agent found the place. That may say no, and the agent
+    /// The person wrote or answered something after the agent found the place. That may say no, and the agent
     /// cannot take its offer back. If it still fits, it finds the place again.
     pub fn ask_first(&mut self, chat: &str) {
         self.asked.ask_first(chat);

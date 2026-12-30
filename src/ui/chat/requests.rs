@@ -458,6 +458,9 @@ impl App {
                         hints::badge(ctx, at, "J");
                     }
                     if let Some(answer) = shown.inner {
+                        // Before it is sent. The agent may find a place because of it.
+                        #[cfg(any(windows, target_os = "macos"))]
+                        self.places.ask_first(&self.desk.sessions[idx].id);
                         requests.pop_front().unwrap().respond(answer);
                         // initd's own questions are read in the next frame.
                         ctx.request_repaint();
