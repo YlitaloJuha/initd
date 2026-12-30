@@ -104,7 +104,7 @@ fn a_default_is_cleared_with_the_same_button_and_a_lost_model_is_named() -> Resu
     label_pos(&out, "Now opus · High · Fast");
     app.setup.info[0].models = models[1..].to_vec();
     let out = settled(&mut app, &ctx, SIZE, 12.);
-    label_pos(&out, "opus · High · Fast is gone");
+    label_pos(&out, "Gone: opus · High · Fast");
     // The model may stay while its level or Fast goes. New chats could not send then.
     app.desk.session_mut().order.profiles[0].fast = true;
     for (gone, time) in [("level", 12.5), ("fast", 13.)] {
@@ -116,7 +116,7 @@ fn a_default_is_cleared_with_the_same_button_and_a_lost_model_is_named() -> Resu
         }
         let out = settled(&mut app, &ctx, SIZE, time);
         label_pos(&out, "Default for new chats");
-        assert!(mentions(&out, " is gone"), "{gone}");
+        assert!(mentions(&out, "Gone: Opus"), "{gone}");
     }
     app.setup.info[0].models = models;
     app.desk.session_mut().order.profiles[0].fast = false;

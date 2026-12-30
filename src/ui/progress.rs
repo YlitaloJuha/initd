@@ -82,13 +82,17 @@ impl App {
     /// Says that something is done which the person may have looked away from.
     pub(super) fn tell(&mut self, text: String, good: bool) {
         let told = &mut self.told;
+        let on_show = !told.text.is_empty() && self.notice == told.text;
         // Longer than this it would be cut off, with the new line at its end.
         let fits = told.text.chars().count() + text.chars().count() < 500;
-        *told = if !told.text.is_empty() && self.notice == told.text && fits {
+        *told = if on_show && fits {
             Told {
                 text: format!("{}\n{text}", told.text),
                 good: good && told.good,
             }
+        } else if on_show && good && !told.good {
+            // Good news does not push away what went wrong.
+            return;
         } else {
             Told { text, good }
         };

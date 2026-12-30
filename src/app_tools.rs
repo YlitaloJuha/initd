@@ -22,7 +22,7 @@ const MANUAL: [&str; 5] = [
 ];
 /// Enough for the few lines that matter, and little enough to read on every question.
 const ANSWER: usize = 7000;
-const LINE: usize = 1600;
+const LINE: usize = 1700;
 
 pub(crate) const INSTRUCTIONS: &str = "Tools of the initd app that you run in. Call initd_help before you explain the app or say that it cannot do something. Use keep_files when a chat without a folder should get one.";
 
@@ -106,7 +106,7 @@ impl Grant {
             at_once: self.at_once,
         });
         let how = if self.at_once {
-            "initd moves the files there as soon as your reply is done".to_owned()
+            "initd moves the files there as soon as your reply is done. If the user stops it, or something still runs or waits in this chat, it shows a button for that above the message box instead".to_owned()
         } else {
             format!(
                 "Once your reply is done, initd shows the button “{}” above the message box, which moves the files there. Ask the user to press it",
@@ -160,15 +160,15 @@ fn place(folder: &str, from: &Path) -> Result<PathBuf> {
         !name.chars().any(|c| c == '\t' || crate::text::hidden(c)),
         "The path has characters that do not show"
     );
-    ensure!(
-        !to.starts_with(from) && !from.starts_with(&to),
-        "Choose a folder outside of the temporary one"
-    );
     let home = std::env::home_dir().and_then(|home| crate::model::normalise(&home).ok());
     ensure!(
         to.parent().is_some() && home.as_deref() != Some(&to),
         "Give the project a folder of its own, for example {}",
         to.join("my-project").display()
+    );
+    ensure!(
+        !to.starts_with(from) && !from.starts_with(&to),
+        "Choose a folder outside of the temporary one"
     );
     if to.exists() {
         // The disk knows whether Readme.md and README.md are the same.
@@ -450,6 +450,11 @@ mod tests {
         }
         assert_eq!(ask(json!("How does initd do?")), GUIDE);
         assert!(ask(json!("xylophone")).ends_with(GUIDE));
+        let mut lines = MANUAL.iter().flat_map(|page| page.lines());
+        assert!(
+            lines.all(|line| line.len() <= LINE),
+            "a line would be cut off"
+        );
         assert!(grant.answer(&json!({"name":"other"})).is_err());
     }
 

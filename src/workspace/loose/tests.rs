@@ -52,6 +52,44 @@ fn a_folder_that_cannot_be_read_again_may_have_originals() -> Result<()> {
     Ok(())
 }
 
+/// Windows keeps the folder while a program works in it. The CLI may end a moment after its reply.
+#[cfg(windows)]
+#[test]
+fn a_program_that_is_about_to_end_only_delays_the_move() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let root = normalise(home.path())?;
+    let to = root.join("shop");
+    fs::create_dir(&to)?;
+    let sits = |dir: &Path, seconds: &str| -> Result<_> {
+        let mut ping = std::process::Command::new("ping");
+        ping.args(["-n", seconds, "127.0.0.1"]).current_dir(dir);
+        let mut ping = ping.stdout(std::process::Stdio::piped()).spawn()?;
+        // Its first word says that it is at home there.
+        let out = ping.stdout.as_mut().context("No output")?;
+        io::Read::read_exact(out, &mut [0])?;
+        Ok(ping)
+    };
+    let dir = filled(home.path())?;
+    let mut program = sits(&dir, "2")?;
+    keep(&dir, &to)?;
+    assert!(!dir.exists() && to.join("notes.md").exists());
+    program.wait()?;
+    // One that stays keeps its folder, and everything goes back there.
+    let dir = filled(home.path())?;
+    let other = root.join("other");
+    fs::create_dir(&other)?;
+    let mut program = sits(&dir, "60")?;
+    let error = keep(&dir, &other).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("changed during the move"),
+        "{error:#}"
+    );
+    assert!(dir.join("notes.md").exists() && names(&other)?.is_empty());
+    program.kill()?;
+    program.wait()?;
+    Ok(())
+}
+
 #[test]
 fn a_folder_with_files_is_never_discarded() -> Result<()> {
     let home = tempfile::tempdir()?;

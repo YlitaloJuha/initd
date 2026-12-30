@@ -335,6 +335,22 @@ impl App {
             let mut chats = sessions.iter().filter(|s| s.id == *id);
             chats.any(|s| s.folders.contains(&offer.from))
         });
+        for offer in self.places.offers.values_mut() {
+            let i = sessions.iter().position(|s| s.id == offer.chat).unwrap();
+            if self.jobs.contains_key(&i) {
+                continue;
+            }
+            // The reply is done. Now or never without a press: Stop means stop, a message that
+            // waits may say no, and work in the background can go on for days. A stricter mode
+            // counts too, also when it was chosen during the reply.
+            let s = &sessions[i];
+            let put_away = ctx.data(|d| d.get_temp(later(&s.id)).unwrap_or(false));
+            offer.at_once &= !s.paused
+                && s.queue.is_empty()
+                && !s.background.contains(&true)
+                && !put_away
+                && s.order.profiles[offer.who as usize].unrestricted();
+        }
         // Someone may be drawing on a picture from there.
         if self.keeping.is_some() || self.covered() {
             return;
@@ -356,11 +372,6 @@ impl App {
             let offer = self.places.offers.get_mut(&s.id).unwrap();
             // Only once. After that the person decides.
             offer.at_once = false;
-            // Stop means stop. A stricter mode counts at once, also when it was chosen during
-            // the reply.
-            if s.paused || !s.order.profiles[offer.who as usize].unrestricted() {
-                return;
-            }
             let to = offer.to.clone();
             let moves = still_there(&to).and_then(|new| self.keep_chat_in(ctx, i, to, new));
             if let Err(e) = moves {
@@ -405,8 +416,13 @@ impl App {
             "A Git worktree was made from this folder. Merge and remove it first."
         );
         let sharers = self.sharers(&from);
-        for &i in &sharers {
-            self.can_move(i)?;
+        for &k in &sharers {
+            let can = self.can_move(k);
+            if k == i {
+                can?;
+            } else if let Err(e) = can {
+                bail!("{} works in this folder too. {e}", self.which(k));
+            }
         }
         let mut made = false;
         if new {
@@ -434,6 +450,10 @@ impl App {
         };
         let to = moving.to.clone();
         self.keeping = Some(moving);
+        // Someone who still thinks up the next message sits in the old folder.
+        for &k in &sharers {
+            self.desk.sessions[k].suggestion = None;
+        }
         if sharers.contains(&self.desk.active) {
             self.notice.clear();
         }

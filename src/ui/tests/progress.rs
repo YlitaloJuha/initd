@@ -101,10 +101,19 @@ fn a_finished_update_says_what_came_of_it() -> Result<()> {
     assert!(app.notice.is_empty() && app.setup.replaced[0].is_none());
     // A long notice would cut off what comes after it.
     app.dialog = Dialog::None;
-    app.tell("No room. ".repeat(60), false);
+    app.tell("No room. ".repeat(60), true);
     ends(&mut app, &ctx, Claude, "2.3.0");
     assert_eq!(app.notice, "Claude is updated to 2.3.0.");
     assert!(app.cheerful());
+    // What went wrong stays, whatever went well after it.
+    let wrong = "It failed. ".repeat(60);
+    app.tell(wrong.clone(), false);
+    assert_eq!(app.notice, wrong);
+    ends(&mut app, &ctx, Claude, "2.4.0");
+    assert_eq!(app.notice, wrong);
+    assert!(!app.cheerful());
+    app.tell("The Codex update failed.".into(), false);
+    assert_eq!(app.notice, "The Codex update failed.");
     Ok(())
 }
 

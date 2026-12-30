@@ -89,6 +89,7 @@ fn a_place_from_an_agent_waits_for_one_press() -> Result<()> {
 #[test]
 fn a_mode_that_never_asks_moves_the_files_after_the_reply() -> Result<()> {
     let (_f, dir, mut app, ctx) = stand_in()?;
+    ctx.enable_accesskit();
     let (from, mut grant) = chat(&mut app, &ctx)?;
     let root = model::normalise(dir.path())?;
     grant.at_once = true;
@@ -117,16 +118,38 @@ fn a_mode_that_never_asks_moves_the_files_after_the_reply() -> Result<()> {
     assert!(app.keeping.is_none() && !shop.exists() && app.notice.is_empty());
     let out = settled(&mut app, &ctx, SIZE, 1.);
     assert!(shows(&out, "Keep in shop"));
-
-    // Nor behind something open, or while another chat in the folder still has work.
+    // A message that waits may say no. The agent cannot take its offer back.
     app.desk.session_mut().paused = false;
-    app.desk.new_session(true);
-    app.desk.active = 0;
-    let waiting = model::Pending::plain(app.desk.session().order.clone(), "Later");
-    app.desk.sessions[1].queue.push_back(waiting);
+    let waiting = model::Pending::plain(app.desk.session().order.clone(), "Leave them here");
+    app.desk.session_mut().queue.push_back(waiting.clone());
     ask(&grant, &shop);
     step(&mut app, &ctx);
+    until(&mut app, &ctx, idle);
+    for _ in 0..3 {
+        step(&mut app, &ctx);
+    }
+    assert!(app.keeping.is_none() && !shop.exists());
+
+    // Nor behind something open, or while another chat in the folder still has work.
+    app.desk.new_session(true);
+    app.desk.active = 0;
+    app.desk.sessions[1].queue.push_back(waiting);
+    app.desk.sessions[1].paused = true;
+    ask(&grant, &shop);
+    step(&mut app, &ctx);
+    assert!(app.notice.is_empty(), "it waits without a word");
+    let out = settled(&mut app, &ctx, SIZE, 2.);
+    let out = click(&mut app, &ctx, SIZE, button_pos(&out, "Keep in shop"));
+    let why = "works in this folder too. Finish active work";
+    assert!(app.notice.contains(why), "{}", app.notice);
+    // × means that they stay, also once the other chat is done.
+    click(&mut app, &ctx, SIZE, button_pos(&out, "Later"));
+    step(&mut app, &ctx);
     app.desk.sessions[1].queue.clear();
+    step(&mut app, &ctx);
+    assert!(app.keeping.is_none());
+    ask(&grant, &shop);
+    app.desk.sessions[1].suggestion = Some((Provider::Claude, Default::default()));
     app.dialog = Dialog::Setup;
     step(&mut app, &ctx);
     assert!(app.keeping.is_none());
@@ -138,7 +161,7 @@ fn a_mode_that_never_asks_moves_the_files_after_the_reply() -> Result<()> {
         ctx.memory_mut(|m| m.surrender_focus(id));
     }
     step(&mut app, &ctx);
-    assert!(app.keeping.is_some());
+    assert!(app.keeping.is_some() && app.desk.sessions[1].suggestion.is_none());
     wait_while(&mut app, &ctx, |app| app.keeping.is_some());
     assert!(app.hide_chat && !app.focus_prompt);
     assert_eq!(at(&app, 1), shop);
@@ -224,8 +247,10 @@ fn ask_anyway(grant: &Grant, to: &Path) {
 fn background_work_holds_the_move_up_and_the_row_says_so() -> Result<()> {
     let (_f, dir, mut app, ctx) = stand_in()?;
     ctx.enable_accesskit();
-    let (from, grant) = chat(&mut app, &ctx)?;
+    let (from, mut grant) = chat(&mut app, &ctx)?;
     let claude = Provider::Claude;
+    grant.at_once = true;
+    app.desk.session_mut().order.profiles[0].mode = "bypassPermissions".into();
     send(&mut app, &ctx, claude, "bg-server")?;
     let shop = model::normalise(dir.path())?.join("shop");
     ask(&grant, &shop);
@@ -235,18 +260,24 @@ fn background_work_holds_the_move_up_and_the_row_says_so() -> Result<()> {
     until(&mut app, &ctx, |app| {
         app.jobs.is_empty() && !app.background_jobs.is_empty()
     });
+    step(&mut app, &ctx);
     let out = settled(&mut app, &ctx, SIZE, 10.);
     assert!(shows(&out, "Keep in shop") && mentions(&out, "Finish active work"));
     app.background_jobs[&(0, claude)].stop();
     until(&mut app, &ctx, idle);
+    // Also where nothing asks, because this may be days later.
+    for _ in 0..3 {
+        step(&mut app, &ctx);
+    }
+    assert!(app.keeping.is_none() && from.exists());
     app.notice.clear();
     let out = settled(&mut app, &ctx, SIZE, 20.);
     assert!(!mentions(&out, "Finish active work"));
     click(&mut app, &ctx, SIZE, button_pos(&out, "Keep in shop"));
     wait_while(&mut app, &ctx, |app| app.keeping.is_some());
     assert!(!from.exists() && at(&app, 0) == shop, "{}", app.notice);
-    // This was a press, so the next message can follow.
-    assert!(app.focus_prompt);
+    // This was a press, so the next message can follow. The field may have it already.
+    assert!(app.focus_prompt || ctx.memory(|m| m.focused()).is_some());
     Ok(())
 }
 

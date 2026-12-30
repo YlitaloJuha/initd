@@ -570,7 +570,7 @@ fn default_button(
         "Set as default"
     };
     let detail = match &now {
-        Some(now) if gone => format!("{now} is gone"),
+        Some(now) if gone => format!("Gone: {now}"),
         _ if set => "Click to clear".to_owned(),
         Some(now) => format!("Now {now}"),
         None if profile.fast => "New chats leave out Fast".to_owned(),
@@ -599,8 +599,11 @@ fn default_button(
     } else {
         chrome::line(ui.painter(), text, title, font(13.), c.fg);
     }
-    let tip = if set && gone {
-        format!("{detail}, so new chats cannot send with it.\nClick to clear it.")
+    let tip = if let Some(now) = &now
+        && set
+        && gone
+    {
+        format!("{now} is no longer offered, so new chats cannot send with it.\nClick to clear it.")
     } else if set {
         format!(
             "New chats and @{} in them start with this.\nClick to clear it.",
@@ -609,7 +612,11 @@ fn default_button(
     } else {
         let chosen = choice(profile, info, "CLI default");
         let name = p.name();
-        format!("Start new chats and @{name} in them with {chosen}.\n{detail}.")
+        let detail = match &now {
+            None => format!("Without a default, {}.", detail.replacen("New", "new", 1)),
+            Some(_) => format!("{detail}."),
+        };
+        format!("Start new chats and @{name} in them with {chosen}.\n{detail}")
     };
     let clicked = selectable(resp, set, &format!("{title} · {}", p.name()))
         .tip(tip)

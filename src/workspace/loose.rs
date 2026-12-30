@@ -128,7 +128,7 @@ fn move_entries(from: &Path, to: &Path, moved: &mut Vec<OsString>) -> Result<Lef
                 Err(e) if e.kind() == io::ErrorKind::CrossesDevices && moved.is_empty() => {
                     cross::across(from, to, &names)?;
                     // Everything has its place by now, whatever stays behind.
-                    return Ok(match fs::remove_dir(from) {
+                    return Ok(match remove_empty(from) {
                         Ok(()) => Some(vec![]),
                         Err(_) => left(from),
                     });
@@ -138,8 +138,26 @@ fn move_entries(from: &Path, to: &Path, moved: &mut Vec<OsString>) -> Result<Lef
             }
         }
     }
-    fs::remove_dir(from).context("The temporary folder changed during the move.")?;
+    remove_empty(from).context("The temporary folder changed during the move.")?;
     Ok(Some(vec![]))
+}
+
+/// Windows keeps a folder as long as a program works in it, and the CLI may need a moment to end.
+fn remove_empty(dir: &Path) -> io::Result<()> {
+    const SHARING_VIOLATION: i32 = 32;
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match fs::remove_dir(dir) {
+            Err(e)
+                if cfg!(windows)
+                    && e.raw_os_error() == Some(SHARING_VIOLATION)
+                    && std::time::Instant::now() < end =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
 }
 
 fn left(from: &Path) -> Left {
