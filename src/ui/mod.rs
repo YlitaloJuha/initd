@@ -1140,6 +1140,8 @@ impl App {
         } else {
             self.notice.clear();
             self.focus_prompt = true;
+            #[cfg(any(windows, target_os = "macos"))]
+            self.places.ask_first(&self.desk.sessions[i].id);
         }
         result
     }
@@ -1751,6 +1753,8 @@ impl App {
                 Job::hold(prepared, ctx.clone(), Some(Box::new(pending)))
             };
             self.jobs.insert(i, job);
+            #[cfg(any(windows, target_os = "macos"))]
+            self.places.ask_first(&self.desk.sessions[i].id);
             self.start_save(ctx);
             ctx.request_repaint();
         }

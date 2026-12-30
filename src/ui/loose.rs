@@ -21,8 +21,17 @@ pub(super) struct Places {
     offers: HashMap<String, crate::app_tools::Offer>,
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos"))]
 impl Places {
+    /// The person wrote something after the agent found the place. That may say no, and the agent
+    /// cannot take its offer back. If it still fits, it finds the place again.
+    pub fn ask_first(&mut self, chat: &str) {
+        if let Some(offer) = self.offers.get_mut(chat) {
+            offer.at_once = false;
+        }
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
     pub fn is_empty(&self) -> bool {
         self.offers.is_empty()
     }
@@ -344,10 +353,12 @@ impl App {
             // waits may say no, and work in the background can go on for days. A stricter mode
             // counts too, also when it was chosen during the reply.
             let s = &sessions[i];
+            let jobs = model::BOTH.map(|p| self.background_jobs.get(&(i, p)));
+            let mut sides = jobs.iter().flatten().flat_map(|job| &job.sides);
             let put_away = ctx.data(|d| d.get_temp(later(&s.id)).unwrap_or(false));
             offer.at_once &= !s.paused
                 && s.queue.is_empty()
-                && !s.background.contains(&true)
+                && sides.all(|side| side.targets.is_empty())
                 && !put_away
                 && s.order.profiles[offer.who as usize].unrestricted();
         }

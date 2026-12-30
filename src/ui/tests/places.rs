@@ -281,6 +281,68 @@ fn background_work_holds_the_move_up_and_the_row_says_so() -> Result<()> {
     Ok(())
 }
 
+/// Something that ran in the background and is done by the end of the reply holds nothing up.
+/// Claude only stays a moment longer to hear about it.
+#[test]
+fn work_that_ended_during_the_reply_does_not_ask() -> Result<()> {
+    let (_f, dir, mut app, ctx) = stand_in()?;
+    let (_, mut grant) = chat(&mut app, &ctx)?;
+    grant.at_once = true;
+    app.desk.session_mut().order.profiles[0].mode = "bypassPermissions".into();
+    send(&mut app, &ctx, Provider::Claude, "bg-early")?;
+    let shop = model::normalise(dir.path())?.join("shop");
+    ask(&grant, &shop);
+    until(&mut app, &ctx, |app| app.jobs.is_empty());
+    step(&mut app, &ctx);
+    let end = Instant::now() + Duration::from_secs(60);
+    while app.keeping.is_none() && Instant::now() < end {
+        step(&mut app, &ctx);
+        thread::sleep(Duration::from_millis(5));
+    }
+    wait_while(&mut app, &ctx, |app| app.keeping.is_some());
+    assert_eq!((at(&app, 0), app.notice.as_str()), (&*shop, ""));
+    Ok(())
+}
+
+/// What the person says later may be that the files stay.
+#[test]
+fn a_correction_or_a_new_message_takes_the_automatic_move_back() -> Result<()> {
+    let (_f, dir, mut app, ctx) = stand_in()?;
+    let (from, mut grant) = chat(&mut app, &ctx)?;
+    grant.at_once = true;
+    let claude = Provider::Claude;
+    app.desk.session_mut().order.profiles[0].mode = "bypassPermissions".into();
+    let shop = model::normalise(dir.path())?.join("shop");
+    send(&mut app, &ctx, claude, "steer-read")?;
+    ask(&grant, &shop);
+    step(&mut app, &ctx);
+    // The only correction that the stand-in reads.
+    app.desk.session_mut().draft.text = "Use dry run".into();
+    until(&mut app, &ctx, |app| {
+        let job = app.jobs.get(&0);
+        job.is_some_and(|job| job.steer_input(app.desk.session(), None).is_ok())
+    });
+    app.steer_now()?;
+    until(&mut app, &ctx, idle);
+    for _ in 0..3 {
+        step(&mut app, &ctx);
+    }
+    assert!(!app.desk.session().paused && app.keeping.is_none());
+
+    // The same for a message that is sent while something open holds the move back.
+    ask(&grant, &shop);
+    app.dialog = Dialog::Setup;
+    step(&mut app, &ctx);
+    send(&mut app, &ctx, claude, "Leave them here")?;
+    app.dialog = Dialog::None;
+    until(&mut app, &ctx, idle);
+    for _ in 0..3 {
+        step(&mut app, &ctx);
+    }
+    assert!(app.keeping.is_none() && from.exists() && !shop.exists());
+    Ok(())
+}
+
 /// The person read a path. The files go there or nowhere.
 #[cfg(unix)]
 #[test]
