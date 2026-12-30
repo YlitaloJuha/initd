@@ -234,6 +234,15 @@ fn run_update(installation: &Installation, located: Option<&Path>) -> Result<Str
         .collect())
 }
 
+/// The tools of initd that go with a turn, each with what it may reach.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) struct Grants {
+    pub browser: Option<crate::browser_tools::Grant>,
+    pub code: Option<crate::intelligence::Grant>,
+    pub chat: Option<crate::coordination::Grant>,
+    pub app: Option<crate::app_tools::Grant>,
+}
+
 pub struct Turn {
     pub(crate) suggest: bool,
     pub(crate) guidance: String,
@@ -263,10 +272,7 @@ impl Turn {
         cancel: &AtomicBool,
         send: &dyn Fn(Signal),
         control: mpsc::Receiver<runtime::Control>,
-        #[cfg(any(windows, target_os = "macos"))] browser: Option<&crate::browser_tools::Grant>,
-        #[cfg(any(windows, target_os = "macos"))] code: Option<crate::intelligence::Grant>,
-        #[cfg(any(windows, target_os = "macos"))] chat: Option<crate::coordination::Grant>,
-        #[cfg(any(windows, target_os = "macos"))] app: Option<crate::app_tools::Grant>,
+        #[cfg(any(windows, target_os = "macos"))] grants: Grants,
     ) -> Result<()> {
         let cwd = self.folders.first().context("No working folder")?;
         let mut cmd = cli(&self.exe);
@@ -278,17 +284,17 @@ impl Turn {
             let mut runtime = runtime;
             if !self.profile.freehand {
                 use crate::browser_tools::{Host, app_host, chat_host, code_host};
-                if let Some(grant) = app {
+                if let Some(grant) = grants.app {
                     runtime.servers.push(("initd_app", app_host(grant)?));
                 }
-                if let Some(grant) = chat {
+                if let Some(grant) = grants.chat {
                     runtime.servers.push(("initd_chat", chat_host(grant)?));
                 }
-                if let Some(grant) = browser {
-                    let host = Host::start(grant, self.provider, &self.profile.mode)?;
+                if let Some(grant) = grants.browser {
+                    let host = Host::start(&grant, self.provider, &self.profile.mode)?;
                     runtime.servers.push(("initd_browser", host));
                 }
-                if let Some(grant) = code {
+                if let Some(grant) = grants.code {
                     runtime.servers.push(("initd_code", code_host(grant)?));
                 }
             }

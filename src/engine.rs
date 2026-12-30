@@ -391,13 +391,12 @@ impl Prepared {
                 &emit,
                 controls,
                 #[cfg(any(windows, target_os = "macos"))]
-                self.browser.as_ref(),
-                #[cfg(any(windows, target_os = "macos"))]
-                self.code,
-                #[cfg(any(windows, target_os = "macos"))]
-                self.chat,
-                #[cfg(any(windows, target_os = "macos"))]
-                self.app,
+                crate::provider::Grants {
+                    browser: self.browser,
+                    code: self.code,
+                    chat: self.chat,
+                    app: self.app,
+                },
             )
             .err()
             .map(|e| format!("{e:#}"));
