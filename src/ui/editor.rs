@@ -555,8 +555,15 @@ impl App {
         if save && moving && doc.dirty() {
             self.notice = "Wait until the files of this chat have moved. Your text stays.".into();
         }
-        let snapshot = if save && !moving && doc.dirty() && ex.saving.insert(doc.path.clone()) {
-            Some(doc.clone())
+        let snapshot = if save && !moving && (doc.dirty() || saving) {
+            if ex.saving.insert(doc.path.clone()) {
+                Some(doc.clone())
+            } else {
+                // Capture only the explicitly requested revision. Even an undo back
+                // to the old baseline can need a write after the current one lands.
+                ex.queued_saves.insert(doc.path.clone(), doc.clone());
+                None
+            }
         } else {
             None
         };
@@ -576,16 +583,8 @@ impl App {
             ex.active = ex.docs.len().checked_sub(1).map(|last| last.min(i));
             self.remember_closed(self.desk.active, Some(path));
         }
-        if let Some(mut pending) = snapshot {
-            let session = self.desk.active;
-            self.background(ui.ctx(), move || {
-                let path = pending.path.clone();
-                let result = pending
-                    .save()
-                    .map(|()| pending)
-                    .map_err(|e| format!("{e:#}"));
-                Message::Saved(session, path, result)
-            });
+        if let Some(pending) = snapshot {
+            self.write_snapshot(ui.ctx(), self.desk.active, pending);
         }
         match quoted {
             Some(Ok(text)) => self.add_to_draft(ui.ctx(), &text),

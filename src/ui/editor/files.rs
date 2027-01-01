@@ -219,6 +219,17 @@ impl App {
         });
     }
 
+    pub(super) fn write_snapshot(&self, ctx: &Context, session: usize, mut pending: Document) {
+        self.background(ctx, move || {
+            let path = pending.path.clone();
+            let result = pending
+                .save()
+                .map(|()| pending)
+                .map_err(|e| format!("{e:#}"));
+            Message::Saved(session, path, result)
+        });
+    }
+
     pub(in crate::ui) fn file_saved(
         &mut self,
         ctx: &Context,
@@ -227,16 +238,28 @@ impl App {
         result: Reply<Document>,
     ) {
         if let Some(ex) = self.explorer.get_mut(&i) {
-            ex.saving.remove(&path);
+            let next = ex.queued_saves.remove(&path);
             match result {
                 Ok(saved) => {
                     if let Some(doc) = ex.docs.iter_mut().find(|d| d.path == path) {
-                        doc.acknowledge(saved);
+                        doc.acknowledge(saved.clone());
                         ex.stale.remove(&path);
+                        if let Some(mut pending) = next {
+                            pending.acknowledge(saved);
+                            if pending.dirty() {
+                                // Keep the path busy throughout. Dispatch and closing
+                                // must wait for the requested follow-up revision too.
+                                self.write_snapshot(ctx, i, pending);
+                                return;
+                            }
+                        }
                     }
+                    ex.saving.remove(&path);
                     self.refresh(ctx, i);
                 }
                 Err(e) => {
+                    // A queued snapshot must never overwrite a failed or conflicting save.
+                    ex.saving.remove(&path);
                     let message = format!("Could not save {} · {e}", file_name(&path));
                     // Every queue sharing this file waited for the
                     // save. Let the owner resolve it before a CLI

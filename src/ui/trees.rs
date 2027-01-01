@@ -10,6 +10,7 @@ pub(super) struct Manager {
     label: String,
     review: Option<(PathBuf, Review)>,
     message: String,
+    record_warnings: Vec<String>,
     pub busy: bool,
 }
 pub(super) enum Outcome {
@@ -53,9 +54,11 @@ impl Manager {
 
     pub fn load(profile: &Path) -> Self {
         let mut state = Self::default();
-        match git::list(profile) {
+        match git::load_records(profile, &mut state.record_warnings) {
             Ok(list) => state.owned = list,
-            Err(e) => state.message = format!("Check the profile’s linked directory · {e:#}"),
+            Err(e) => state
+                .record_warnings
+                .push(format!("Check the profile’s linked directory · {e:#}")),
         }
         state
     }
@@ -406,6 +409,10 @@ impl App {
         }
     }
     fn can_finish_tree(&self, t: &Tree, remove: bool) -> Result<()> {
+        ensure!(
+            !remove || self.trees.record_warnings.is_empty(),
+            "Check damaged worktree records before removal. Another checkout could depend on this folder."
+        );
         for (i, s) in self.desk.sessions.iter().enumerate() {
             let linked = s.folders.iter().any(|p| overlap(p, &t.path));
             if !linked && !s.folders.iter().any(|p| overlap(p, &t.source)) {
@@ -475,6 +482,9 @@ impl App {
         if self.trees.busy {
             dots::line(ui, Sign::Work, "Waiting for Git…");
             return;
+        }
+        for warning in &self.trees.record_warnings {
+            ui.colored_label(colors().warn, warning);
         }
         if !self.trees.message.is_empty() {
             ui.label(&self.trees.message);
@@ -774,8 +784,59 @@ impl App {
                     .id_salt("review patch")
                     .max_height(240.)
                     .show(ui, |ui| {
-                        ui.monospace(&r.summary);
+                        ui.monospace(r.summary.as_ref());
                     });
+                if let Some(pages) = r.pages.as_ref() {
+                    ui.label("The combined patch exceeds 2 MiB. Review each file separately.");
+                    if let Some(name) = pages.files.get(pages.index) {
+                        ui.strong(format!(
+                            "{} of {} · {}",
+                            pages.index + 1,
+                            pages.files.len(),
+                            name.escape_debug()
+                        ));
+                        if let Some(patch) = &pages.patch {
+                            let offsets = &pages.line_offsets;
+                            let height = ui.text_style_height(&egui::TextStyle::Monospace);
+                            egui::ScrollArea::both()
+                                .id_salt(("file patch", &r.tip, pages.index))
+                                .max_height(240.)
+                                .show_rows(ui, height, offsets.len() - 1, |ui, range| {
+                                    for i in range {
+                                        let line = patch[offsets[i]..offsets[i + 1]]
+                                            .trim_end_matches(['\r', '\n']);
+                                        ui.add(
+                                            egui::Label::new(RichText::new(line).monospace())
+                                                .extend(),
+                                        );
+                                    }
+                                });
+                        }
+                        let next = if pages.patch.is_none() {
+                            "Show first patch"
+                        } else if pages.index + 1 == pages.files.len() {
+                            "Finish file review"
+                        } else {
+                            "Next file"
+                        };
+                        if ui.button(next).clicked() {
+                            self.tree_job(ctx, move |_| {
+                                let review = t.next_file(r)?;
+                                Ok(Outcome::Reviewed(t.path, review))
+                            });
+                            return;
+                        }
+                        continue;
+                    }
+                    if !r.all_visible() {
+                        ui.colored_label(
+                            colors().warn,
+                            "Not all changes could be shown. Review and integrate in Git.",
+                        );
+                        continue;
+                    }
+                    ui.label("All file patches shown.");
+                }
                 if let Some(reason) = r.blocked {
                     ui.label(reason);
                     continue;
