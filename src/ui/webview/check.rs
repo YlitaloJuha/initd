@@ -1041,7 +1041,12 @@ pub(crate) fn run() -> Result<()> {
     probe(&mut lab)?;
     frames(&mut lab)?;
     controls(&mut lab)?;
-    roots(&mut lab, true).context("Closed shadow roots")?;
+    let sees = super::world(mtm).1;
+    ensure!(
+        sees || !objc2::available!(macos = 15.4),
+        "WebKit no longer opens closed shadow roots"
+    );
+    roots(&mut lab, sees).context("Closed shadow roots")?;
     limits(&mut lab)?;
 
     lab.open("login")?;
@@ -1123,24 +1128,20 @@ pub(crate) fn run() -> Result<()> {
         lab.closed(case)?;
     }
 
-    // What macOS 15.4 to 26 use, also where there is something newer.
-    let world = private_world();
-    ensure!(
-        world.is_some() || !objc2::available!(macos = 15.4) || objc2::available!(macos = 27.0),
-        "WebKit no longer opens closed shadow roots"
-    );
-    let mut newer = None;
-    if let Some(world) = world {
-        let view = WebView::build(parent, dir.path(), ctx.clone(), true, world, mtm)?;
+    // What older systems use, also where there is something newer.
+    let build = |lab: &mut Lab, world, open| -> Result<WebView> {
+        let view = WebView::build(parent, dir.path(), ctx.clone(), true, world, open, mtm)?;
         view.view.setFrame(frame);
-        newer = Some(std::mem::replace(&mut lab.view, view));
+        Ok(std::mem::replace(&mut lab.view, view))
+    };
+    let newer = build(&mut lab, plain_world(mtm), true)?;
+    roots(&mut lab, false).context("Closed shadow roots before macOS 15.4")?;
+    if let Some(world) = private_world() {
+        build(&mut lab, world, false)?;
         roots(&mut lab, true).context("Closed shadow roots before macOS 27")?;
     }
     // Where the script cannot look into a closed shadow root.
-    let older = WebView::build(parent, dir.path(), ctx, true, plain_world(mtm), mtm)?;
-    older.view.setFrame(frame);
-    let before = std::mem::replace(&mut lab.view, older);
-    let newer = newer.unwrap_or(before);
+    build(&mut lab, plain_world(mtm), false)?;
     lab.open("login")?;
     lab.enter("closed", "made-up-word")?;
     lab.closed("a closed shadow root out of reach")?;

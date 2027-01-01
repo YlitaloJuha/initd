@@ -637,9 +637,9 @@ fn address_of(origin: &WKSecurityOrigin) -> String {
     }
 }
 
-/// A world of our own for the watch script. From macOS 15.4 it can also look
-/// into closed shadow roots.
-fn world(mtm: MainThreadMarker) -> Retained<WKContentWorld> {
+/// A world of our own for the watch script, and whether it can look into closed
+/// shadow roots. It can from macOS 15.4.
+fn world(mtm: MainThreadMarker) -> (Retained<WKContentWorld>, bool) {
     if available!(macos = 27.0)
         && let Some(class) = AnyClass::get(c"WKContentWorldConfiguration")
     {
@@ -647,10 +647,14 @@ fn world(mtm: MainThreadMarker) -> Retained<WKContentWorld> {
         unsafe {
             let config: Retained<AnyObject> = msg_send![class, new];
             let _: () = msg_send![&config, setAllowAccessingClosedShadowRoots: true];
-            return msg_send![objc2::class!(WKContentWorld), worldWithConfiguration: &*config];
+            let world = msg_send![objc2::class!(WKContentWorld), worldWithConfiguration: &*config];
+            return (world, true);
         }
     }
-    private_world().unwrap_or_else(|| plain_world(mtm))
+    match private_world() {
+        Some(world) => (world, true),
+        None => (plain_world(mtm), false),
+    }
 }
 
 /// The same before macOS 27, where WebKit has the setting from 15.4 but does not
@@ -970,15 +974,18 @@ impl WebView {
         session_only: bool,
     ) -> anyhow::Result<Self> {
         let mtm = MainThreadMarker::new().context("WebKit requires the main thread")?;
-        Self::build(parent, profile, ctx, session_only, world(mtm), mtm)
+        let (world, sees) = world(mtm);
+        Self::build(parent, profile, ctx, session_only, world, !sees, mtm)
     }
 
+    /// With `open`, the page gets open shadow roots where it asks for closed ones.
     fn build(
         parent: isize,
         profile: &Path,
         ctx: egui::Context,
         session_only: bool,
         world: Retained<WKContentWorld>,
+        open: bool,
         mtm: MainThreadMarker,
     ) -> anyhow::Result<Self> {
         // winit supplies its live NSView through raw-window-handle. Keep a
@@ -1030,6 +1037,17 @@ impl WebView {
                     &world,
                 ),
             );
+            if open {
+                content.addUserScript(
+                    &WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+                        WKUserScript::alloc(mtm),
+                        ns_string!(include_str!("roots.js")),
+                        WKUserScriptInjectionTime::AtDocumentStart,
+                        false,
+                        &WKContentWorld::pageWorld(mtm),
+                    ),
+                );
+            }
             content.addScriptMessageHandler_contentWorld_name(
                 ProtocolObject::from_ref(&*delegate),
                 &world,
