@@ -66,18 +66,19 @@ def random(text):
     return mixed and -sum(p * math.log2(p) for p in share) > 3.5
 
 
-def secrets(text):
+def findings(text):
+    """What kind, where and how long. The text itself stays here, so no caller can show it."""
     # In code the letter of a \\n would pass for the first one of the key behind it.
     spaced = re.sub(r"\\[nrt](?=\w)", "  ", text)
     for kind, pattern in KINDS.items():
         for m in pattern.finditer(spaced):
-            yield kind, m.start(), m[0]
+            yield kind, m.start(), len(m[0])
     for m in LOGIN.finditer(text):
         if not NOWHERE.search(m[2].lower()) and not PLACEHOLDER.fullmatch(m[1]):
-            yield "password in an address", m.start(1), m[1]
+            yield "password in an address", m.start(1), len(m[1])
     for m in VALUE.finditer(text):
         if random(m[1]) and not re.search(r"[{}$]", m[1]):
-            yield "password or token", m.start(1), m[1]
+            yield "password or token", m.start(1), len(m[1])
 
 
 def readable(data):
@@ -155,11 +156,11 @@ def main():
         if kind == "blob" and FILES.search(path):
             found += 1
             print(f"{place}: a file that usually holds a key or password", file=sys.stderr)
-        for what, at, value in secrets(text):
+        for what, at, length in findings(text):
             found += 1
             line = text.count("\n", 0, at) + 1
             # Logs of a public repository are public too.
-            print(f"{place}:{line}: {what}, {len(value)} characters", file=sys.stderr)
+            print(f"{place}:{line}: {what}, {length} characters", file=sys.stderr)
             if options.pushed and kind == "blob":
                 commits = git("log", "--format=%h %s", f"--find-object={name}", "--all", "--reverse")
                 print(f"    since commit {commits.decode(errors='replace').splitlines()[0]}", file=sys.stderr)

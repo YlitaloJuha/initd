@@ -8,7 +8,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLES = json.loads((ROOT / "scripts/key-samples.json").read_text(encoding="utf-8"))
-SECRETS = {kind: "".join(parts) for kind, parts in SAMPLES["found"].items()}
+MADE_UP = {kind: "".join(parts) for kind, parts in SAMPLES["found"].items()}
 FINE = "\n".join(SAMPLES["fine"]) + "\n"
 
 
@@ -27,8 +27,8 @@ def main():
                 assert not run.returncode, f"{args} failed: {told}"
             else:
                 assert run.returncode and stopped in told, f"{args} was not stopped for {stopped}: {told}"
-                assert not any(secret in told for secret in SECRETS.values()), "The whole secret was shown"
-                assert not any(f"{secret[:4]}…" in told for secret in SECRETS.values()), "The start of a secret was shown"
+                assert not any(sample in told for sample in MADE_UP.values()), "The whole secret was shown"
+                assert not any(f"{sample[:4]}…" in told for sample in MADE_UP.values()), "The start of a secret was shown"
 
         def write(name, text):
             path = repo / name
@@ -48,15 +48,15 @@ def main():
         git("commit", "-qm", "Start")
         git("push", "-q", "origin", "main")
 
-        for kind, secret in SECRETS.items():
-            write("src/new file.rs", f"// First line\n{secret}\n")
+        for kind, sample in MADE_UP.items():
+            write("src/new file.rs", f"// First line\n{sample}\n")
             git("commit", "-qm", "Add", stopped=f"src/new file.rs:2: {kind}, ")
             # Not every way to commit runs the first hook.
             git("commit", "-qnm", "Add")
             git("push", "-q", "origin", "main", stopped=f"src/new file.rs:2: {kind}, ")
             git("reset", "-q", "--hard", "origin/main")
 
-        key = SECRETS["GitHub token"]
+        key = MADE_UP["GitHub token"]
         for name, data in {
             "picture.png": b"\x89PNG\0\0" + key.encode() + b"\0\1",
             "windows.txt": key.encode("utf-16"),
@@ -125,7 +125,7 @@ def main():
         repo = Path(temp, "linked")
         write("src/key.rs", key)
         git("commit", "-qm", "Add", stopped="src/key.rs:1: GitHub token")
-    print(f"All {len(SECRETS)} kinds of keys were stopped")
+    print(f"All {len(MADE_UP)} kinds of keys were stopped")
 
 
 if __name__ == "__main__":
