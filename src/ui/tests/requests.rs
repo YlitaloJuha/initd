@@ -104,10 +104,10 @@ fn a_pull_request_is_created_only_by_the_button_and_with_what_the_fields_say() -
     assert!(!shows(&out, "Not checked for keys"));
     fill(&mut app, &ctx, "Title", ", tested");
     press(&mut app, &ctx, SIZE, "Draft");
-    let secrets = "Through workflows they may also reach the fork's secrets.";
+    let warning = "Through workflows they may also reach the fork's secrets.";
     let tick = "Let maintainers of acme/shop push to this branch";
-    assert!(!shows(&now(&mut app, &ctx, SIZE), secrets));
-    label_pos(&press(&mut app, &ctx, SIZE, tick), secrets);
+    assert!(!shows(&now(&mut app, &ctx, SIZE), warning));
+    label_pos(&press(&mut app, &ctx, SIZE, tick), warning);
     assert!(sent(&gh).is_empty());
     press(&mut app, &ctx, SIZE, "Create pull request");
     wait_for(&mut app, &ctx, "Open #42");
