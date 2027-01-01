@@ -2,6 +2,7 @@
 //! when an answer is lost or comes twice, so coming to the end is a test too.
 use super::super::dialogs::{GOING, Way};
 use super::*;
+use crate::ui::dock::nobody;
 use crate::ui::webview::{Ask, Dialog, Said};
 use std::{cell::Cell, fs, path::Path, rc::Rc};
 
@@ -254,13 +255,15 @@ fn ways_out(lab: &mut Lab, dir: &Path, ctx: &eframe::egui::Context) -> Result<()
     let dialog = lab.asked("a place inside the page")?;
     ensure!(dialog.text == "inside", "{dialog:?}");
     lab.view.answer(dialog.id, Said::Yes);
-    // No page came after all: an empty answer, a file, nobody there, a stop.
+    // No page came after all: an empty answer, a file, nobody there, a port that
+    // WebKit refuses, a stop.
     let host = format!("http://127.0.0.1:{}", lab.port);
     for (case, to) in [
         ("nothing", format!("{host}/none")),
         ("a file", format!("{host}/file")),
         ("nothing after a redirect", format!("{host}/redirect?/none")),
-        ("nobody there", "http://127.0.0.1:1/".to_owned()),
+        ("nobody there", format!("http://{}/", nobody()?)),
+        ("a blocked port", "http://127.0.0.1:1/".to_owned()),
         ("Stop", format!("{host}/slow")),
     ] {
         lab.open("ask/none")?;

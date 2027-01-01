@@ -14,7 +14,7 @@ use super::*;
 use crate::browser_tools::Bridge;
 use crate::shared::{self, access::Rights};
 #[cfg(all(target_os = "macos", debug_assertions))]
-pub(super) use browser::check::run as check_tab;
+pub(super) use browser::check::{nobody, run as check_tab};
 use browser::{Browser, Scene};
 pub(super) use commands::Saved;
 use egui::{Align, FontId, Layout, Rect, Sense, vec2};

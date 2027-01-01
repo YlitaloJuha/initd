@@ -30,7 +30,7 @@ pub(in crate::ui) fn run(
 
 /// An address where no server is. WebKit blocks some ports, such as 1, and does
 /// not even try them.
-fn nobody() -> std::io::Result<String> {
+pub(in crate::ui) fn nobody() -> std::io::Result<String> {
     let taken = std::net::TcpListener::bind("127.0.0.1:0")?;
     Ok(taken.local_addr()?.to_string())
 }
@@ -173,16 +173,19 @@ fn knows(
         }
         Ok(())
     };
-    let nobody = nobody()?;
-    tab.address.clone_from(&nobody);
-    tab.navigate(Ok(format!("http://{nobody}/")));
-    ends(&mut tab, "an address", |tab| !tab.error.is_empty())?;
-    ensure!(tab.address == nobody, "it is gone: {}", tab.address);
-    if let Some(view) = &tab.view {
-        view.reload();
+    for typed in [nobody()?, "127.0.0.1:1".into()] {
+        let before = tab.opened.clone();
+        tab.address.clone_from(&typed);
+        tab.navigate(Ok(format!("http://{typed}/")));
+        ends(&mut tab, "an address", |tab| !tab.error.is_empty())?;
+        ensure!(tab.address == typed, "it is gone: {}", tab.address);
+        ensure!(tab.opened == before, "{typed} opened {}", tab.opened);
+        if let Some(view) = &tab.view {
+            view.reload();
+        }
+        ends(&mut tab, "a reload", |tab| tab.error.is_empty())?;
+        ensure!(tab.address == tab.source, "it stays: {}", tab.address);
     }
-    ends(&mut tab, "a reload", |tab| tab.error.is_empty())?;
-    ensure!(tab.address == tab.source, "it stays: {}", tab.address);
     let place = format!("{}#place", tab.source);
     go(&mut tab, &place);
     ends(&mut tab, "a place", |tab| tab.knows[0] != Knows::Next)?;

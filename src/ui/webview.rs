@@ -337,6 +337,23 @@ fn web_url(url: &str) -> bool {
     !url.chars().any(char::is_control) && url::Url::parse(url).is_ok_and(|u| allowed(&u))
 }
 
+/// Whether WebKit refuses the port of this address. Before macOS 27 it can show
+/// an empty page then and say nothing. These are the ports of the Fetch standard
+/// and 0, as in `portAllowed` of WebKit's URL.cpp.
+#[cfg(target_os = "macos")]
+fn blocked_port(url: &str) -> bool {
+    #[rustfmt::skip]
+    const BLOCKED: [u16; 83] = [
+        0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95,
+        101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179,
+        389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601,
+        636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566,
+        6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+    ];
+    let port = url::Url::parse(url).ok().and_then(|url| url.port());
+    port.is_some_and(|port| BLOCKED.contains(&port))
+}
+
 fn browser_shortcut(key: char, shift: bool) -> bool {
     matches!((key, shift), ('t' | 'w' | 'l', false) | ('b', true))
 }
@@ -450,6 +467,24 @@ fn a_login_is_offered_only_on_the_https_page_that_the_address_names() {
         ("", ""),
     ] {
         assert!(!may_fill(page, frame), "{page} {frame}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn ports_that_webkit_refuses() {
+    for port in [0, 1, 22, 6000, 10080] {
+        assert!(blocked_port(&format!("http://127.0.0.1:{port}/")), "{port}");
+    }
+    for address in [
+        "http://127.0.0.1/",
+        "http://127.0.0.1:80/",
+        "https://example.org:443/",
+        "http://localhost:3000/",
+        "http://localhost:8080/?at=127.0.0.1:1",
+        "https://localhost:8443/",
+    ] {
+        assert!(!blocked_port(address), "{address}");
     }
 }
 

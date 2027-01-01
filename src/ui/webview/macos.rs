@@ -51,8 +51,8 @@ use std::{
 };
 
 use super::{
-    Ask, Event, LIST_WAIT, Lead, Seen, Shield, browser_shortcut, forget_focus, may_fill,
-    password_entered, watch, web_url,
+    Ask, Event, LIST_WAIT, Lead, Seen, Shield, blocked_port, browser_shortcut, forget_focus,
+    may_fill, password_entered, watch, web_url,
 };
 use crate::{blocklist::Cover, store::Blocking};
 use dialogs::{Dialogs, Way};
@@ -432,7 +432,9 @@ define_class!(
                 }
             } else {
                 decide.call((WKNavigationActionPolicy::Cancel,));
-                if allowed {
+                if allowed && blocked_port(&address) {
+                    state.send(Event::Error(BLOCKED_PORT.into()));
+                } else if allowed {
                     unsafe { view.loadRequest(&request); }
                 }
             }
@@ -719,6 +721,9 @@ pub(crate) fn clear_website_data(profile: &Path, done: impl Fn() + 'static) -> a
     }
     Ok(())
 }
+
+const BLOCKED_PORT: &str =
+    "WebKit does not open pages on this port. Use another port for the server.";
 
 /// The size of a page that opens behind another tab. Without one it would
 /// have no room for anything.
@@ -1268,7 +1273,16 @@ impl WebView {
     }
 
     fn open(&self, url: &str) {
-        if web_url(url)
+        if web_url(url) && blocked_port(url) {
+            // The page before stays, as with any other address that fails.
+            unsafe { self.view.stopLoading() };
+            let state = self.delegate.ivars();
+            state.stays();
+            state.by_user.set(false);
+            state.send(Event::Loading(true));
+            state.send(Event::Loading(false));
+            state.send(Event::Error(BLOCKED_PORT.into()));
+        } else if web_url(url)
             && let Some(address) = NSURL::URLWithString(&NSString::from_str(url))
         {
             let request = NSURLRequest::requestWithURL(&address);
