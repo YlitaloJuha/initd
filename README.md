@@ -5,6 +5,14 @@
   </picture>
 </p>
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/early-alpha-dark.svg">
+    <img src="docs/images/early-alpha-light.svg" alt="Early alpha">
+  </picture><br>
+  initd is in early alpha. Keep your work under version control and review agent changes before applying them.
+</p>
+
 <p align="center"><strong>initd · A native text editor for Mac and Windows</strong><br>
 Edit files, preview Markdown and review Git changes across repositories.</p>
 

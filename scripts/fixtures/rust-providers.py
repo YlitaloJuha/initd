@@ -144,6 +144,12 @@ def codex_todos(info):
     hold()
 
 
+def wait_to_answer():
+    # A test that looks at a correction on its way removes the file afterwards.
+    while Path("unanswered").exists():
+        time.sleep(0.01)
+
+
 def claude_background(content, req, thread_id):
     def finish(reply, total, **extra):
         send(type="result", subtype="success", is_error=False, result=reply,
@@ -405,6 +411,7 @@ def claude():
         return claude_background(content, req, thread_id)
     if content.startswith("steer-"):
         msg = read()
+        wait_to_answer()
         assert msg["priority"] == "next" and msg["message"] == dict(role="user",content="Use dry run")
         uid = msg["uuid"]
         assert uid != req["uuid"]
@@ -947,6 +954,7 @@ def codex():
         return codex_background(content, info)
     if content.startswith("steer-"):
         msg = read()
+        wait_to_answer()
         assert msg["method"] == "turn/steer"
         params = msg["params"]
         assert params["threadId"] == thread_id and params["expectedTurnId"] == "turn"

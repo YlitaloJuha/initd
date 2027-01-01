@@ -20,7 +20,7 @@ Turn on the Git hooks once in each clone. They need Python 3.9 or later as `pyth
 git config core.hooksPath .githooks
 ```
 
-A commit stops when a changed file has something that looks like a key or password. A push looks again at every new commit and its message, including what a later commit removed. The hooks show only the first four characters. Write a made-up key for a test in two parts, so that neither the hooks nor GitHub report it. `sh scripts/check-rust.sh` checks all tracked files and also runs in the desktop workflow, because `--no-verify` skips hooks.
+A commit stops when a changed file has something that looks like a key or password. A push looks again at every new commit and its message, including what a later commit removed. The hooks show the kind of key, its place and its length, but none of its characters. Write a made-up key for a test in two parts, so that neither the hooks nor GitHub report it. `sh scripts/check-rust.sh` checks all tracked files and also runs in the desktop workflow, because `--no-verify` skips hooks.
 
 ### Installers
 
@@ -90,7 +90,7 @@ sh scripts/check-rust.sh --windows --previews --benchmark --providers --feeds
 
 The verification scripts select opt-in tests by their full names. If you move or rename one, update the matching call to `scripts/run-ignored.sh` too. A missing test fails the check even when the other tests pass.
 
-The regular suite checks the contents of all 600 files in a temporary chat move. Both desktop jobs time the same move separately to avoid contention with other tests. To repeat the timing on a quiet disk, run `cargo test --locked --lib many_small_files_move_quickly -- --ignored --nocapture`.
+The regular suite checks the contents of all 600 files in a temporary chat move. Both desktop jobs time the same move separately to avoid contention with other tests, and try up to three times in case the disk stalls. To repeat the timing on a quiet disk, run `cargo test --locked --lib many_small_files_move_quickly -- --ignored --nocapture`.
 
 Run `cargo test --locked --lib -- skillopt sleep` for the offline consent, scope, prompt and engine fixtures. To render the Macro, review and suggestion panels at desktop and small-window sizes, use `INITD_SKILLOPT_PREVIEW=1 cargo test --locked --lib -- --ignored --exact ui::tests::previews`. `INITD_SHOTS=settings-learning,settings-about` renders only the pictures with these names. `INITD_SHOTS=page-opens` renders how a page in Settings opens, changes and closes, six moments in each picture.
 
