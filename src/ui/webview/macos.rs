@@ -79,6 +79,8 @@ struct State {
     shield: Cell<Shield>,
     /// An address that waits for the rules, and since when.
     waiting: RefCell<Option<(String, Instant)>>,
+    /// A request made by this view, until WebKit starts that navigation.
+    starting: RefCell<Option<Starting>>,
     /// The frame whose login field has the keyboard.
     login: RefCell<Option<String>>,
     /// A menu is open while the page has the keyboard.
@@ -101,6 +103,11 @@ struct State {
     pressed: Cell<Option<Instant>>,
     /// An agent uses the page, so the first thing that the user does here counts.
     watched: Cell<bool>,
+}
+
+struct Starting {
+    navigation: Retained<WKNavigation>,
+    stop: bool,
 }
 
 /// Whether the next page may be the doing of an agent.
@@ -203,6 +210,13 @@ impl State {
         if self.choosing.replace(on) != on {
             self.send(Event::Choosing(on));
         }
+    }
+
+    fn requested(&self, navigation: Option<Retained<WKNavigation>>) {
+        self.starting.replace(navigation.map(|navigation| Starting {
+            navigation,
+            stop: false,
+        }));
     }
 
     fn send(&self, event: Event) {
@@ -387,7 +401,12 @@ define_class!(
                     }
                     Some(k) if k == ns_string!("loading") => {
                         state.acted(view);
-                        state.send(Event::Loading(view.isLoading()));
+                        let loading = view.isLoading();
+                        if !loading {
+                            // A move within the page may never start a provisional load.
+                            state.starting.take();
+                        }
+                        state.send(Event::Loading(loading));
                     }
                     _ => {}
                 }
@@ -435,14 +454,22 @@ define_class!(
                 if allowed && blocked_port(&address) {
                     state.send(Event::Error(BLOCKED_PORT.into()));
                 } else if allowed {
-                    unsafe { view.loadRequest(&request); }
+                    state.requested(unsafe { view.loadRequest(&request) });
                 }
             }
         }
 
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
-        fn started(&self, _view: &WKWebView, _navigation: Option<&WKNavigation>) {
-            let agent = &self.ivars().agent;
+        fn started(&self, view: &WKWebView, navigation: Option<&WKNavigation>) {
+            let state = self.ivars();
+            let request = state.starting.borrow_mut().take_if(|pending| {
+                navigation.is_some_and(|n| ptr::eq(&*pending.navigation, n))
+            });
+            if request.is_some_and(|pending| pending.stop) {
+                unsafe { view.stopLoading() };
+                return;
+            }
+            let agent = &state.agent;
             if agent.get().recent() {
                 agent.set(Agent::Acts);
             }
@@ -1013,6 +1040,7 @@ impl WebView {
             applied: RefCell::default(),
             shield: Cell::new(Shield::Set(Cover::Off)),
             waiting: RefCell::default(),
+            starting: RefCell::default(),
             login: RefCell::default(),
             menu: Cell::new(false),
             choosing: Cell::new(false),
@@ -1275,7 +1303,7 @@ impl WebView {
     fn open(&self, url: &str) {
         if web_url(url) && blocked_port(url) {
             // The page before stays, as with any other address that fails.
-            unsafe { self.view.stopLoading() };
+            self.stop();
             let state = self.delegate.ivars();
             state.stays();
             state.by_user.set(false);
@@ -1288,6 +1316,7 @@ impl WebView {
             let request = NSURLRequest::requestWithURL(&address);
             let page = unsafe { self.view.loadRequest(&request) };
             let state = self.delegate.ivars();
+            state.requested(page.clone());
             state.users.replace(page.filter(|_| state.by_user.take()));
         } else {
             self.delegate.ivars().send(Event::Error(
@@ -1300,7 +1329,7 @@ impl WebView {
         self.delegate.ivars().settle();
         unsafe {
             if self.view.canGoBack() {
-                self.view.goBack();
+                self.delegate.ivars().requested(self.view.goBack());
             }
         }
     }
@@ -1309,7 +1338,7 @@ impl WebView {
         self.delegate.ivars().settle();
         unsafe {
             if self.view.canGoForward() {
-                self.view.goForward();
+                self.delegate.ivars().requested(self.view.goForward());
             }
         }
     }
@@ -1317,7 +1346,7 @@ impl WebView {
     pub(in crate::ui) fn reload(&self) {
         self.delegate.ivars().goes("");
         unsafe {
-            self.view.reload();
+            self.delegate.ivars().requested(self.view.reload());
         }
     }
 
@@ -1326,6 +1355,13 @@ impl WebView {
         state.settle();
         if state.waiting.take().is_some() {
             state.send(Event::Loading(false));
+        }
+        // isLoading can become true before didStartProvisionalNavigation. Calling
+        // stopLoading in that gap can leave it true forever. Stop the matching
+        // navigation at its start, never a later request that replaced it.
+        if let Some(pending) = state.starting.borrow_mut().as_mut() {
+            pending.stop = true;
+            return;
         }
         unsafe {
             self.view.stopLoading();
