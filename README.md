@@ -5,6 +5,14 @@
   </picture>
 </p>
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/early-alpha-dark.svg">
+    <img src="docs/images/early-alpha-light.svg" alt="Early alpha">
+  </picture><br>
+  initd is in early alpha. Keep your work under version control and review agent changes before applying them.
+</p>
+
 <p align="center"><strong>initd · A native text editor for Mac and Windows</strong><br>
 Edit files, preview Markdown and review Git changes across repositories.</p>
 
@@ -98,7 +106,7 @@ I wanted to see the whole project, compare two models’ advice and review chang
 </details>
 
 <details>
-<summary>Roadmap</summary>
+<summary>Future ideas · on hold</summary>
 
 - **More providers.** Bring Google Gemini and other models into the same workspace.
 - **Unified AI billing.** Offer optional paid access to all supported models through initd, with one bill and no separate provider subscriptions or API keys to manage. The editor would remain free and open source.
@@ -115,4 +123,4 @@ AI is optional. Your providers may receive prompts, code, attachments and earlie
 
 ## Early access
 
-initd is still in development. I’d love to hear what works and what gets in your way. [Share feedback or report a bug](https://github.com/YlitaloJuha/initd/issues/new).
+**Maintenance mode.** New features are on hold. Updates focus on security, compatibility and bugs that affect existing workflows. [Share feedback or report a bug](https://github.com/YlitaloJuha/initd/issues/new).

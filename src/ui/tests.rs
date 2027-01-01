@@ -901,6 +901,72 @@ fn reuse_index_but_isolate_drafts_and_ignore_obsolete_scans() -> Result<()> {
     Ok(())
 }
 #[test]
+fn repeated_save_writes_the_last_requested_revision_before_dispatch() -> Result<()> {
+    for second in ["second", "old"] {
+        let (dir, mut app, ctx) = app()?;
+        let root = model::normalise(dir.path())?;
+        let path = root.join("repeat.txt");
+        std::fs::write(&path, "old")?;
+        app.desk.session_mut().folders = vec![root.clone()];
+        let mut first = Document::open(path.clone(), &[root])?;
+        first.edit(|s| *s = "first".into());
+        let ex = app.explorer.get_mut(&0).unwrap();
+        ex.docs.push(first.clone());
+        ex.active = Some(0);
+        // Keep completion of the first write under the test's control.
+        ex.saving.insert(path.clone());
+        let size = [1130, 890];
+        settled(&mut app, &ctx, size, 0.);
+        for (i, request) in ["intermediate", second].into_iter().enumerate() {
+            app.explorer.get_mut(&0).unwrap().docs[0].edit(|s| *s = request.into());
+            frame_at_scale(
+                &mut app,
+                &ctx,
+                size,
+                1. + i as f64,
+                vec![key_with(Key::S, true, command())],
+                1.,
+                command(),
+            );
+        }
+        let ex = app.explorer.get_mut(&0).unwrap();
+        assert_eq!(ex.queued_saves[&path].text(), second);
+        ex.docs[0].edit(|s| *s = "later edit".into());
+        first.save()?;
+        app.file_saved(&ctx, 0, path.clone(), Ok(first));
+        assert!(app.explorer[&0].saving.contains(&path));
+        wait_while(&mut app, &ctx, |app| !app.explorer[&0].saving.is_empty());
+        assert_eq!(std::fs::read_to_string(path)?, second);
+        let ex = &app.explorer[&0];
+        assert!(ex.queued_saves.is_empty() && ex.docs[0].dirty());
+        assert_eq!(ex.docs[0].text(), "later edit");
+    }
+    Ok(())
+}
+
+#[test]
+fn failed_save_drops_queued_write_and_keeps_edits() -> Result<()> {
+    let (dir, mut app, ctx) = app()?;
+    let root = model::normalise(dir.path())?;
+    let path = root.join("conflict.txt");
+    std::fs::write(&path, "original")?;
+    let mut revision = Document::open(path.clone(), &[root])?;
+    revision.edit(|s| *s = "second".into());
+    let ex = app.explorer.get_mut(&0).unwrap();
+    ex.saving.insert(path.clone());
+    ex.queued_saves.insert(path.clone(), revision.clone());
+    ex.docs.push(revision);
+    std::fs::write(&path, "external")?;
+    app.file_saved(&ctx, 0, path.clone(), Err("conflict".into()));
+    let ex = &app.explorer[&0];
+    assert!(ex.saving.is_empty() && ex.queued_saves.is_empty());
+    assert_eq!(ex.docs[0].text(), "second");
+    assert!(ex.docs[0].dirty());
+    assert_eq!(std::fs::read_to_string(path)?, "external");
+    Ok(())
+}
+
+#[test]
 fn editor_actions_save_mention_and_discard_only_the_file_on_screen() -> Result<()> {
     let (dir, mut app, ctx) = app()?;
     ctx.enable_accesskit();
