@@ -6,7 +6,10 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/status-early%20alpha-b45309" alt="Early alpha"><br>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/early-alpha-dark.svg">
+    <img src="docs/images/early-alpha-light.svg" alt="Early alpha">
+  </picture><br>
   initd is in early alpha. Keep your work under version control and review agent changes before applying them.
 </p>
 
