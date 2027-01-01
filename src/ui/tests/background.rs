@@ -596,6 +596,9 @@ fn steering_tracks_native_receipts_and_never_resends() -> Result<()> {
             app.desk.session_mut().draft.text = "/clear".into();
             assert!(app.steer_now().is_err());
             app.desk.session_mut().draft.text = "Use dry run".into();
+            // The frames of the click below can otherwise take in the receipt.
+            let unanswered = f.root.join("unanswered");
+            std::fs::write(&unanswered, "")?;
             if case == "steer-read" {
                 ctx.enable_accesskit();
                 let size = [790, 570];
@@ -608,6 +611,7 @@ fn steering_tracks_native_receipts_and_never_resends() -> Result<()> {
             assert!(app.desk.session().draft.text.is_empty());
             app.desk.session_mut().draft.text = "Next draft".into();
             assert!(app.steer_now().is_err());
+            std::fs::remove_file(unanswered)?;
             if case == "steer-stop" {
                 until(&mut app, &ctx, |_| f.root.join("ack").exists());
                 assert!(app.desk.session().steering.is_some());
