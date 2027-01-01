@@ -13,7 +13,7 @@ mod fill;
 mod show;
 #[path = "check_tabs.rs"]
 mod tabs;
-use super::{Event, Seen, WebView, heard, plain_world};
+use super::{Event, Seen, WebView, heard, plain_world, private_world};
 use crate::model::Provider;
 use crate::shared::{
     self, Page, Refusal, Site,
@@ -73,6 +73,10 @@ const HIDES: &str = r#"<!doctype html><input id=pass type=password>
 <script>dispatchEvent(new PageTransitionEvent("pagehide"));
 setTimeout(() => pass.value = "made-up-word", 100)</script>"#;
 
+// The page comes with a closed shadow root, which no script has made.
+const ROOTED: &str = r#"<!doctype html><title>rooted</title>
+<div><template shadowrootmode=closed><input type=password></template></div>"#;
+
 fn serve() -> Result<u16> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
@@ -112,6 +116,7 @@ fn serve() -> Result<u16> {
                     }
                     "/hides" => HIDES.to_owned(),
                     "/inner" => INNER.to_owned(),
+                    "/rooted" => ROOTED.to_owned(),
                     "/asks" => format!(
                         "<!doctype html><title>asks</title><iframe src='http://localhost:{port}/inner'></iframe>"
                     ),
@@ -641,11 +646,8 @@ fn controls(lab: &mut Lab) -> Result<()> {
         let error = answer["error"].as_str().unwrap_or_default();
         ensure!(error.contains("password field"), "{action}: {answer}");
     }
-    // Also one that only watch.js can see, in a closed shadow root from macOS 27.
+    // Also one that only watch.js can see.
     for mode in ["open", "closed"] {
-        if mode == "closed" && !objc2::available!(macos = 27.0) {
-            continue;
-        }
         page(lab)?;
         lab.page(&format!("const box = document.createElement('div'); document.body.append(box); box.attachShadow({{mode:'{mode}'}}).innerHTML = '<input type=password>'"))?;
         let answer = lab.action(&free("#pay"))?;
@@ -663,6 +665,74 @@ fn controls(lab: &mut Lab) -> Result<()> {
         );
         // One yes is one click.
         ensure!(lab.action(&click(selector, &seen))?["error"].is_string());
+    }
+    Ok(())
+}
+
+/// No agent clicks beside a password field in a closed shadow root, and every
+/// other page with such a root stays open. `all` is for a world that can look
+/// into each one, however the page made it.
+fn roots(lab: &mut Lab, all: bool) -> Result<()> {
+    const PASSWORD: &str = "<input type=password>";
+    let closed = |at: &str, inside: &str| {
+        format!("{at}.attachShadow({{mode: 'closed'}}).innerHTML = '{inside}'")
+    };
+    let plain = closed("box", PASSWORD);
+    let nested = format!(
+        "const root = box.attachShadow({{mode: 'closed'}}); root.innerHTML = '<p></p>'; {}",
+        closed("root.firstChild", PASSWORD)
+    );
+    let framed = format!(
+        "const f = document.createElement('iframe'); f.srcdoc = `<p></p><script>{}</script>`; box.append(f)",
+        closed("document.querySelector(\"p\")", PASSWORD).replace('\'', "\"")
+    );
+    let html = format!(
+        "box.setHTMLUnsafe?.('<p><template shadowrootmode=closed>{PASSWORD}</template></p>')"
+    );
+    // Nothing of initd runs yet in a frame that is still on its way.
+    let borrowed = format!(
+        "const f = document.createElement('iframe'); f.src = '/slow'; document.body.append(f); \
+         f.contentWindow.Element.prototype.attachShadow.call(box, {{mode: 'closed'}}).innerHTML = '{PASSWORD}'"
+    );
+    for (case, path, script, everywhere, refused) in [
+        ("a closed root", "second", plain, true, true),
+        ("one in another", "second", nested, true, true),
+        ("one in a frame", "second", framed, true, true),
+        (
+            "no password",
+            "second",
+            closed("box", "<input>"),
+            true,
+            false,
+        ),
+        ("one from HTML", "second", html, false, true),
+        ("one of another window", "second", borrowed, false, true),
+        (
+            "one that came with the page",
+            "rooted",
+            String::new(),
+            false,
+            true,
+        ),
+    ] {
+        if !everywhere && !all {
+            continue;
+        }
+        lab.open(path)?;
+        lab.page("document.body.insertAdjacentHTML('beforeend', '<button id=pay>Pay</button><div id=box></div>')")?;
+        // WebKit has this since Safari 17.4.
+        if case == "one from HTML" && lab.page("return 'setHTMLUnsafe' in box")? != "true" {
+            continue;
+        }
+        lab.page(&script)?;
+        lab.rest(Duration::from_millis(200));
+        let answer = lab.action(&json!({"action":"click", "selector":"#pay", "free":true}))?;
+        let error = answer["error"].as_str().unwrap_or_default();
+        ensure!(
+            error.contains("password field") == refused,
+            "{case}: {answer}"
+        );
+        ensure!(refused || answer["clicked"] == true, "{case}: {answer}");
     }
     Ok(())
 }
@@ -971,6 +1041,7 @@ pub(crate) fn run() -> Result<()> {
     probe(&mut lab)?;
     frames(&mut lab)?;
     controls(&mut lab)?;
+    roots(&mut lab, true).context("Closed shadow roots")?;
     limits(&mut lab)?;
 
     lab.open("login")?;
@@ -1052,13 +1123,27 @@ pub(crate) fn run() -> Result<()> {
         lab.closed(case)?;
     }
 
-    // Before macOS 27 the script cannot look into a closed shadow root.
+    // What macOS 15.4 to 26 use, also where there is something newer.
+    let world = private_world();
+    ensure!(
+        world.is_some() || !objc2::available!(macos = 15.4) || objc2::available!(macos = 27.0),
+        "WebKit no longer opens closed shadow roots"
+    );
+    let mut newer = None;
+    if let Some(world) = world {
+        let view = WebView::build(parent, dir.path(), ctx.clone(), true, world, mtm)?;
+        view.view.setFrame(frame);
+        newer = Some(std::mem::replace(&mut lab.view, view));
+        roots(&mut lab, true).context("Closed shadow roots before macOS 27")?;
+    }
+    // Where the script cannot look into a closed shadow root.
     let older = WebView::build(parent, dir.path(), ctx, true, plain_world(mtm), mtm)?;
     older.view.setFrame(frame);
-    let newer = std::mem::replace(&mut lab.view, older);
+    let before = std::mem::replace(&mut lab.view, older);
+    let newer = newer.unwrap_or(before);
     lab.open("login")?;
     lab.enter("closed", "made-up-word")?;
-    lab.closed("a closed shadow root before macOS 27")?;
+    lab.closed("a closed shadow root out of reach")?;
     lab.view = newer;
 
     // Fields that only the page's wording or its changes give away.

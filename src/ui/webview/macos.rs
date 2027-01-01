@@ -20,6 +20,7 @@ use objc2::{
     AnyThread, DefinedClass, MainThreadOnly, Message, available, define_class, msg_send,
     rc::Retained,
     runtime::{AnyClass, AnyObject, Bool, ProtocolObject},
+    sel,
 };
 use objc2_app_kit::{
     NSBitmapImageFileType, NSBitmapImageRep, NSEvent, NSEventMask, NSEventModifierFlags,
@@ -636,7 +637,7 @@ fn address_of(origin: &WKSecurityOrigin) -> String {
     }
 }
 
-/// A world of our own for the watch script. From macOS 27 it can also look
+/// A world of our own for the watch script. From macOS 15.4 it can also look
 /// into closed shadow roots.
 fn world(mtm: MainThreadMarker) -> Retained<WKContentWorld> {
     if available!(macos = 27.0)
@@ -649,7 +650,26 @@ fn world(mtm: MainThreadMarker) -> Retained<WKContentWorld> {
             return msg_send![objc2::class!(WKContentWorld), worldWithConfiguration: &*config];
         }
     }
-    plain_world(mtm)
+    private_world().unwrap_or_else(|| plain_world(mtm))
+}
+
+/// The same before macOS 27, where WebKit has the setting from 15.4 but does not
+/// make it public. An update may take it away, so this looks for each part.
+/// WebKit knows such a world by its name, and throws if the same name comes
+/// with other settings. So no other world may have this one.
+fn private_world() -> Option<Retained<WKContentWorld>> {
+    let class = AnyClass::get(c"_WKContentWorldConfiguration")?;
+    let worlds = objc2::class!(WKContentWorld);
+    class.instance_method(sel!(setName:))?;
+    class.instance_method(sel!(setAllowAccessToClosedShadowRoots:))?;
+    worlds.class_method(sel!(_worldWithConfiguration:))?;
+    // SAFETY: all three are there, and take what WebKit's own header says.
+    unsafe {
+        let config: Retained<AnyObject> = msg_send![class, new];
+        let _: () = msg_send![&config, setName: ns_string!("initd-closed-roots")];
+        let _: () = msg_send![&config, setAllowAccessToClosedShadowRoots: true];
+        msg_send![worlds, _worldWithConfiguration: &*config]
+    }
 }
 
 fn plain_world(mtm: MainThreadMarker) -> Retained<WKContentWorld> {
