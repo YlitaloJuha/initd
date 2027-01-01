@@ -2,8 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>initd Rust</string>
-  <key>CFBundleDisplayName</key><string>initd Rust</string>
+  <key>CFBundleName</key><string>initd</string>
+  <key>CFBundleDisplayName</key><string>initd</string>
   <key>CFBundleIdentifier</key><string>dev.initd.rust</string>
   <key>CFBundleExecutable</key><string>initd</string>
   <key>CFBundleIconFile</key><string>initd</string>

@@ -3,6 +3,10 @@
 use super::*;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::{
+    Arc, Weak,
+    atomic::{AtomicU64, Ordering},
+};
 
 #[derive(Debug)]
 pub struct Choice {
@@ -115,7 +119,10 @@ impl Question {
 #[derive(Debug)]
 pub enum Reply {
     Approve,
+    ApproveRun,
+    ApproveSession,
     Decline,
+    DeclineWith(String),
     Answers(Answers),
 }
 
@@ -123,20 +130,127 @@ pub enum Reply {
 pub struct Request {
     pub id: u64,
     pub detail: String,
+    // A plan to approve, in Markdown.
+    pub plan: Option<String>,
+    // What to do instead, where the provider passes that on.
+    pub reason: Option<String>,
     pub action: &'static str,
+    // What the provider would stop asking about until its process ends.
+    pub covers: Option<String>,
+    // Whether the answer can count for the session, and what that means.
+    pub session: bool,
+    pub note: Option<String>,
+    // Gone once initd no longer needs the answer.
+    pub(super) open: Option<Weak<()>>,
     pub questions: Vec<Question>,
-    reply: Sender<Reply>,
+    pub(super) reply: Sender<Reply>,
+}
+
+// Whether a person can check all of a text at a glance. escape_debug spells
+// out anything that would not show, such as direction marks, as \u{…}.
+pub(super) fn readable(text: &str) -> bool {
+    text.chars().count() <= 240
+        && !text
+            .chars()
+            .any(|c| c.is_control() || c.escape_debug().len() > 2)
+}
+
+/// The text as it is, except that what would not show is spelled out as \u{…}.
+pub(crate) fn visible(text: &str, keep: &[char]) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        // escape_debug also spells out accents and vowel signs, which do show.
+        let mark = ('\u{300}'..'\u{2000}').contains(&c)
+            && !matches!(
+                c,
+                '\u{34f}' | '\u{61c}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
+            );
+        // Many emoji end in one of these.
+        let emoji = c == '\u{fe0f}' && out.ends_with(|c| c > '\u{2000}' && c != '\u{fe0f}');
+        let hidden = c.is_control() || !mark && !emoji && c.escape_debug().len() > 2;
+        if hidden && !keep.contains(&c) {
+            out.extend(c.escape_debug());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+pub(crate) struct Asked {
+    answer: Receiver<Reply>,
+    _open: Arc<()>,
+}
+impl Asked {
+    /// An error once nobody can answer any more, because the turn has ended.
+    pub(crate) fn answer(&self) -> Result<Option<Reply>> {
+        match self.answer.try_recv() {
+            Ok(reply) => Ok(Some(reply)),
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Disconnected) => bail!("The turn has ended"),
+        }
+    }
+}
+
+/// One counter for every question in the app. An alert compares the numbers of
+/// a chat, which can have questions from more than one place.
+fn next_id() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
 }
 
 impl Request {
+    /// A question that initd asks itself. It is withdrawn when the second part
+    /// is dropped.
+    pub(crate) fn from_initd(detail: String, note: String, session: bool) -> (Self, Asked) {
+        let (reply, answer) = mpsc::channel();
+        let open = Arc::new(());
+        let request = Self {
+            id: next_id(),
+            session,
+            note: Some(note),
+            open: Some(Arc::downgrade(&open)),
+            reply,
+            ..Self::approval(detail)
+        };
+        (
+            request,
+            Asked {
+                answer,
+                _open: open,
+            },
+        )
+    }
+
+    pub(crate) fn withdrawn(&self) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|open| open.strong_count() == 0)
+    }
+
+    pub(super) fn approval(detail: String) -> Self {
+        Self {
+            id: 0,
+            detail,
+            plan: None,
+            reason: None,
+            action: "Allow once",
+            covers: None,
+            session: false,
+            note: None,
+            open: None,
+            questions: vec![],
+            reply: mpsc::channel().0,
+        }
+    }
+
     #[cfg(test)]
     pub fn questionnaire(questions: Vec<Question>) -> Self {
         Self {
             id: 1,
-            detail: String::new(),
             action: "Send answers",
             questions,
-            reply: mpsc::channel().0,
+            ..Self::approval(String::new())
         }
     }
 
@@ -166,7 +280,6 @@ struct Waiting {
 }
 
 pub(super) struct Requests {
-    sequence: u64,
     pending: Vec<Waiting>,
     since: Instant,
     timeout: Option<Duration>,
@@ -175,7 +288,6 @@ pub(super) struct Requests {
 impl Default for Requests {
     fn default() -> Self {
         Self {
-            sequence: 0,
             pending: vec![],
             since: Instant::now(),
             timeout: Some(Duration::from_secs(60)),
@@ -195,9 +307,7 @@ impl Requests {
         &mut self,
         events: &Events,
         key: (&str, &Value),
-        detail: String,
-        action: &'static str,
-        questions: Vec<Question>,
+        mut request: Request,
         encode: impl FnOnce(Reply) -> Value + 'static,
     ) -> Result<()> {
         let (thread, native) = key;
@@ -219,21 +329,15 @@ impl Requests {
             "Too many pending provider requests"
         );
         let (tx, rx) = mpsc::channel();
-        self.sequence += 1;
+        (request.id, request.reply) = (next_id(), tx);
         self.pending.push(Waiting {
-            id: self.sequence,
+            id: request.id,
             native: native.clone(),
             thread: thread.to_owned(),
             reply: rx,
             encode: Box::new(encode),
         });
-        events.emit(Signal::Ask(Request {
-            id: self.sequence,
-            detail,
-            action,
-            questions,
-            reply: tx,
-        }));
+        events.emit(Signal::Ask(request));
         Ok(())
     }
 
@@ -338,6 +442,54 @@ mod tests {
     }
 
     #[test]
+    fn a_typed_answer_is_only_sent_where_the_provider_takes_one() {
+        for (p, other, multiple, typed, then_b) in [
+            (Provider::Claude, Value::Null, false, &["C"][..], &["B"][..]),
+            (
+                Provider::Claude,
+                Value::Null,
+                true,
+                &["C", "A"],
+                &["C", "A", "B"],
+            ),
+            (Provider::Codex, Value::Null, false, &["A"], &["B"]),
+            (Provider::Codex, json!(true), false, &["C"], &["B"]),
+        ] {
+            let ask = json!([{"id":"q","question":"Which?","isOther":other,"multiSelect":multiple,
+                "options":[{"label":"A"},{"label":"B"}]}]);
+            let mut q = Question::parse(p, &ask).unwrap().pop().unwrap();
+            q.select(0);
+            q.other = "C".into();
+            assert_eq!(q.answers().unwrap(), typed, "{p:?}");
+            q.select(1);
+            assert_eq!(q.answers().unwrap(), then_b, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn a_text_shows_what_would_be_hidden_and_leaves_the_rest_alone() {
+        for plain in ["naïve cafe\u{301} ไม่ใช่ हिन्दी \"C:\\a\" ⚠\u{fe0f} 💬\n", ""]
+        {
+            assert_eq!(visible(plain, &['\n']), plain);
+        }
+        for (text, shown) in [
+            ("a\tb\rc\u{1b}[2K\0", r"a\tb\rc\u{1b}[2K\0"),
+            ("\u{202e}txt.exe\u{200b}", r"\u{202e}txt.exe\u{200b}"),
+            // Marks that belong to a letter and still do not show.
+            (
+                "rm\u{fe0f} -r\u{34f}\u{200c}",
+                r"rm\u{fe0f} -r\u{34f}\u{200c}",
+            ),
+            (
+                "⚠\u{fe0f}\u{fe0f}\u{e0041}\u{e0101}",
+                "⚠\u{fe0f}\\u{fe0f}\\u{e0041}\\u{e0101}",
+            ),
+        ] {
+            assert_eq!(visible(text, &[]), shown);
+        }
+    }
+
+    #[test]
     fn silence_deadlines_exclude_tools_and_pending_approvals() -> Result<()> {
         let mut requests = Requests::default();
         let start = requests.since;
@@ -355,9 +507,7 @@ mod tests {
         requests.ask(
             &events,
             ("child", &json!(1)),
-            "Approval".into(),
-            "Allow once",
-            vec![],
+            Request::approval("Approval".into()),
             |_| Value::Null,
         )?;
         requests.check_timeout(start + Duration::from_secs(3600))?;
@@ -373,6 +523,94 @@ mod tests {
     }
 
     #[test]
+    fn streamed_codex_reasoning_restarts_the_silence_deadline() -> Result<()> {
+        let cancel = AtomicBool::new(false);
+        let events = Events::new(&|_| {}, &cancel);
+        let mut requests = Requests::default();
+        let mut stream = codex::Stream::default();
+        stream.root = "root".into();
+        let mut send = |method: &str, mut params: Value, requests: &mut Requests| {
+            params["threadId"] = json!("root");
+            params["turnId"] = json!("turn");
+            stream.receive(method, &params, &events, requests)
+        };
+        send("turn/started", json!({"turn":{"id":"turn"}}), &mut requests)?;
+        let item = json!({"item":{"type":"reasoning","id":"think"}});
+        send("item/started", item, &mut requests)?;
+        for method in [
+            "item/reasoning/summaryTextDelta",
+            "item/reasoning/textDelta",
+        ] {
+            // Age the previous timestamp without depending on clock resolution.
+            requests.since = Instant::now() - Duration::from_secs(1);
+            let deadline = requests.since + Duration::from_secs(600);
+            let delta = json!({"itemId":"think","delta":"Comparing"});
+            send(method, delta, &mut requests)?;
+            requests.check_timeout(deadline).context(method)?;
+            // Turning off timeouts would also let us pass the old deadline.
+            let resumed = requests.since;
+            requests
+                .check_timeout(resumed + Duration::from_secs(599))
+                .context(method)?;
+            assert!(
+                requests
+                    .check_timeout(resumed + Duration::from_secs(600))
+                    .is_err(),
+                "{method} must leave a live deadline"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_codex_sleep_has_no_silence_deadline() -> Result<()> {
+        let cancel = AtomicBool::new(false);
+        let events = Events::new(&|_| {}, &cancel);
+        let mut requests = Requests::default();
+        let mut stream = codex::Stream::default();
+        stream.root = "root".into();
+        for (method, outlasts) in [
+            ("turn/started", false),
+            ("item/started", true),
+            ("item/completed", false),
+        ] {
+            let params = json!({"threadId":"root","turnId":"turn","turn":{"id":"turn"},
+                "item":{"type":"sleep","id":"nap","durationMs":1_200_000}});
+            stream.receive(method, &params, &events, &mut requests)?;
+            let end = requests.since + Duration::from_millis(1_200_000);
+            assert_eq!(requests.check_timeout(end).is_ok(), outlasts, "{method}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_finished_agent_neither_lifts_nor_holds_the_silence_deadline() -> Result<()> {
+        let cancel = AtomicBool::new(false);
+        let events = Events::new(&|_| {}, &cancel);
+        let mut requests = Requests::default();
+        let mut stream = codex::Stream::default();
+        stream.root = "root".into();
+        let command = |id: &str| json!({"type":"commandExecution","id":id,"command":"make"});
+        for (thread, method, item, unlimited) in [
+            ("root", "turn/started", Value::Null, false),
+            ("child", "thread/started", Value::Null, false),
+            ("child", "turn/started", Value::Null, false),
+            ("root", "item/started", command("build"), true),
+            ("child", "item/started", command("left"), true),
+            ("child", "turn/completed", Value::Null, true),
+            ("root", "item/completed", command("build"), false),
+        ] {
+            let params = json!({"threadId":thread,"turn":{"id":thread},"item":item,
+                "thread":{"id":"child","parentThreadId":"root"}});
+            stream.receive(method, &params, &events, &mut requests)?;
+            let end = requests.since + Duration::from_secs(600);
+            let held = requests.check_timeout(end).is_ok();
+            assert_eq!(held, unlimited, "{thread} {method}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn withdrawals_and_duplicate_ids_are_scoped_to_the_requesting_thread() -> Result<()> {
         let seen = std::cell::RefCell::new(vec![]);
         let collect = |s| seen.borrow_mut().push(s);
@@ -383,9 +621,7 @@ mod tests {
             requests.ask(
                 &events,
                 (thread, &json!(0)),
-                "Approval".into(),
-                "Allow once",
-                vec![],
+                Request::approval("Approval".into()),
                 |_| Value::Null,
             )?;
         }
@@ -396,7 +632,8 @@ mod tests {
         assert_eq!(requests.pending[0].thread, "b");
         assert!(matches!(
             seen.borrow().as_slice(),
-            [Signal::Ask(_), Signal::Ask(_), Signal::Withdraw(1)]
+            [Signal::Ask(first), Signal::Ask(second), Signal::Withdraw(id)]
+                if first.id == *id && second.id > *id
         ));
         Ok(())
     }
@@ -429,9 +666,7 @@ mod tests {
         requests.ask(
             &events,
             ("root", &json!("a")),
-            "Approval".into(),
-            "Allow once",
-            vec![],
+            Request::approval("Approval".into()),
             |r| json!({"declined": matches!(r, Reply::Decline)}),
         )?;
         assert_eq!(requests.next(&mut pipe, &events)?["declined"], true);

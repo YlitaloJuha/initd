@@ -29,6 +29,7 @@ enum Step {
     Setup,
     Changed,
     Running(Receiver<Reply<Converted>>, bool),
+    Ready(Converted),
     Failed(String),
 }
 
@@ -79,6 +80,19 @@ impl Documents {
         if self.jobs.is_empty() && s.draft.markdown.is_empty() {
             return false;
         }
+        // One chat's reader setup holds back the install button in the others.
+        for job in self.jobs.values_mut() {
+            if let Step::Running(rx, _) = &job.step {
+                job.step = match rx.try_recv() {
+                    Ok(Ok(files)) => Step::Ready(files),
+                    Ok(Err(message)) => Step::Failed(message),
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        Step::Failed("Conversion interrupted".into())
+                    }
+                    Err(mpsc::TryRecvError::Empty) => continue,
+                };
+            }
+        }
         let paths = s.draft.documents();
         let n = s.draft.markdown.len();
         if paths.is_empty() {
@@ -107,22 +121,12 @@ impl Documents {
             );
             return n > 0;
         }
-        let Some(job) = self.jobs.get_mut(&s.id) else {
-            return false;
-        };
-        if let Step::Running(rx, _) = &job.step {
-            match rx.try_recv() {
-                Ok(Ok(files)) => {
-                    s.draft.markdown = files;
-                    self.jobs.remove(&s.id);
-                    return true;
-                }
-                Ok(Err(message)) => job.step = Step::Failed(message),
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    job.step = Step::Failed("Conversion interrupted".into())
-                }
-                Err(mpsc::TryRecvError::Empty) => {}
-            }
+        if let Some(job) = self.jobs.get_mut(&s.id)
+            && let Step::Ready(files) = &mut job.step
+        {
+            s.draft.markdown = std::mem::take(files);
+            self.jobs.remove(&s.id);
+            return true;
         }
         false
     }
@@ -157,25 +161,45 @@ impl Documents {
         if let Some(job) = self.jobs.get(&s.id) {
             match &job.step {
                 Step::Running(_, install) => {
-                    ui.spinner();
+                    dots::show(ui, Sign::Work);
                     ui.label(label(if *install {
                         "Setting up…"
                     } else {
                         "Converting…"
                     }));
                 }
+                Step::Ready(_) => {}
                 Step::Changed => {
                     ui.label(label("Documents changed"));
-                    if ui.small_button("Convert again").clicked() {
+                    if ui.button("Convert again").clicked() {
                         start = Some(false);
                     }
                 }
                 Step::Setup | Step::Failed(_) => {
                     let failed = matches!(job.step, Step::Failed(_));
-                    if failed && ui.small_button("Retry").clicked() {
+                    if failed && ui.button("Retry").clicked() {
                         start = Some(false);
                     }
                     if !failed || job.external_cli {
+                        let source = if files.len() == 1 {
+                            chrome::short(&file_name(&files[0]), 40)
+                        } else {
+                            model::count(files.len(), "document")
+                        };
+                        ui.end_row();
+                        ui.label(label(format!(
+                            "Extract Markdown from {source} locally. The provider receives the text when you send. Review it in Preview prompt."
+                        )));
+                        ui.end_row();
+                        if ui
+                            .button("Use reference")
+                            .tip("Leave only the file references in your draft")
+                            .clicked()
+                        {
+                            self.jobs.remove(&s.id);
+                            s.draft.markdown.clear();
+                            return true;
+                        }
                         let name = if failed {
                             "Install readers"
                         } else {
@@ -183,7 +207,7 @@ impl Documents {
                         };
                         if self.jobs.values().any(|j| matches!(j.step, Step::Running(_, true))) {
                             ui.label(label("Setup in progress"));
-                        } else if ui.small_button(name)
+                        } else if ui.button(name)
                             .on_hover_text("Download MarkItDown and its document readers into initd’s private Python environment, then convert the files. Requires uv (selects Python 3.13) or Python 3.11–3.14.")
                             .clicked()
                         {
@@ -191,6 +215,7 @@ impl Documents {
                         }
                     }
                     if let Step::Failed(message) = &job.step {
+                        ui.end_row();
                         ui.add(egui::Label::new(label(message).color(colors().warn)).wrap());
                     }
                 }
@@ -242,5 +267,43 @@ mod tests {
         s.draft.text = "Review @b.docx.bak".into();
         assert!(docs.poll(&mut s));
         assert!(s.draft.markdown.is_empty() && !docs.pending(&s));
+    }
+    #[test]
+    fn a_failed_setup_in_another_chat_no_longer_blocks_this_one() {
+        let ctx = Context::default();
+        configure(&ctx);
+        let mut docs = Documents::default();
+        let route = Route::Single(Provider::Codex);
+        let mut left = Session::new(vec![], route);
+        left.draft.add_reference("@a.pdf".into(), "a.pdf".into());
+        let mut front = Session::new(vec![], route);
+        front.draft = left.draft.clone();
+        let (tx, rx) = mpsc::channel();
+        for (s, step) in [(&left, Step::Running(rx, true)), (&front, Step::Setup)] {
+            let job = Job {
+                paths: s.draft.documents(),
+                cancel: Arc::default(),
+                step,
+                external_cli: false,
+            };
+            docs.jobs.insert(s.id.clone(), job);
+        }
+        let mut shows = |text: &str| {
+            let out = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    docs.poll(&mut front);
+                    docs.control(ui, &mut front, Path::new("data"));
+                });
+            });
+            out.shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == text))
+        };
+        assert!(shows("Setup in progress") && !shows("Install MarkItDown"));
+        // Only the front chat is drawn while the other one's setup ends.
+        tx.send(Err("offline".into())).unwrap();
+        assert!(shows("Install MarkItDown") && !shows("Setup in progress"));
+        docs.poll(&mut left);
+        assert!(matches!(&docs.jobs[&left.id].step, Step::Failed(e) if e == "offline"));
     }
 }

@@ -1,10 +1,11 @@
 //! A stream can restart midway through a message. Keep the final snapshot
 //! authoritative without resending the whole answer on each token.
 use super::{Events, Signal};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 struct Part {
+    id: String,
     text: String,
     done: bool,
 }
@@ -12,22 +13,53 @@ struct Part {
 #[derive(Default)]
 pub(super) struct Transcript<const SUMMARY: bool = false> {
     parts: Vec<Part>,
-    index: HashMap<String, usize>,
+}
+
+impl Transcript {
+    // A plan that Claude asked about is not its answer. If the last
+    // assistant frame was lost, the result can still finish its text.
+    pub fn result(&mut self, value: &str, events: &Events) {
+        if value.trim().is_empty() {
+            return;
+        }
+        let mut replies = self
+            .parts
+            .iter()
+            .rev()
+            .filter(|p| !p.id.starts_with("plan:"));
+        let Some(last) = replies.next() else {
+            return self.complete("result", value, events);
+        };
+        let blank = last.text.trim().is_empty() && replies.all(|p| p.text.trim().is_empty());
+        if blank || (!last.done && value.starts_with(&last.text)) {
+            let id = last.id.clone();
+            self.confirm(&id, value, events);
+        }
+    }
+
+    // A turn snapshot can fill or correct even a completed item. Ordinary
+    // duplicate completion events and late deltas still leave it alone.
+    pub fn confirm(&mut self, id: &str, value: &str, events: &Events) {
+        let i = self.position(id);
+        if !self.parts[i].done {
+            self.complete(id, value, events);
+        } else if self.parts[i].text != value {
+            self.parts[i].text = value.to_owned();
+            self.publish(events);
+        }
+    }
 }
 
 impl<const SUMMARY: bool> Transcript<SUMMARY> {
-    pub fn is_empty(&self) -> bool {
-        self.parts.is_empty()
-    }
-
     fn position(&mut self, id: &str) -> usize {
-        if let Some(i) = self.index.get(id) {
-            return *i;
+        if let Some(i) = self.parts.iter().rposition(|p| p.id == id) {
+            return i;
         }
-        let i = self.parts.len();
-        self.index.insert(id.into(), i);
-        self.parts.push(Part::default());
-        i
+        self.parts.push(Part {
+            id: id.into(),
+            ..Part::default()
+        });
+        self.parts.len() - 1
     }
 
     fn publish(&self, events: &Events) {
@@ -90,29 +122,56 @@ impl<const SUMMARY: bool> Transcript<SUMMARY> {
         self.parts[i].done = true;
     }
 
+    // Claude's finished blocks name their message, not their "message:index"
+    // part. They arrive in order, and an empty one never streamed a part.
+    pub fn streamed(&self, message: &str, block: &str) -> Option<String> {
+        self.parts
+            .iter()
+            .filter(|p| !p.done && !block.is_empty())
+            .find(|p| p.id.rsplit_once(':').is_some_and(|(m, _)| m == message))
+            .map(|p| p.id.clone())
+    }
+
     // Silent retries can abandon a partial final answer without a retry event.
     pub fn reconcile(
         &mut self,
-        candidates: &std::collections::HashSet<String>,
-        reported: &std::collections::HashSet<&str>,
+        candidates: &HashSet<String>,
+        reported: &HashMap<&str, usize>,
         events: &Events,
     ) {
-        let latest = candidates
+        // A later stream can have been abandoned. Keep its partial text
+        // only if the turn did not supply a confirmed answer.
+        let answer = |p: &Part| candidates.contains(&p.id) && !p.text.trim().is_empty();
+        let confirmed = self
+            .parts
             .iter()
-            .filter_map(|id| self.index.get(id))
-            .copied()
-            .filter(|&i| !self.parts[i].text.trim().is_empty())
-            .max();
+            .any(|p| p.done && reported.contains_key(p.id.as_str()) && answer(p));
+        let latest = self.parts.iter().rposition(answer).filter(|_| !confirmed);
         let mut changed = false;
-        for id in candidates {
-            if let Some(&i) = self.index.get(id)
-                && !self.parts[i].done
+        for (i, part) in self.parts.iter_mut().enumerate() {
+            if candidates.contains(&part.id)
+                && !part.done
                 && Some(i) != latest
-                && !reported.contains(id.as_str())
+                && !reported.contains_key(part.id.as_str())
             {
-                changed |= !self.parts[i].text.is_empty();
-                self.parts[i].text.clear();
+                changed |= !part.text.is_empty();
+                part.text.clear();
             }
+        }
+        // A streamed answer can arrive before earlier commentary which is
+        // present only in the snapshot. Keep unlisted messages in place.
+        let mut slots: Vec<_> = self
+            .parts
+            .iter_mut()
+            .filter(|p| reported.contains_key(p.id.as_str()))
+            .collect();
+        if !slots.iter().map(|p| reported[p.id.as_str()]).is_sorted() {
+            let mut ordered: Vec<_> = slots.iter_mut().map(|p| std::mem::take(*p)).collect();
+            ordered.sort_unstable_by_key(|p| reported[p.id.as_str()]);
+            for (slot, part) in slots.into_iter().zip(ordered) {
+                *slot = part;
+            }
+            changed = true;
         }
         if changed {
             self.publish(events);
@@ -123,22 +182,6 @@ impl<const SUMMARY: bool> Transcript<SUMMARY> {
         // A retry can reuse a previous item id or allocate a new one.
         // Retain completed commentary in either case.
         if self.parts.iter().any(|p| !p.done) {
-            let mut indices = vec![None; self.parts.len()];
-            let mut next = 0;
-            for (i, p) in self.parts.iter().enumerate() {
-                if p.done {
-                    indices[i] = Some(next);
-                    next += 1;
-                }
-            }
-            self.index.retain(|_, i| {
-                if let Some(n) = indices[*i] {
-                    *i = n;
-                    true
-                } else {
-                    false
-                }
-            });
             self.parts.retain(|p| p.done);
             self.publish(events);
         }

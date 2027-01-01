@@ -107,7 +107,8 @@ pub fn reference(p: Provider, id: &str) -> Option<Rate> {
         fast,
     })
 }
-/// Prices one charge. A custom rate wins over the CLI's amount. Otherwise the
+/// Prices one charge. A custom rate wins over the CLI's amount, unless it
+/// lacks the Fast multiplier a Fast charge needs. Otherwise the
 /// CLI's amount is the total and a known rate only splits it by type. Cache
 /// savings compare cache reads with the same tokens billed as new input.
 pub fn estimate(custom: &Prices, p: Provider, fast: bool, c: &Charge) -> Cost {
@@ -115,7 +116,7 @@ pub fn estimate(custom: &Prices, p: Provider, fast: bool, c: &Charge) -> Cost {
     let known = c
         .usd
         .filter(|n| n.is_finite() && *n >= 0.)
-        .filter(|_| rate.is_none());
+        .filter(|_| rate.is_none_or(|r| fast && r.fast <= 0.));
     let list = c.tokens.zip(
         rate.copied()
             .or_else(|| reference(p, &c.model))
@@ -283,6 +284,19 @@ mod tests {
         };
         let cost = estimate(&custom, Provider::Claude, false, &unknown);
         assert_eq!((cost.reported, cost.input, cost.total()), (12., 0., 12.));
+        // Nothing to split it by, yet still charged.
+        let uncounted = Charge {
+            tokens: tokens(0, 0, 0, 0),
+            ..c.clone()
+        };
+        let cost = estimate(&custom, Provider::Claude, false, &uncounted);
+        assert_eq!((cost.reported, cost.total()), (12., 12.));
+        let negative = Charge {
+            usd: Some(-12.),
+            ..c.clone()
+        };
+        let cost = estimate(&custom, Provider::Claude, false, &negative);
+        assert!(close(cost.total(), 24.));
         custom[0].insert(
             c.model.clone(),
             Rate {
@@ -295,26 +309,30 @@ mod tests {
             estimate(&custom, Provider::Claude, false, &c).total(),
             2.
         ));
+        // Without a Fast rate, a Fast turn has no price rather than a price of zero.
+        let unpriced = Charge { usd: None, ..c };
+        let cost = estimate(&custom, Provider::Claude, true, &unpriced);
+        assert_eq!((cost.missing, cost.priced), (1, 0));
     }
     #[test]
     fn fast_cost_and_premium_are_parts_of_the_total() {
         let custom = Prices::default();
         let c = Charge {
             model: "gpt-6.3-astra".into(),
-            tokens: tokens(1_000_000, 0, 0, 0),
+            tokens: tokens(1_000_000, 1_000_000, 1_000_000, 1_000_000),
             usd: None,
         };
+        // Standard: input $8, read $0.40, write $10 and output $40.
         let fast = estimate(&custom, Provider::Codex, true, &c);
-        assert!(close(fast.total(), 16.));
+        assert!(close(fast.total(), 116.8));
         assert!(close(fast.input, 16.));
-        assert!(close(fast.premium, 8.));
-        assert!(close(fast.fast, 16.));
+        assert!(close(fast.premium, 58.4));
+        assert!(close(fast.fast, 116.8));
         let mut both = estimate(&custom, Provider::Codex, false, &c);
         assert_eq!(both.fast, 0.);
         both.add(fast);
         let (standard, quick) = both.by_speed();
-        assert!(close(standard, 8.) && close(quick, 16.));
-        assert!(close(both.total(), 24.));
+        assert!(close(standard, 58.4) && close(quick, 116.8));
         let reported = Charge {
             model: "unknown".into(),
             usd: Some(3.),
@@ -322,6 +340,19 @@ mod tests {
         };
         let cost = estimate(&custom, Provider::Codex, true, &reported);
         assert_eq!((cost.fast, cost.premium), (3., 0.));
+        both.add(cost);
+        for (sum, expected) in [
+            (both.input, 24.),
+            (both.read, 1.2),
+            (both.write, 30.),
+            (both.output, 120.),
+            (both.reported, 3.),
+            (both.total(), 178.2),
+            (both.premium, 58.4),
+            (both.cache_savings, 22.8),
+        ] {
+            assert!(close(sum, expected), "{sum} is not {expected}");
+        }
         let mut mix = Cost::default();
         mix.add(estimate(&custom, Provider::Codex, false, &c));
         mix.add(estimate(
@@ -335,5 +366,23 @@ mod tests {
         ));
         assert_eq!(mix.unpriced_share(), 0.5);
         assert_eq!(Cost::default().unpriced_share(), 0.);
+    }
+
+    #[test]
+    fn an_unknown_fast_multiplier_keeps_the_reported_amount() {
+        let c = Charge {
+            model: "claude-opus-5-5".into(),
+            tokens: tokens(1_000_000, 0, 0, 0),
+            usd: Some(9.),
+        };
+        let mut custom = Prices::default();
+        let rate = Rate {
+            input: 3.,
+            ..Default::default()
+        };
+        custom[0].insert(c.model.clone(), rate);
+        let cost = |fast| estimate(&custom, Provider::Claude, fast, &c);
+        assert_eq!((cost(true).total(), cost(true).missing), (9., 0));
+        assert!(close(cost(false).total(), 3.));
     }
 }

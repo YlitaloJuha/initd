@@ -27,7 +27,7 @@ pub(super) struct Item {
 }
 impl Item {
     fn name(&self, media: &Path) -> String {
-        if self.path.starts_with(media) && paint::is_image(&self.path) {
+        if self.path.starts_with(media) {
             "Image".into()
         } else {
             file_name(&self.path)
@@ -42,13 +42,6 @@ impl Item {
     }
 }
 
-/// The running job an agent belongs to, so its Stop reaches the right one.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Owner {
-    Active,
-    Background(Provider),
-}
-
 pub(super) struct Agent {
     provider: Provider,
     id: Option<String>,
@@ -57,9 +50,10 @@ pub(super) struct Agent {
     recent: bool,
     history: Option<usize>,
     waiting: bool,
-    owner: Option<Owner>,
     age: Option<Duration>,
     stoppable: bool,
+    /// What it does, unless it waits, stops or is done.
+    sign: Option<Sign>,
 }
 impl Agent {
     fn finished(&self) -> bool {
@@ -90,6 +84,8 @@ pub(super) struct Stacks {
     /// Absolute prompt rows, including turns before "Load earlier messages".
     pub(super) chapters: Vec<usize>,
     pub(super) jump: Option<usize>,
+    /// A message to mark for a moment, and since when.
+    pub(super) mark: Option<(usize, f64)>,
     pub(super) reading: Option<usize>,
     pub(super) at_bottom: bool,
     pub(super) new_file: bool,
@@ -132,11 +128,6 @@ impl Stacks {
             Kind::Agents => self.agents.len(),
         }
     }
-
-    fn select(&mut self, kind: Kind, n: usize) {
-        self.selection = Some((kind, n));
-        self.preview = None;
-    }
 }
 
 impl App {
@@ -154,13 +145,27 @@ impl App {
         }
         // Checkpointed history is append-only. Only the live tail and draft
         // change between entries. Keep repeated paths from different turns.
-        let old_count = deck.files.len();
+        // The user's own attachments are not new to them.
+        let received = |deck: &Stacks| {
+            let from_agent = |item: &&Item| match item.source {
+                Source::Entry(i) => !s.history[i].input,
+                Source::Live(_) => true,
+                Source::Draft => false,
+            };
+            deck.files.iter().filter(from_agent).count()
+        };
+        let old_count = received(deck);
+        let selected_file = deck
+            .selection
+            .filter(|(kind, _)| *kind == Kind::Files)
+            .and_then(|(_, n)| Some((n, deck.files.get(n)?.path.clone())));
         if !deck.at_bottom && deck.entries < s.history.len() {
             *self.show_history.entry(idx).or_insert(60) += s.history.len() - deck.entries;
         }
         deck.files.truncate(deck.saved);
         for (i, e) in s.history.iter().enumerate().skip(deck.entries) {
-            deck.extend(Source::Entry(i), &e.files);
+            let files: Vec<_> = e.files.iter().map(|f| s.current(f)).collect();
+            deck.extend(Source::Entry(i), &files);
             if e.input {
                 deck.chapters.push(i);
             }
@@ -181,17 +186,11 @@ impl App {
             }
         });
         deck.agents.clear();
-        let jobs = self
-            .jobs
-            .get(&idx)
-            .map(|job| (Owner::Active, job))
-            .into_iter()
-            .chain(BOTH.into_iter().filter_map(|p| {
-                self.background_jobs
-                    .get(&(idx, p))
-                    .map(|job| (Owner::Background(p), job))
-            }));
-        for (owner, job) in jobs {
+        let jobs = self.jobs.get(&idx).into_iter().chain(
+            BOTH.into_iter()
+                .filter_map(|p| self.background_jobs.get(&(idx, p))),
+        );
+        for job in jobs {
             let can_stop = !job.stopping();
             let p = job.route.provider();
             let live = &job.sides[p as usize];
@@ -216,9 +215,9 @@ impl App {
                 recent: false,
                 history: None,
                 waiting,
-                owner: Some(owner),
                 age: Some(job.elapsed()),
                 stoppable: can_stop,
+                sign: Sign::of(job),
             });
             for (id, (name, status)) in &live.agents {
                 let active = model::agent_active(status);
@@ -230,16 +229,24 @@ impl App {
                     recent: false,
                     history: None,
                     waiting: false,
-                    owner: Some(owner),
                     age: live.since.get(id).filter(|_| active).map(Instant::elapsed),
                     stoppable: can_stop && active && live.targets.contains_key(id),
+                    sign: (can_stop && active && !status.eq_ignore_ascii_case("stopping"))
+                        .then_some(Sign::Think),
                 });
             }
         }
-        if !deck.at_bottom && deck.files.len() > old_count {
+        if !deck.at_bottom && received(deck) > old_count {
             deck.new_file = true;
         }
         deck.extend(Source::Draft, &s.draft.inputs());
+        // Live images arrive ahead of the draft's.
+        if let Some((n, path)) = selected_file
+            && deck.files.get(n).is_none_or(|f| f.path != path)
+            && let Some(n) = deck.files.iter().rposition(|f| f.path == path)
+        {
+            deck.selection = Some((Kind::Files, n));
+        }
         // Keep the latest recorded run for each provider when it goes idle.
         // An old thread id alone does not mean a process is running.
         for p in BOTH {
@@ -258,9 +265,9 @@ impl App {
                     recent: true,
                     history: Some(entry),
                     waiting: false,
-                    owner: None,
                     age: None,
                     stoppable: false,
+                    sign: None,
                 });
             }
         }
@@ -283,9 +290,9 @@ impl App {
                     recent: true,
                     history: None,
                     waiting: false,
-                    owner: None,
                     age: None,
                     stoppable: false,
+                    sign: None,
                 });
             }
         }
@@ -300,15 +307,6 @@ impl App {
         }
     }
 
-    pub(super) fn toggle_stack(&mut self, ctx: &Context, kind: Kind) {
-        let visible = match kind {
-            Kind::Agents => &mut self.desk.appearance.agents,
-            Kind::Files => &mut self.desk.appearance.thumbnails,
-        };
-        *visible = !*visible;
-        self.changed(ctx);
-    }
-
     pub(super) fn show_stack(&mut self, ctx: &Context, kind: Kind) {
         self.hide_chat = false;
         self.sync_stacks();
@@ -320,27 +318,20 @@ impl App {
             .into();
             return;
         }
-        let visible = match kind {
-            Kind::Agents => self.desk.appearance.agents,
-            Kind::Files => self.desk.appearance.thumbnails,
+        let (visible, n) = match kind {
+            Kind::Agents => (&mut self.desk.appearance.agents, 0),
+            Kind::Files => (&mut self.desk.appearance.thumbnails, self.stacks.focus()),
         };
-        if !visible {
-            self.toggle_stack(ctx, kind);
+        if !std::mem::replace(visible, true) {
+            self.changed(ctx);
         }
-        self.open_stack(
-            kind,
-            if kind == Kind::Files {
-                self.stacks.focus()
-            } else {
-                0
-            },
-            None,
-        );
+        self.open_stack(kind, n, None);
     }
 
     fn open_stack(&mut self, kind: Kind, n: usize, focus: Option<egui::Id>) {
         self.stacks.restore_focus = focus;
-        self.stacks.select(kind, n);
+        self.stacks.selection = Some((kind, n));
+        self.stacks.preview = None;
         self.dialog = Dialog::Stack;
     }
 }

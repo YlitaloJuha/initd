@@ -12,6 +12,9 @@ fi
 rust_notice="$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html"
 test -s "$rust_notice" || { echo "Missing Rust standard library notices" >&2; exit 1; }
 
+# Panic messages name source files. Keep the account name out of their paths.
+paths="target.'cfg(all())'.rustflags=['--remap-path-prefix=$HOME=~']"
+
 case "${1:-mac}" in
   mac|mac-universal)
     export MACOSX_DEPLOYMENT_TARGET=12.0
@@ -54,7 +57,7 @@ case "${1:-mac}" in
     }
     app="$dest/initd Rust.app"
     setup="$dest/initd Setup.app"
-    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$dest/initd.iconset" \
+    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" \
         "$setup/Contents/MacOS" "$setup/Contents/Resources"
     app_bin="$app/Contents/MacOS/initd"
     setup_bin="$setup/Contents/MacOS/setup"
@@ -63,8 +66,8 @@ case "${1:-mac}" in
         arch=universal
         for cpu in aarch64 x86_64; do
             target="$cpu-apple-darwin"
-            cargo build --locked --release --target "$target"
-            INITD_VERSION="$version" rustc --edition 2024 -O -C strip=symbols --target "$target" \
+            cargo build --config "$paths" --locked --release --target "$target"
+            INITD_VERSION="$version" rustc --edition 2024 -C opt-level=s -C lto -C strip=symbols --target "$target" \
                 scripts/installer/macos.rs -o "$dest/setup-$cpu"
         done
         lipo -create "$target_dir/aarch64-apple-darwin/release/initd" \
@@ -76,9 +79,9 @@ case "${1:-mac}" in
         done
     else
         arch=$(uname -m)
-        cargo build --locked --release
+        cargo build --config "$paths" --locked --release
         cp "$target_dir/release/initd" "$app_bin"
-        INITD_VERSION="$version" rustc --edition 2024 -O -C strip=symbols \
+        INITD_VERSION="$version" rustc --edition 2024 -C opt-level=s -C lto -C strip=symbols \
             scripts/installer/macos.rs -o "$setup_bin"
     fi
     for bundle in "$app" "$setup"; do
@@ -87,18 +90,14 @@ case "${1:-mac}" in
     done
     cp scripts/Credits.html "$app/Contents/Resources/"
     icon="$app/Contents/Resources/initd.icns"
-    for png in assets/initd.iconset/*.png; do
-        if [ ! -s "$icon" ] || [ "$png" -nt "$icon" ]; then
-            cp assets/initd.iconset/*.png "$dest/initd.iconset/"
-            iconutil -c icns -o "$icon" "$dest/initd.iconset"
-            break
-        fi
-    done
+    iconutil -c icns -o "$icon" assets/initd.iconset
+    python3 scripts/pack-icon.py "$icon"
     sed "s/@VERSION@/$version/g" scripts/rust-Info.plist > "$app/Contents/Info.plist"
     archive="$dest/initd-macos-$arch.zip"
     bundle_zip "$app" "$archive"
 
-    cp "$archive" "$setup/Contents/Resources/initd.zip"
+    # Far smaller than a ZIP. macOS can read it since version 11.
+    aa archive -D "$app" -a lzma -b 64m -exclude-field uid,gid -o "$setup/Contents/Resources/initd.aar"
     cp "$icon" "$setup/Contents/Resources/initd.icns"
     info="$setup/Contents/Info.plist"
     cp "$app/Contents/Info.plist" "$info"
@@ -125,7 +124,7 @@ case "${1:-mac}" in
         exit 1
     }
     export CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_LINKER=aarch64-w64-mingw32-clang
-    python3 scripts/installer/windows-gnu.py "$dest" "$rust_notice"
+    python3 scripts/installer/windows-gnu.py "$dest" "$rust_notice" "$paths"
     ;;
   *) echo "usage: sh scripts/package-rust.sh [mac|mac-universal|windows-arm64]" >&2; exit 2 ;;
 esac

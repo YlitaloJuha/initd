@@ -1,19 +1,24 @@
 use super::*;
+use egui::{Align, Align2, Layout, Rect, Sense, UiBuilder};
 use std::collections::BTreeSet;
 
-fn popover(ui: &Ui) -> Frame {
-    Frame::popup(ui.style())
-        .corner_radius(13)
-        .inner_margin(10)
-        .stroke(Stroke::new(1_f32, colors().border))
-        .fill(colors().bar)
+fn selectable(resp: Response, selected: bool, label: &str) -> Response {
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            resp.enabled(),
+            selected,
+            label,
+        )
+    });
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn mode(id: &str) -> (Icon, &'static str) {
     match id {
         "read-only" => (Icon::Lock, "Read project files without writing changes."),
         "plan" => (
-            Icon::File,
+            Icon::FileText,
             "Explore the project and plan changes before editing.",
         ),
         "manual" | "untrusted" => (Icon::Lock, "Ask before actions that need your approval."),
@@ -23,17 +28,17 @@ fn mode(id: &str) -> (Icon, &'static str) {
         ),
         "on-request" => (Icon::Pencil, "Edit the workspace and ask for extra access."),
         "never" => (
-            Icon::Shield,
+            Icon::ShieldX,
             "Work inside the workspace. Deny requests for more access.",
         ),
-        "dontAsk" => (Icon::Shield, "Deny tools that would require a prompt."),
+        "dontAsk" => (Icon::ShieldX, "Deny tools that would require a prompt."),
         "auto" => (
-            Icon::Sparkle,
+            Icon::ShieldCheck,
             "Let Claude review tool requests automatically.",
         ),
         "danger-full-access" | "bypassPermissions" => (
-            Icon::Unlocked,
-            "Allow commands and edits without approval prompts.",
+            Icon::ShieldOff,
+            "Run commands and edits and read your shared browser tab without asking.",
         ),
         _ => (Icon::Lock, "Check the provider’s available permissions."),
     }
@@ -66,19 +71,23 @@ pub(super) fn permissions(
         colors().muted
     };
     let button = if full {
-        chrome::control(
+        // Size the trigger to the committed mode. Hover previews stay inside the popup.
+        let caption = if id == "never" {
+            "Workspace · deny"
+        } else {
+            name
+        };
+        let response = chrome::tinted(
             ui,
-            Some(icon),
-            if id == "never" {
-                "Workspace · deny"
-            } else {
-                name
-            },
+            Some((icon, ink)),
+            caption,
             ink,
-            false,
+            true,
             FontId::proportional(12.5),
-        )
-        .on_hover_text("Permissions")
+        );
+        let hint = format!("Permissions · {name}");
+        art::field_name(&response, &hint);
+        response.tip(hint)
     } else {
         let r = icon.button(ui, 28., false, &format!("Permissions · {name}"));
         if profile.unrestricted() {
@@ -86,73 +95,90 @@ pub(super) fn permissions(
         }
         r
     };
-    egui::Popup::menu(&button)
+    egui::Popup::from_toggle_button_response(&button)
         .id(egui::Id::new("composer permissions"))
-        .frame(popover(ui))
+        .align(egui::emath::RectAlign::TOP_END)
+        .align_alternatives(&[])
+        .gap(6.)
+        .frame(chrome::compact_frame(ui.ctx()).inner_margin(egui::Margin::symmetric(12, 10)))
         .show(|ui| {
-            ui.set_width(296.);
-            ui.label(label("Permissions").family(bold()));
-            ui.add_space(4.);
+            let c = colors();
+            let width = (ui.ctx().content_rect().width() - 42.).clamp(190., 272.);
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = 0.;
+            // Reserve exact rows so previewing another segment never moves the popup.
+            let line = |ui: &mut Ui, height, text: &str, size, ink| {
+                let (r, resp) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+                chrome::line(ui.painter(), r, text, FontId::proportional(size), ink);
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+            };
+            line(ui, 16., "Permissions", 12., c.muted);
+            ui.add_space(6.);
             let mut show = current;
             let mut chosen = None;
-            Frame::new()
-                .fill(colors().select)
-                .corner_radius(9)
-                .inner_margin(3)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 1.;
-                        let w = (ui.available_width() + 1.) / modes.len() as f32 - 1.;
-                        for (i, &(mode_id, title)) in modes.iter().enumerate() {
-                            let (r, resp) =
-                                ui.allocate_exact_size(vec2(w, 30.), egui::Sense::click());
-                            if resp.hovered() || resp.has_focus() {
-                                show = i;
-                            }
-                            if i == current || resp.hovered() || resp.has_focus() {
-                                ui.painter().rect_filled(
-                                    r,
-                                    7.,
-                                    if i == current {
-                                        colors().text_select
-                                    } else {
-                                        colors().border
-                                    },
-                                );
-                            }
-                            mode(mode_id).0.draw(
-                                ui.painter(),
-                                r.center(),
-                                17.,
-                                if i == current || resp.hovered() {
-                                    colors().fg
-                                } else {
-                                    colors().muted
-                                },
-                            );
-                            if art::named(resp, title).clicked() {
-                                chosen = Some(mode_id);
-                            }
-                        }
-                    });
-                });
-            let (id, name) = modes[show];
-            ui.add_space(3.);
-            ui.label(
-                RichText::new(name)
-                    .size(15.)
-                    .color(if mode(id).0 == Icon::Unlocked {
-                        colors().warn
-                    } else {
-                        colors().fg
-                    }),
-            );
-            ui.allocate_ui(vec2(296., 35.), |ui| {
-                ui.add(
-                    egui::Label::new(RichText::new(mode(id).1).size(13.).color(colors().muted))
-                        .wrap(),
+            let (_, strip) = ui.allocate_space(vec2(width, 28.));
+            ui.painter().rect_filled(strip, 8., c.bubble);
+            let strip = strip.shrink(2.);
+            let w = strip.width() / modes.len() as f32;
+            for (i, &(key, title)) in modes.iter().enumerate() {
+                let r = Rect::from_min_size(
+                    strip.min + vec2(i as f32 * w, 0.),
+                    vec2(w, strip.height()),
                 );
+                let resp = ui.interact(r, ui.id().with(("permission", key)), Sense::click());
+                let hot = resp.hovered() || resp.has_focus();
+                if hot {
+                    show = i;
+                }
+                choice_background(ui, r, &resp, i == current, Color32::TRANSPARENT);
+                mode(key).0.draw(
+                    ui.painter(),
+                    r.center(),
+                    15.,
+                    if i == current || hot { c.fg } else { c.muted },
+                );
+                resp.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::WidgetType::RadioButton,
+                        resp.enabled(),
+                        i == current,
+                        title,
+                    )
+                });
+                if resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    chosen = Some(key);
+                }
+            }
+            ui.add_space(6.);
+            let (id, name) = modes[show];
+            let title_color = if mode(id).0 == Icon::ShieldOff {
+                c.warn
+            } else {
+                c.fg
+            };
+            line(ui, 20., name, 14., title_color);
+            ui.add_space(2.);
+            // Reserve two lines, or the tallest hint if a platform font needs more.
+            let hints: Vec<_> = modes
+                .iter()
+                .map(|(key, _)| {
+                    ui.painter().layout(
+                        mode(key).1.into(),
+                        FontId::proportional(12.),
+                        c.muted,
+                        width,
+                    )
+                })
+                .collect();
+            let height = hints.iter().map(|g| g.size().y).fold(32., f32::max);
+            let (r, resp) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+            resp.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Label, true, mode(id).1)
             });
+            ui.painter().galley(r.min, hints[show].clone(), c.muted);
             if let Some(id) = chosen {
                 if matches!(id, "danger-full-access" | "bypassPermissions") {
                     *dialog = Dialog::Unsafe(p, id.into());
@@ -164,44 +190,441 @@ pub(super) fn permissions(
         });
 }
 
-/// A selectable row with a provider mark. Without a width it fits its text, as a tab.
-fn choice(
+fn pane(ui: &mut Ui, id: &str, rect: Rect) -> Ui {
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .id_salt(id)
+            .max_rect(rect)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    child.set_clip_rect(ui.clip_rect().intersect(rect));
+    child.spacing_mut().item_spacing = vec2(0., 2.);
+    child
+}
+
+/// Provider marks only appear once, in a rail shared by both lists.
+fn rail(ui: &mut Ui, rect: Rect, order: &mut model::Order, filter: &mut Filter) {
+    let c = colors();
+    ui.painter().rect_filled(
+        rect,
+        egui::CornerRadius {
+            nw: 7,
+            ..Default::default()
+        },
+        c.bubble,
+    );
+    let mut ui = pane(ui, "provider rail", rect.shrink(4.));
+    tooltip::column(ui.ctx(), rect);
+    ui.spacing_mut().item_spacing.y = 4.;
+    let side = egui::Vec2::splat(36.);
+    let (r, resp) = ui.allocate_exact_size(side, Sense::click());
+    choice_background(&ui, r, &resp, filter.starred, Color32::TRANSPARENT);
+    Icon::Star.draw(
+        ui.painter(),
+        r.center(),
+        19.,
+        if filter.starred { c.fg } else { c.muted },
+    );
+    if selectable(resp, filter.starred, "Favorite models")
+        .tip("Favorite models")
+        .clicked()
+    {
+        filter.starred = !filter.starred;
+    }
+    for p in BOTH {
+        let on = order.primary() == p;
+        let (r, resp) = ui.allocate_exact_size(side, Sense::click());
+        choice_background(&ui, r, &resp, on, Color32::TRANSPARENT);
+        let (icon, tint) = Icon::route(Route::Single(p));
+        icon.draw(
+            ui.painter(),
+            r.center(),
+            20.,
+            if !on && p == Provider::Codex {
+                c.muted
+            } else {
+                tint
+            },
+        );
+        if on {
+            let marker = Rect::from_center_size(r.right_center() - vec2(1.5, 0.), vec2(3., 20.));
+            ui.painter().rect_filled(marker, 2., c.accent);
+        }
+        if selectable(resp, on, &format!("{} models", p.name()))
+            .tip(p.name())
+            .clicked()
+        {
+            if !on {
+                order.set_primary(p);
+                *filter = Filter::default();
+            } else {
+                filter.starred = false;
+            }
+        }
+    }
+}
+
+fn search(ui: &mut Ui, rect: Rect, filter: &mut Filter) {
+    let c = colors();
+    let mut field = pane(ui, "model search", rect.shrink2(vec2(12., 0.)));
+    field.with_layout(Layout::left_to_right(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 8.;
+        let (_, mark) = ui.allocate_space(vec2(16., 16.));
+        Icon::Search.draw(ui.painter(), mark.center(), 16., c.muted);
+        let edit = ui.add(
+            TextEdit::singleline(&mut filter.query)
+                .hint_text(RichText::new("Search models…").color(c.muted))
+                .font(FontId::proportional(14.))
+                .frame(false)
+                .margin(egui::Margin::ZERO)
+                .desired_width(f32::INFINITY),
+        );
+        art::field_name(&edit, "Search models");
+        let line = if edit.has_focus() { c.muted } else { c.edge };
+        ui.painter().hline(
+            mark.left()..=rect.right() - 12.,
+            rect.bottom() - 1.,
+            Stroke::new(1_f32, line),
+        );
+    });
+}
+
+fn reasoning_title(ui: &mut Ui, rect: Rect, name: &str) {
+    let c = colors();
+    let r = rect.shrink2(vec2(12., 0.));
+    let title = ui.painter().text(
+        r.left_center(),
+        Align2::LEFT_CENTER,
+        "Reasoning",
+        FontId::proportional(14.),
+        c.muted,
+    );
+    let width = r.right() - title.right() - 8.;
+    if width > 24. {
+        let font = FontId::proportional(12.);
+        let full = ui
+            .painter()
+            .layout_no_wrap(name.into(), font.clone(), c.muted)
+            .size()
+            .x;
+        let w = full.min(width);
+        let right = r.with_min_x(r.right() - w);
+        chrome::line(ui.painter(), right, name, font, c.muted);
+        // Only a name that is cut off has more to say.
+        if full > width {
+            ui.interact(right, ui.id().with("reasoning model"), Sense::hover())
+                .on_hover_text(name);
+        }
+    }
+    ui.painter()
+        .hline(r.x_range(), r.bottom() - 1., Stroke::new(1_f32, c.edge));
+}
+
+/// The star has its own hit target and never changes the selected model.
+fn row(
     ui: &mut Ui,
-    (icon, ink): (Icon, Color32),
     text: &str,
     selected: bool,
-    width: Option<f32>,
-) -> Response {
-    let font = FontId::proportional(13.5);
-    let width = width.unwrap_or_else(|| {
-        ui.painter()
-            .layout_no_wrap(text.to_owned(), font.clone(), colors().fg)
-            .size()
-            .x
-            + 36.
-    });
-    let (r, resp) = ui.allocate_exact_size(vec2(width, 26.), egui::Sense::click());
-    let hot = resp.hovered() || resp.has_focus();
-    if selected || hot {
-        let fill = if selected {
-            ui.visuals().selection.bg_fill
-        } else {
-            colors().select
-        };
-        ui.painter().rect_filled(r, 5., fill);
+    model: bool,
+    favorite: Option<bool>,
+) -> (Response, bool) {
+    let c = colors();
+    let (id, r) = ui.allocate_space(vec2(ui.available_width(), 32.));
+    let mut target = r;
+    if favorite.is_some() {
+        target.max.x -= 28.;
     }
-    icon.draw(ui.painter(), r.left_center() + vec2(14., 0.), 14., ink);
-    chrome::line(
-        ui.painter(),
-        egui::Rect::from_min_max(r.min + vec2(28., 0.), r.max - vec2(6., 0.)),
-        text,
-        font,
-        colors().fg,
-    );
-    resp.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, text)
+    let resp = ui.interact(target, id, Sense::click());
+    choice_background(ui, r, &resp, model && selected, Color32::TRANSPARENT);
+    let mut line = target.shrink2(vec2(8., 0.));
+    if selected {
+        let center = target.right_center() - vec2(if favorite.is_some() { 9. } else { 15. }, 0.);
+        Icon::Check.draw(ui.painter(), center, 15., c.fg);
+        line.max.x = center.x - 11.;
+    }
+    chrome::line(ui.painter(), line, text, FontId::proportional(14.), c.fg);
+    let resp = selectable(resp, selected, text);
+    let toggled = favorite.is_some_and(|fav| {
+        let star = r.with_min_x(target.right());
+        let mark = ui.interact(star, id.with("favorite"), Sense::click());
+        let hot = mark.hovered() || mark.has_focus();
+        choice_background(ui, star.shrink(2.), &mark, false, Color32::TRANSPARENT);
+        let ink = if fav {
+            c.warn
+        } else if hot {
+            c.fg
+        } else {
+            c.muted
+        };
+        Icon::Star.draw(ui.painter(), star.center(), 14., ink);
+        let action = if fav { "Remove favorite" } else { "Favorite" };
+        selectable(mark, fav, &format!("{action} · {text}"))
+            .tip(action)
+            .clicked()
     });
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    (resp, toggled)
+}
+
+fn reasoning(ui: &mut Ui, p: Provider, profile: &mut model::Profile, model: Option<&model::Model>) {
+    let default = model.and_then(|m| m.default_effort.as_deref()).map_or_else(
+        || "Default".to_owned(),
+        |e| format!("Default · {}", model::effort_name(e)),
+    );
+    if row(ui, &default, profile.effort.is_empty(), false, None)
+        .0
+        .on_hover_text(&default)
+        .clicked()
+    {
+        profile.effort.clear();
+    }
+    let Some(m) = model else {
+        ui.add(egui::Label::new(label("Choose a model to see available levels.").size(12.)).wrap());
+        return;
+    };
+    match m.efforts.as_slice() {
+        [] => {}
+        // Nothing to slide between.
+        [only] => {
+            if row(
+                ui,
+                &model::effort_name(only),
+                *only == profile.effort,
+                false,
+                None,
+            )
+            .0
+            .on_hover_text(format!("/effort {only}"))
+            .clicked()
+            {
+                profile.effort.clone_from(only);
+            }
+        }
+        // A handle that is held does not go on with another model.
+        levels => {
+            ui.push_id((p, &m.id), |ui| {
+                scale(ui, profile, levels, m.default_effort.as_ref());
+            });
+        }
+    }
+    if !profile.effort.is_empty() && !m.efforts.contains(&profile.effort) {
+        ui.add_space(6.);
+        let text = format!(
+            "{} is no longer available for this model.",
+            model::effort_name(&profile.effort)
+        );
+        ui.horizontal(|ui| {
+            ui.add_space(8.);
+            ui.add(egui::Label::new(RichText::new(text).size(12.).color(colors().warn)).wrap());
+        });
+    }
+}
+
+/// The levels from the lowest to the highest, with the name of the current
+/// one above. The level counts from the release, not on the way there.
+fn scale(ui: &mut Ui, profile: &mut model::Profile, levels: &[String], default: Option<&String>) {
+    let c = colors();
+    let place = |effort: &String| levels.iter().position(|e| e == effort).map(|n| n as f64);
+    let level = |at: f64| &levels[at as usize];
+    let name = |at: f64| model::effort_name(level(at));
+    // A level that the model no longer offers has no place, not that of Default.
+    let gone = !profile.effort.is_empty() && place(&profile.effort).is_none();
+    let default = default.filter(|_| !gone).and_then(place);
+    let missing = model::effort_name(&profile.effort);
+    let unset = if gone { &missing } else { "Default" };
+    ui.add_space(6.);
+    let width = ui.available_width();
+    let line = |ui: &mut Ui, height| {
+        let (_, r) = ui.allocate_space(vec2(width, height));
+        r.shrink2(vec2(8., 0.))
+    };
+    let title = line(ui, 22.);
+    let slid = ui
+        .horizontal(|ui| {
+            ui.add_space(4.);
+            motion::slider::Slider::new("Reasoning", 0.0..=(levels.len() - 1) as f64, 1.)
+                .width(width - 8.)
+                .text(name)
+                .rest(default, unset)
+                .lively()
+                .show(ui, place(&profile.effort))
+        })
+        .inner;
+    if let Some(at) = slid.picked {
+        profile.effort.clone_from(level(at));
+    }
+    if let Some(over) = slid.over {
+        let hint = format!("{} · /effort {}", name(over), level(over));
+        slid.response.tip(hint);
+    }
+
+    let small = FontId::proportional(11.5);
+    let right = |ui: &Ui, r: Rect, text: String| {
+        let align = Align2::RIGHT_CENTER;
+        let p = ui.painter();
+        p.text(r.right_center(), align, text, small.clone(), c.muted)
+            .left()
+    };
+    let part = |at: f64| at as f32 / (levels.len() - 1) as f32;
+    let (text, font, ink) = match slid.at {
+        Some(at) => (
+            name(at),
+            FontId::new(15., bold()),
+            motion::slider::glow::ink(part(at)),
+        ),
+        None if gone => (missing, FontId::new(15., bold()), c.warn),
+        None => (
+            default.map_or_else(|| "Choose a level".into(), name),
+            FontId::proportional(14.),
+            c.muted,
+        ),
+    };
+    let mut free = title;
+    if let Some(at) = slid.at {
+        // What the glow means, in words.
+        let note = if levels.len() > 3 && part(at) >= 0.75 {
+            "Higher usage".into()
+        } else {
+            format!("{} / {}", at + 1., levels.len())
+        };
+        free.max.x = right(ui, title, note) - 6.;
+    }
+    chrome::line(ui.painter(), free, &text, font, ink);
+    let mut ends = line(ui, 16.);
+    ends.max.x = right(ui, ends, name((levels.len() - 1) as f64)) - 6.;
+    chrome::line(ui.painter(), ends, &name(0.), small.clone(), c.muted);
+}
+
+/// Measure the longer name so changing a mode cannot move the next action.
+pub(super) fn toggle(ui: &mut Ui, icon: Icon, name: &str, active: bool) -> Response {
+    let c = colors();
+    let enabled = format!("{name} on");
+    let font = FontId::proportional(13.);
+    let width = ui
+        .painter()
+        .layout_no_wrap(enabled.clone(), font.clone(), c.fg)
+        .size()
+        .x
+        + 32.;
+    let (r, resp) = ui.allocate_exact_size(vec2(width, 26.), Sense::click());
+    choice_background(ui, r, &resp, active, Color32::TRANSPARENT);
+    let ink = if active || resp.hovered() || resp.has_focus() {
+        c.fg
+    } else {
+        c.muted
+    };
+    let text = if active { &enabled } else { name };
+    // The icon and the word stand in the middle together, also when the word is the short one.
+    let word = ui.painter().layout_no_wrap(text.into(), font, ink);
+    let (icon_size, gap) = (14., 6.);
+    let left = r.center().x - (icon_size + gap + word.size().x) / 2.;
+    let at = egui::pos2(left + icon_size / 2., r.center().y);
+    icon.draw(ui.painter(), at, icon_size, ink);
+    let at = egui::pos2(left + icon_size + gap, r.center().y - word.size().y / 2.);
+    ui.painter().galley(at, word, ink);
+    selectable(resp, active, text)
+}
+
+/// The model with its reasoning and Fast, such as `Opus 5.6 · High`.
+fn choice(profile: &model::Profile, info: &Installation, unset: &str) -> String {
+    let known = info.models.iter().find(|m| m.id == profile.model);
+    let mut text = match known {
+        Some(m) => m.name.clone(),
+        None if profile.model.is_empty() => unset.to_owned(),
+        None => profile.model.clone(),
+    };
+    if !profile.effort.is_empty() {
+        text = format!("{text} · {}", model::effort_name(&profile.effort));
+    }
+    if profile.fast {
+        text += " · Fast";
+    }
+    text
+}
+
+/// What new chats start with for this provider, at the foot of its choices. Returns whether it
+/// was set or cleared.
+fn default_button(
+    ui: &mut Ui,
+    rect: Rect,
+    p: Provider,
+    profile: &model::Profile,
+    default: &mut Option<model::Profile>,
+    info: &Installation,
+) -> bool {
+    let c = colors();
+    ui.painter()
+        .hline(rect.x_range(), rect.top(), Stroke::new(1_f32, c.edge));
+    let r = rect.shrink(4.);
+    let resp = ui.interact(r, ui.id().with(("model default", p)), Sense::click());
+    let set = default.as_ref().is_some_and(|d| d.same_choice(profile));
+    choice_background(ui, r, &resp, set, Color32::TRANSPARENT);
+    // The same check as sending. The model, its level or Fast may no longer be offered.
+    let gone = default.as_ref().is_some_and(|d| {
+        let check = d.as_default(p).check(p, &info.models, false);
+        !info.models.is_empty() && check.is_err()
+    });
+    let now = default.as_ref().map(|d| choice(d, info, "CLI default"));
+    let title = if set {
+        "Default for new chats"
+    } else {
+        "Set as default"
+    };
+    let detail = match &now {
+        Some(now) if gone => format!("Gone: {now}"),
+        _ if set => "Click to clear".to_owned(),
+        Some(now) => format!("Now {now}"),
+        None if profile.fast => "New chats leave out Fast".to_owned(),
+        None => "New chats copy this one".to_owned(),
+    };
+    let mut text = r.shrink2(vec2(8., 0.));
+    if set {
+        let center = egui::pos2(text.left() + 6., text.center().y);
+        Icon::Check.draw(ui.painter(), center, 14., c.accent);
+        text.min.x += 20.;
+    }
+    let font = |size| FontId::proportional(size);
+    // A low window has no room for the second line, and the tip says the same.
+    if r.height() > 36. {
+        let (top, bottom) = text.split_top_bottom_at_fraction(0.5);
+        let ink_below = if gone { c.warn } else { c.muted };
+        chrome::line(
+            ui.painter(),
+            top.translate(vec2(0., 2.)),
+            title,
+            font(13.),
+            c.fg,
+        );
+        let bottom = bottom.translate(vec2(0., -2.));
+        chrome::line(ui.painter(), bottom, &detail, font(11.5), ink_below);
+    } else {
+        chrome::line(ui.painter(), text, title, font(13.), c.fg);
+    }
+    let tip = if let Some(now) = &now
+        && set
+        && gone
+    {
+        format!("{now} is no longer offered, so new chats cannot send with it.\nClick to clear it.")
+    } else if set {
+        format!(
+            "New chats and @{} in them start with this.\nClick to clear it.",
+            p.name()
+        )
+    } else {
+        let chosen = choice(profile, info, "CLI default");
+        let name = p.name();
+        let detail = match &now {
+            None => format!("Without a default, {}.", detail.replacen("New", "new", 1)),
+            Some(_) => format!("{detail}."),
+        };
+        format!("Start new chats and @{name} in them with {chosen}.\n{detail}")
+    };
+    let clicked = selectable(resp, set, &format!("{title} · {}", p.name()))
+        .tip(tip)
+        .clicked();
+    if clicked {
+        *default = (!set).then(|| profile.as_default(p));
+    }
+    clicked
 }
 
 #[derive(Default, Clone)]
@@ -215,6 +638,7 @@ pub(super) struct Picker<'a> {
     pub folders: &'a [PathBuf],
     pub info: &'a [Installation; 2],
     pub stars: &'a mut [BTreeSet<String>; 2],
+    pub defaults: &'a mut [Option<model::Profile>; 2],
     pub freehand_models: &'a mut [BTreeSet<String>; 2],
     pub dialog: &'a mut Dialog,
     pub edit_macro: &'a mut Option<Provider>,
@@ -223,27 +647,8 @@ impl Picker<'_> {
     pub fn show(&mut self, ui: &mut Ui, available: f32) -> bool {
         let caption = {
             let p = self.order.primary();
-            let prof = &self.order.profiles[p as usize];
-            let name = self.info[p as usize]
-                .models
-                .iter()
-                .find(|m| m.id == prof.model)
-                .map_or_else(
-                    || {
-                        if prof.model.is_empty() {
-                            p.name()
-                        } else {
-                            &prof.model
-                        }
-                    },
-                    |m| m.name.as_str(),
-                );
-            let effort = if prof.effort.is_empty() {
-                String::new()
-            } else {
-                format!(" · {}", model::effort_name(&prof.effort))
-            };
-            format!("{name}{effort}{}", if prof.fast { " · Fast" } else { "" })
+            let i = p as usize;
+            choice(&self.order.profiles[i], &self.info[i], p.name())
         };
         let mut name = caption.clone();
         let font = FontId::proportional(13.5);
@@ -259,11 +664,10 @@ impl Picker<'_> {
         {
             name = chrome::short(&name, name.chars().count() - 1);
         }
-        let button =
-            chrome::tinted(ui, Some(mark), &name, colors().fg, true, font).on_hover_text(format!(
-                "{} · {caption}\nModel and reasoning",
-                self.order.route.name()
-            ));
+        let button = chrome::tinted(ui, Some(mark), &name, colors().fg, true, font).tip(format!(
+            "{} · {caption}\nModel and reasoning",
+            self.order.route.name()
+        ));
         let mut changed = false;
         let id = button.id.with("filter");
         let mut filter = if button.clicked() {
@@ -272,188 +676,201 @@ impl Picker<'_> {
             ui.data_mut(|d| d.get_temp::<Filter>(id))
                 .unwrap_or_default()
         };
-        egui::Popup::menu(&button)
+        // The caption grows to the left as effort or Fast changes. Pin the
+        // popup to the fixed right edge so it cannot flip across the chat.
+        egui::Popup::from_toggle_button_response(&button)
             .id(egui::Id::new("composer models"))
+            .align(egui::emath::RectAlign::TOP_END)
+            .align_alternatives(&[])
+            .gap(6.)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .frame(popover(ui))
+            .frame(chrome::compact_frame(ui.ctx()))
             .show(|ui| {
-                let w = (ui.ctx().content_rect().width() - 56.).clamp(290., 484.);
+                let w = (ui.ctx().content_rect().width() - 24.).clamp(288., 552.);
+                let footer = if w < 528. { 78. } else { 44. };
+                let h = (button.rect.top() - ui.ctx().content_rect().top() - footer - 18.)
+                    .clamp(128., 346.);
                 ui.set_width(w);
-                ui.horizontal_wrapped(|ui| {
-                    for p in BOTH {
-                        let on = self.order.primary() == p;
-                        if choice(ui, Icon::route(Route::Single(p)), p.name(), on, None).clicked()
-                            && !on
-                        {
-                            self.order.set_primary(p);
-                            filter = Filter::default();
-                        }
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if Icon::Star
-                            .button(ui, 25., filter.starred, "Favorite models")
-                            .clicked()
-                        {
-                            filter.starred = !filter.starred;
-                        }
-                    });
-                });
+                let (_, area) = ui.allocate_space(vec2(w, h + footer));
+                let body = area.with_max_y(area.top() + h);
+                let rail_rect = body.with_max_x(body.left() + 44.);
+                let right = body.with_min_x(body.right() - (w * 0.35).clamp(116., 192.));
+                let left = body.with_min_x(rail_rect.right()).with_max_x(right.left());
+                rail(ui, rail_rect, self.order, &mut filter);
+                let rule = Stroke::new(1_f32, colors().edge);
+                ui.painter().vline(left.left(), body.y_range(), rule);
+                ui.painter().vline(right.left(), body.y_range(), rule);
+                ui.painter().hline(body.x_range(), body.bottom(), rule);
                 let p = self.order.primary();
                 let i = p as usize;
-                let info = &self.info[i];
                 let profile = &mut self.order.profiles[i];
+                let info = &self.info[i];
                 let stars = &mut self.stars[i];
-                let mark = Icon::route(Route::Single(p));
-                ui.separator();
-                ui.add(
-                    TextEdit::singleline(&mut filter.query)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("Search models…"),
-                );
-                ui.add_space(4.);
+                let current = info.models.iter().find(|m| m.id == profile.model);
+                let name = match current {
+                    Some(m) => m.name.as_str(),
+                    None if profile.model.is_empty() => "CLI default",
+                    None => &profile.model,
+                };
+                let header_y = body.top() + 43.;
+                search(ui, left.with_max_y(header_y), &mut filter);
+                reasoning_title(ui, right.with_max_y(header_y), name);
+                let list_area = |rect: Rect| rect.shrink2(vec2(8., 6.)).with_min_y(header_y + 10.);
                 let query = filter.query.to_lowercase();
-                // Include the reasoning header and Default. Keep the menu stable
-                // when switching between models with different effort levels.
-                let levels = info
-                    .models
-                    .iter()
-                    .map(|m| m.efforts.len())
-                    .max()
-                    .unwrap_or(0);
-                let rows = (info.models.len() + 1).max(levels + 2).clamp(6, 8);
-                let height =
-                    (ui.ctx().content_rect().height() - 310.).clamp(96., rows as f32 * 31.);
-                ui.horizontal_top(|ui| {
-                    ui.set_height(height);
-                    let left = w * 0.61;
-                    ui.allocate_ui_with_layout(
-                        vec2(left, height),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.set_width(left);
-                            ScrollArea::vertical()
-                                .id_salt(("models", p, filter.starred, &query))
-                                .max_height(height)
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    let row = (ui.available_width() - 35.).max(45.);
-                                    if query.is_empty()
-                                        && !filter.starred
-                                        && choice(
-                                            ui,
-                                            mark,
-                                            "CLI default",
-                                            profile.model.is_empty(),
-                                            Some(row),
-                                        )
-                                        .clicked()
-                                        && !profile.model.is_empty()
-                                    {
-                                        profile.model.clear();
-                                        profile.model_changed();
-                                    }
-                                    let mut found = false;
-                                    for m in &info.models {
-                                        let fav = stars.contains(&m.id);
-                                        if (filter.starred && !fav)
-                                            || (!m.name.to_lowercase().contains(&query)
-                                                && !m.id.to_lowercase().contains(&query))
-                                        {
-                                            continue;
-                                        }
-                                        found = true;
-                                        ui.horizontal(|ui| {
-                                            let on = profile.model == m.id;
-                                            if choice(ui, mark, &m.name, on, Some(row))
-                                                .on_hover_text(&m.id)
-                                                .clicked()
-                                                && profile.model != m.id
-                                            {
-                                                profile.model.clone_from(&m.id);
-                                                profile.model_changed();
-                                            }
-                                            let star = Icon::Star.button(
-                                                ui,
-                                                23.,
-                                                fav,
-                                                if fav { "Remove favorite" } else { "Favorite" },
-                                            );
-                                            if fav {
-                                                Icon::Star.draw(
-                                                    ui.painter(),
-                                                    star.rect.center(),
-                                                    14.,
-                                                    colors().warn,
-                                                );
-                                            }
-                                            if star.clicked() {
-                                                if fav {
-                                                    stars.remove(&m.id);
-                                                } else {
-                                                    stars.insert(m.id.clone());
-                                                }
-                                                changed = true;
-                                            }
-                                        });
-                                    }
-                                    if !found {
-                                        if info.models.is_empty() {
-                                            if ui.button("Check providers…").clicked() {
-                                                *self.dialog = Dialog::Setup;
-                                                ui.close();
-                                            }
-                                        } else {
-                                            ui.label(label(if filter.starred {
-                                                "No favorites"
-                                            } else {
-                                                "No matches"
-                                            }));
-                                        }
-                                    }
-                                });
-                        },
-                    );
-                    ui.separator();
-                    ui.vertical(|ui| {
-                        ui.label(label("Reasoning").family(bold()));
-                        ScrollArea::vertical()
-                            .id_salt(("effort", p))
-                            .max_height(height - 27.)
-                            .show(ui, |ui| {
-                                let model = info.models.iter().find(|m| m.id == profile.model);
-                                let default =
-                                    model.and_then(|m| m.default_effort.as_deref()).map_or_else(
-                                        || "Default".to_owned(),
-                                        |e| format!("Default · {}", model::effort_name(e)),
-                                    );
-                                ui.selectable_value(&mut profile.effort, String::new(), default);
-                                if let Some(m) = model {
-                                    for e in &m.efforts {
-                                        let name = model::effort_name(e);
-                                        ui.selectable_value(&mut profile.effort, e.clone(), name)
-                                            .on_hover_text(format!("/effort {e}"));
-                                    }
+                let mut models = pane(ui, "models", list_area(left));
+                ScrollArea::vertical()
+                    .id_salt(("models", p, filter.starred, &query))
+                    .auto_shrink([false, false])
+                    .show(&mut models, |ui| {
+                        if query.is_empty()
+                            && !filter.starred
+                            && row(ui, "CLI default", profile.model.is_empty(), true, None)
+                                .0
+                                .clicked()
+                            && !profile.model.is_empty()
+                        {
+                            profile.model.clear();
+                            profile.model_changed();
+                        }
+                        let mut found = false;
+                        for m in &info.models {
+                            let fav = stars.contains(&m.id);
+                            if (filter.starred && !fav)
+                                || (!m.name.to_lowercase().contains(&query)
+                                    && !m.id.to_lowercase().contains(&query))
+                            {
+                                continue;
+                            }
+                            found = true;
+                            let on = profile.model == m.id;
+                            let (pick, toggle) = row(ui, &m.name, on, true, Some(fav));
+                            if pick.on_hover_text(&m.id).clicked() && !on {
+                                profile.model.clone_from(&m.id);
+                                profile.model_changed();
+                            }
+                            if toggle {
+                                if fav {
+                                    stars.remove(&m.id);
                                 } else {
-                                    ui.label(label("Choose a model to see available levels."));
+                                    stars.insert(m.id.clone());
                                 }
-                            });
-                    });
-                });
-                ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    changed |= model_modes(ui, profile, &info.models, &mut self.freehand_models[i]);
-                    if macro_button(ui, profile, self.folders) {
-                        *self.edit_macro = Some(p);
-                        ui.close();
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Done").clicked() {
-                            ui.close();
+                                changed = true;
+                            }
+                        }
+                        if !found {
+                            if info.models.is_empty() {
+                                if ui.button("Check providers…").clicked() {
+                                    *self.dialog = Dialog::Setup;
+                                    ui.close();
+                                }
+                            } else {
+                                ui.label(label(if filter.starred {
+                                    "No favorites"
+                                } else {
+                                    "No matches"
+                                }));
+                            }
                         }
                     });
-                });
+                let height = if h < 220. { 34. } else { 50. };
+                let default = right.with_min_y(right.bottom() - height);
+                let right = right.with_max_y(default.top());
+                let mut efforts = pane(ui, "reasoning", list_area(right));
+                ScrollArea::vertical()
+                    .id_salt(("effort", p, &profile.model))
+                    .auto_shrink([false, false])
+                    .show(&mut efforts, |ui| {
+                        reasoning(
+                            ui,
+                            p,
+                            profile,
+                            info.models.iter().find(|m| m.id == profile.model),
+                        );
+                    });
+                changed |= default_button(ui, default, p, profile, &mut self.defaults[i], info);
+                let foot = area.with_min_y(body.bottom()).shrink2(vec2(8., 0.));
+                changed |= self.controls(ui, foot, p);
             });
         ui.data_mut(|d| d.insert_temp(id, filter));
+        changed
+    }
+    fn controls(&mut self, ui: &mut Ui, foot: Rect, p: Provider) -> bool {
+        let c = colors();
+        let i = p as usize;
+        let profile = &mut self.order.profiles[i];
+        let freehand = &mut self.freehand_models[i];
+        let mut changed = false;
+        let mut edit = false;
+        let compact = foot.height() > 50.;
+        let top = if compact {
+            foot.with_max_y(foot.center().y)
+        } else {
+            foot
+        };
+        let lower = if compact {
+            foot.with_min_y(top.bottom())
+        } else {
+            foot
+        };
+        let mut modes = pane(ui, "conversation mode", top);
+        modes.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.;
+            let enabled = freehand.contains(&profile.model);
+            if mode_button(ui, Icon::Paintbrush, "FreeHand", enabled, FREEHAND_HINT) {
+                if enabled {
+                    freehand.remove(&profile.model);
+                } else {
+                    freehand.insert(profile.model.clone());
+                }
+                changed = true;
+            }
+            ui.label(label("Separate conversation").size(12.))
+                .on_hover_text(FREEHAND_HINT);
+        });
+        let mut actions = lower.with_max_x(foot.right() - 62.);
+        if !compact {
+            actions.min.x = foot.left() + 250.;
+        }
+        let mut tools = pane(ui, "model actions", actions);
+        tools.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.;
+            let available = !profile.model.is_empty() && profile.model != "default";
+            let active = !profile.steering.is_empty() || profile.includes_project(self.folders);
+            let macro_button = ui.add_enabled_ui(available, |ui| {
+                toggle(ui, Icon::TextQuote, "Macro", active)
+            }).inner;
+            edit = macro_button.tip("Edit this model’s macro")
+                .on_disabled_hover_text("Choose a model to add a macro").clicked();
+
+            let supports_fast = self.info[i].models.iter().any(|m| m.id == profile.model && m.fast.is_some());
+            if supports_fast {
+                if mode_button(ui,Icon::Speed,"Fast",profile.fast,"Fast mode · Additional usage or charges may apply") {
+                    profile.fast = !profile.fast;
+                    changed = true;
+                }
+            } else if profile.fast && ui.button("Turn off Fast").on_hover_text(
+                "Fast is unavailable for this model. Turn it off to continue with the same model."
+            ).clicked() {
+                profile.fast = false;
+                changed = true;
+            }
+        });
+        let done = Rect::from_center_size(foot.right_center() - vec2(31., 0.), vec2(54., 27.));
+        let resp = ui.interact(done, ui.id().with("done"), Sense::click());
+        choice_background(ui, done, &resp, false, c.bubble);
+        ui.painter().text(
+            done.center(),
+            Align2::CENTER_CENTER,
+            "Done",
+            FontId::proportional(13.),
+            c.fg,
+        );
+        if edit {
+            *self.edit_macro = Some(p);
+        }
+        if art::named(resp, "Done").clicked() || edit {
+            ui.close();
+        }
         changed
     }
 }

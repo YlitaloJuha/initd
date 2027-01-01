@@ -7,15 +7,23 @@ const MOD: &str = if cfg!(target_os = "macos") {
 } else {
     "Ctrl"
 };
-const INK: Color32 = Color32::from_rgb(201, 222, 255);
-const FILL: Color32 = Color32::from_rgb(27, 55, 102);
-const RIM: Color32 = Color32::from_rgb(82, 133, 216);
-
+// Control on both systems, while the other badges leave out the key held.
+pub(super) const NEXT_TAB: &str = if cfg!(target_os = "macos") {
+    "⌃Tab"
+} else {
+    "Tab"
+};
+const BACK: &str = if cfg!(target_os = "macos") {
+    "⌥←"
+} else {
+    "Alt+←"
+};
 #[derive(Default, Clone, Copy)]
 struct Hints {
     pinned: bool,
     visible: bool,
     workspace: bool,
+    writing: bool,
 }
 
 fn id() -> Id {
@@ -25,7 +33,7 @@ fn state(ctx: &Context) -> Hints {
     ctx.data(|d| d.get_temp(id()).unwrap_or_default())
 }
 
-pub(super) fn begin(ctx: &Context, enabled: bool, workspace: bool) {
+pub(super) fn begin(ctx: &Context, enabled: bool, workspace: bool, writing: bool) {
     let (focused, held, alt) = ctx.input(|i| (i.focused, i.modifiers.command, i.modifiers.alt));
     let available = enabled && focused && !egui::Popup::is_any_open(ctx);
     let pinned = available
@@ -39,17 +47,47 @@ pub(super) fn begin(ctx: &Context, enabled: bool, workspace: bool) {
                 pinned,
                 visible,
                 workspace: visible && workspace,
+                writing,
             },
         )
     });
 }
 
+/// One press of exactly these keys, taken so that nothing else reacts to it.
+/// `consume_key` also accepts a held key, extra Shift and AltGr on Windows.
+pub(super) fn pressed(ctx: &Context, mods: egui::Modifiers, key: Key) -> bool {
+    ctx.input_mut(|i| {
+        let mut first = false;
+        i.events.retain(|event| match event {
+            egui::Event::Key {
+                key: k,
+                pressed: true,
+                repeat,
+                modifiers,
+                ..
+            } if *k == key && modifiers.matches_exact(mods) => {
+                first |= !repeat;
+                false
+            }
+            _ => true,
+        });
+        first
+    })
+}
+
 fn keycap(p: &egui::Painter, center: Pos2, key: &str, active: bool) {
-    let font = FontId::new(if key == "⌘" { 13. } else { 11.5 }, bold());
+    let font = FontId::new(
+        match key {
+            "⌘" => 13.,
+            _ if key.starts_with("Shift+") || key.starts_with("Alt+") => 9.5,
+            _ => 11.5,
+        },
+        bold(),
+    );
     let (bg, rim, ink) = if active {
-        (FILL, RIM, INK)
+        (colors().accent, colors().fg, colors().on_accent)
     } else {
-        (colors().surface, Color32::from_gray(69), colors().muted)
+        (colors().surface, colors().border, colors().muted)
     };
     let text = p.layout_no_wrap(key.to_owned(), font, ink);
     let rect = Rect::from_center_size(center, vec2((text.size().x + 9.).max(17.), 16.));
@@ -95,7 +133,7 @@ impl KeyHint for Response {
     fn panel_hint(self, key: &str, selected: bool) -> Self {
         if selected && self.enabled() && visible(&self.ctx) {
             let pos = if key == "Shift+B" {
-                self.rect.center_bottom() - vec2(9., 2.)
+                self.rect.center_bottom() + vec2(-3., 12.)
             } else {
                 self.rect.center_top() - vec2(0., 2.)
             };
@@ -105,18 +143,17 @@ impl KeyHint for Response {
     }
 }
 
-pub(super) fn status(ui: &mut Ui) {
+pub(super) fn status(ui: &mut Ui, closed: bool, back: bool) {
     let current = state(ui.ctx());
     let (r, response) = ui.allocate_exact_size(vec2(137., 20.), Sense::click());
-    let response =
-        art::named(response, "Show keyboard shortcuts").on_hover_text(if current.pinned {
-            "Hide shortcut hints (Esc)".to_owned()
-        } else {
-            format!("Hold {MOD} to see shortcuts, or click to keep them visible")
-        });
+    let response = art::named(response, "Show keyboard shortcuts").tip(if current.pinned {
+        "Hide shortcut hints (Esc)".to_owned()
+    } else {
+        format!("Hold {MOD} to see shortcuts, or click to keep them visible")
+    });
     let p = ui.painter();
     let ink = if response.hovered() || current.visible {
-        INK
+        colors().fg
     } else {
         colors().muted
     };
@@ -158,10 +195,22 @@ pub(super) fn status(ui: &mut Ui) {
         });
         ui.ctx().request_repaint();
     }
-    if current.visible && ui.available_width() > 610. {
+    let room = ui.available_width();
+    if current.visible && room > 610. {
         ui.add_space(6.);
         if current.workspace {
-            legend(ui, "B", "Sidebar");
+            legend(ui, "B", if current.writing { "Bold" } else { "Sidebar" });
+        }
+        legend(ui, "F", "Find");
+        let back = back && current.workspace && room > 810.;
+        if room > if back { 960. } else { 880. } {
+            legend(ui, "Shift+F", "Find in files");
+        }
+        if closed && room > 720. {
+            legend(ui, "Shift+T", "Reopen");
+        }
+        if back {
+            legend(ui, BACK, "Back");
         }
         #[cfg(any(windows, target_os = "macos"))]
         {
@@ -172,7 +221,8 @@ pub(super) fn status(ui: &mut Ui) {
 }
 
 fn legend(ui: &mut Ui, key: &str, text: &str) {
-    let (rect, _) = ui.allocate_exact_size(vec2(17., 16.), Sense::hover());
+    let width = [17., 25., 42.][key.chars().count().min(3) - 1];
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 16.), Sense::hover());
     keycap(ui.painter(), rect.center(), key, true);
     ui.label(label(text).size(11.5));
     ui.add_space(4.);

@@ -68,7 +68,7 @@ impl Grant {
                 state.index.clone().ok_or("Code index not ready")
             }
         };
-        let results = index.map(|i| i.query(q.mode, &q.symbol, None, None));
+        let results = index.map(|i| i.query(q.mode, &q.symbol));
         let report = results.as_ref().map(|r| r.report(q.mode, &q.symbol));
         let lookup = Lookup::new(
             Some(self.1),

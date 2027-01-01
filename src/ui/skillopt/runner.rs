@@ -25,6 +25,11 @@ impl Learning {
         self.job.is_some()
     }
 
+    pub(super) fn stopping(&self) -> bool {
+        let stopped = |job: &Job| job.cancel.load(Ordering::Acquire);
+        self.job.as_ref().is_some_and(stopped)
+    }
+
     pub(in crate::ui) fn running_for(&self, p: Provider) -> bool {
         self.job.as_ref().is_some_and(|job| job.plan.provider == p)
     }
@@ -54,15 +59,16 @@ impl Learning {
     pub(in crate::ui) fn stop_button(&self, ui: &mut Ui) {
         if let Some(job) = &self.job {
             ui.horizontal_wrapped(|ui| {
-                ui.spinner();
+                let stopping = self.stopping();
+                dots::show(ui, (!stopping).then_some(Sign::Think));
                 ui.label(format!(
-                    "Sleep · {} · {}",
+                    "Suggesting rules · {} · {}",
                     job.plan.provider.name(),
                     job.plan.model
                 ));
-                if job.cancel.load(Ordering::Acquire) {
+                if stopping {
                     ui.label("Stopping…");
-                } else if ui.button("Stop Sleep").clicked() {
+                } else if ui.button("Stop").clicked() {
                     self.stop();
                 }
             });
@@ -71,7 +77,8 @@ impl Learning {
 }
 
 fn current(desk: &Desk, plan: &Plan, selected: &Selection) -> bool {
-    let count = sources::eligible(desk, plan)
+    // Chats that finished since the launch can outnumber the offered turns.
+    let count = sources::newest(desk, plan, usize::MAX)
         .iter()
         .filter(|pair| selected.contains(&pair.id))
         .count();
@@ -82,7 +89,6 @@ impl App {
     fn idle_ready(&self) -> bool {
         self.jobs.is_empty()
             && self.background_jobs.is_empty()
-            && !self.workflows.values().any(|b| b.busy() || b.active())
             && self.explorer.values().all(|e| e.saving.is_empty())
             && !self.paint.busy()
             && !self.trees.busy
@@ -110,9 +116,12 @@ impl App {
     ) -> Result<()> {
         ensure!(
             self.desk.skills.allows_sleep(),
-            "Enable SkillOpt and Sleep in Settings first."
+            "Turn on Project rules and Suggest rules in Settings first."
         );
-        ensure!(!self.learning.running(), "Sleep is already running.");
+        ensure!(
+            !self.learning.running(),
+            "Suggestions are already on their way."
+        );
         if automatic {
             ensure!(
                 self.desk.skills.idle.as_ref() == Some(&plan) && self.idle_ready(),
@@ -175,7 +184,7 @@ impl App {
             .replace(jiff::Timestamp::now().as_second());
         if !self.save_now() {
             self.desk.skills.last_run = previous;
-            bail!("Save failed. Sleep did not start.");
+            bail!("Save failed. Nothing was started.");
         }
         self.learning.editor.consent = false;
         self.learning.status.clear();
@@ -219,23 +228,23 @@ impl App {
     fn finish_sleep(&mut self, job: Job, result: Result<sleep::Proposal>) -> Result<String> {
         ensure!(
             !job.cancel.load(Ordering::Acquire),
-            "Sleep stopped. No changes were saved."
+            "Stopped. No changes were saved."
         );
         let proposal = result?;
         let plan = &job.plan;
         ensure!(
             current(&self.desk, plan, &job.selected),
-            "Selected turns changed. Sleep result discarded."
+            "Selected turns changed. Suggestion discarded."
         );
         let project = self.desk.skills.project_mut(&plan.folders);
         ensure!(
             project.versions(plan) == job.versions && !project.pending(plan.provider, &plan.model),
-            "Instructions changed. Sleep result discarded."
+            "Instructions changed. Suggestion discarded."
         );
         for text in [&proposal.learned, &proposal.shared] {
             ensure!(
                 !text.trim_start().starts_with('/') && text.chars().count() <= 4000,
-                "Invalid proposed instructions. Sleep result discarded."
+                "Invalid proposed instructions. Suggestion discarded."
             );
         }
         let origin = format!(
@@ -256,7 +265,7 @@ impl App {
         if learned || shared {
             ensure!(
                 self.save_now(),
-                "Sleep review is in memory only. Save failed."
+                "The suggestion is in memory only. Save failed."
             );
             Ok(format!("{origin} · Ready for review"))
         } else {
@@ -286,7 +295,7 @@ impl App {
             }
             let result = match job.rx.try_recv() {
                 Ok(result) => result,
-                Err(mpsc::TryRecvError::Disconnected) => Err(anyhow::anyhow!("Sleep interrupted.")),
+                Err(mpsc::TryRecvError::Disconnected) => Err(anyhow::anyhow!("Interrupted.")),
                 Err(mpsc::TryRecvError::Empty) => {
                     ctx.request_repaint_after(Duration::from_millis(500));
                     return;
@@ -296,7 +305,7 @@ impl App {
             let outcome = self.finish_sleep(job, result);
             self.learning.status = outcome.unwrap_or_else(|e| format!("{e:#}"));
             self.notice = format!(
-                "Sleep · {}",
+                "Suggest rules · {}",
                 self.learning.status.chars().take(160).collect::<String>()
             );
             self.learning.activity = now;
@@ -340,5 +349,62 @@ impl App {
         if let Err(e) = self.start_sleep(ctx, plan.clone(), selected, true) {
             self.learning.status = e.to_string();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_dots_go_once_suggestions_are_stopped() {
+        let plan = Plan {
+            folders: vec![],
+            provider: Provider::Claude,
+            model: "haiku".into(),
+            source: None,
+            freehand: false,
+        };
+        let learning = Learning {
+            job: Some(Job {
+                plan,
+                selected: Default::default(),
+                versions: [0; 2],
+                automatic: false,
+                cancel: Default::default(),
+                rx: mpsc::channel().1,
+            }),
+            ..Default::default()
+        };
+        let ctx = Context::default();
+        crate::ui::configure(&ctx);
+        // Whether it moves, and where the words are.
+        let look = |time: f64| {
+            let mut look = (false, 0.);
+            for time in [time, time + 0.4] {
+                let input = egui::RawInput {
+                    time: Some(time),
+                    ..Default::default()
+                };
+                let out = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| learning.stop_button(ui));
+                });
+                look.0 = false;
+                for shape in out.shapes {
+                    match shape.shape {
+                        egui::Shape::Mesh(m) if m.vertices.len() == 64 => look.0 = true,
+                        egui::Shape::Text(t) if t.galley.text().starts_with("Suggesting") => {
+                            look.1 = t.pos.x;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            look
+        };
+        let (moves, x) = look(0.);
+        assert!(moves && x > 0.);
+        learning.stop();
+        assert_eq!(look(1.), (false, x));
     }
 }

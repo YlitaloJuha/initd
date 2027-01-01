@@ -1,0 +1,3 @@
+disallowed-methods = [
+    { path = "egui::TextEdit::multiline", reason = "use caret::multiline, whose keys go over a whole emoji" },
+]

@@ -8,13 +8,66 @@ The most consequential problems involved associating a result or approval with t
 
 ## Chat details
 
-- With multiple folders, initd sends an ordered list of folder names and repository guidance separately from the message. Claude receives it through `--append-system-prompt` or within the FreeHand system prompt. Codex receives it in the application context on each `turn/start`, including resumed conversations. This uses the same experimental `additionalContext` field as workflows. Older CLIs may ignore or reject it. A single folder does not trigger this note.
-- The list uses basenames and keeps the original numbering even when names repeat. Existing CLI directory arguments and sandbox settings still control access. Managed reviewers see numbered evidence paths. Isolated workers get guidance for the copy, whose temporary directories may retain the original basenames.
+- With multiple folders, initd sends an ordered list of folder names and repository guidance separately from the message. Claude receives it through `--append-system-prompt` or within the FreeHand system prompt. Codex receives it in the application context on each `turn/start`, including resumed conversations. This uses the experimental `additionalContext` field. Older CLIs may ignore or reject it. A single folder does not trigger this note.
+- The list uses basenames and keeps the original numbering even when names repeat. Existing CLI directory arguments and sandbox settings still control access.
 
 - Codex CLI 0.178.0 advertises `summary: "detailed"` in the installed `TurnStartParams` schema. initd requests it for ordinary chat when FreeHand is off. The [app-server stream](https://developers.openai.com/codex/app-server/) supplies `item/reasoning/summaryTextDelta` with an item ID and section index. The final `summary` array reconciles streamed sections. initd ignores `reasoning.content` and opts out of `item/reasoning/textDelta`.
 - Claude Code supplies displayable [thinking summaries](https://platform.claude.com/docs/en/build-with-claude/thinking) through top-level `thinking_delta` events and completed `thinking` blocks when available. Model and client settings can omit these. Redacted blocks, signatures and child summaries stay out of chat. The app makes no additional request to generate a summary.
-- The adapter keeps full textual tool results, including command output, returned patch text, MCP text and structured results. Binary payloads are excluded. The provider may limit what it sends. A late Codex terminal result attaches to its background report. Managed workflow evidence and child delivery remain separate from ordinary chat history.
+- The adapter keeps full textual tool results, including command output, returned patch text, MCP text and structured results. Binary payloads are excluded. The provider may limit what it sends. A late Codex terminal result attaches to its background report.
 - Entries retain the existing step index. Results over 8 KiB are written to separate files in `history` before the log entry is committed. A missing file affects only its own disclosure. The retention preference controls new entries.
+
+### Task lists
+
+- Codex sends its whole plan with every `turn/plan/updated`, as `plan: [{step, status}]` with the status `pending`, `inProgress` or `completed`. T3’s `todo_list` recording confirms these fields and states, and `codex_recordings` replays it.
+- Claude’s `TodoWrite` also writes the whole list, as `todos: [{content, status}]`. A recording confirms only the name of the tool. The fields come from T3’s code and tests.
+- Claude’s `TaskCreate` (`subject`) and `TaskUpdate` (`taskId`, `status`, `subject`) change one entry. The number of a new one is in the text of the result, `Task #3 created successfully`, or in `tool_use_result.task.id`. No recording contains these tools. They too come from T3’s code and tests.
+- A call changes the list once its result arrives without an error. Calls with a `parent_tool_use_id` and plans of Codex child threads are ignored. A `TaskUpdate` for a number this process never created belongs to an older list, so initd shows no list rather than a wrong count.
+
+### Allow for this run
+
+- [Claude](../src/provider/claude.rs) sends `permission_suggestions` with a `can_use_tool` request. initd offers the button when they include `addRules` updates that allow named tools. It shows every rule and returns only those updates in `updatedPermissions`, with the destination changed to `session` so the CLI writes nothing to its settings. Mode changes, added directories, other updates and unknown fields are left out. initd never makes up a rule. It honours `suppress_always_allow_rule` and `managed_rules_only`.
+- [Codex](../src/provider/codex/requests.rs) receives `acceptForSession` for a plain command or for changes to listed files, which the line above the buttons names in full. `availableDecisions` must be absent or include it. The app-server schema describes the grant as the same approval cache entry for a command and the same files for a change. Command approvals in the T3 recordings do not offer it, so they show **Allow once** alone. Network access, terminal input, extra permissions, folder access and MCP confirmations have no such button.
+- The grant lives in the CLI process and ends with it. A follow-up can [reuse that process](#background-work) only with the same provider settings, so a stricter permission mode starts a new one.
+
+### Requests
+
+- `can_use_tool` for `ExitPlanMode` carries the plan as Markdown in `input.plan`. T3’s code reads the same field. None of its recordings contains such a request. Without a readable plan the whole input is shown as JSON, like that of any other tool. For `Bash` and `PowerShell` initd shows `input.command` as text and every other field below it.
+- A plan that the main conversation asks about becomes part of its reply. A subagent’s plan is shown only in the request.
+- A declined Claude request returns `behavior: "deny"` with the `message` “Request declined”, followed by what you wrote in **Tell Claude what to change**. The decisions that Codex accepts for a request have no field for a text.
+
+### Usage limits
+
+- A turn names a limit only when the provider process running it reported that limit as used up, and only gives a time that is still ahead. If several are used up, the last one to reset counts. Otherwise the earlier general message stays. The time is rounded up to a full minute.
+- Claude reports a `rate_limit_event` with `status`, `rateLimitType`, `resetsAt` in seconds and `overageStatus` or `isUsingOverage`. T3’s recordings confirm these fields for `allowed`. `rejected` comes from its code alone. A rejected window does not count while extra usage is allowed. The turn itself fails with `api_error_status` 429, or with `terminal_reason: "blocking_limit"`. T3’s `usage_limit` recording has a 429 without any reset time.
+- Codex reports `account/rateLimits/updated` with `usedPercent`, `windowDurationMins` and `resetsAt` for a `primary` and a `secondary` window, which recordings confirm. At 100 percent a window is used up. Only the general `codex` limit counts. `usageLimitExceeded` in `codexErrorInfo` appears in the app-server schema and T3’s code, not in a recording.
+- **Resume at** a reset time belongs to one pause of one queue and lasts until initd quits. It follows the system clock, so it also takes effect after the computer slept past the time. It sends only prompts that never started. See the [queue](../src/ui/chat/queue.rs) and the [timer](../src/ui/mod.rs).
+
+### Lost conversations
+
+- initd offers a new conversation only for the exact error about the conversation it tried to resume. For Claude this is `No conversation found with session ID`, in the `errors` of a `result` or on stderr. For Codex it is a `thread/resume` error with `no rollout found for thread id` or `session … is archived`. These texts come from T3’s code and tests. None of its recordings contains them. Every other error keeps the saved conversation, including `already has an active writer`.
+- The draft uses the same excerpt as a [group chat mention](#group-chat). [Continuing](../src/model.rs) forgets one provider’s conversation in one mode and sends nothing.
+
+### Compaction
+
+- Codex reports an `item/completed` of type `contextCompaction`, and `thread/compacted` in older versions. Its generated schema marks the second as deprecated. T3’s recordings contain neither. Both complete the same line, so a version that sends both shows one. Codex gives no sizes.
+- Claude reports `system/status` with `status: "compacting"`, then `compact_result`, and a `compact_boundary` with `pre_tokens` and `post_tokens` in `compact_metadata`. T3’s recordings `claude_compact_after_peer_turn` and `claude_compact_after_resume_wake` confirm these fields for a success. `compact_result: "failed"` with `compact_error` comes from T3’s code alone. The `result` of a failed `/compact` still says `success`, so initd fails the turn itself. A failed automatic compaction adds a line and the turn continues.
+- **Compact first** assumes that Claude’s prompt cache lasts an hour. The CLI does not report when it expires.
+
+### MCP servers and hooks
+
+- Claude lists `mcp_servers` with a `name` and `status` in every `system/init`. T3’s recording `thread_fork_native_fork_local_rollback` confirms `connected` and `needs-auth`. `failed` comes from T3’s code. A server can still be `pending` at that point, and initd does not mention one that fails later.
+- Codex sends `mcpServer/startupStatus/updated` with `name`, `status` and `error`. T3’s recordings confirm `starting`, `ready`, `failed` and `cancelled`. Older ones have no `threadId` or `failureReason`. The recorded failures leave `failureReason` empty. Its value `reauthenticationRequired` comes from the generated schema, and the advice to run `codex mcp login` in the error text from T3’s code. The event has no turn, so initd reads it before a turn starts and ignores other threads.
+- A Codex `hook/completed` with `run.status: "stopped"` carries its reason in an entry of kind `stop`. This comes from the schema and T3’s tests. No recording contains a hook. A hook can also stop only the output of one tool, so initd waits and shows the reason if the turn ends before Codex starts another item.
+- [Session info](../src/ui/info.rs) lists all of them per chat and provider, as last reported. Claude also names its `plugins` in `system/init`. That field comes from the SDK types and no recording confirms it. A plugin with a server appears once, under its server `plugin:name:server`. Codex names no plugins in a turn. Nothing is known before the first turn, after a restart or after a sign-in or sign-out, and a Claude server that was `pending` stays that way until the next turn. A Codex server that was `cancelled` has no known status.
+- initd leaves out the servers it adds itself. It shows the cause of a failure without the transport details, and only if it contains nothing private.
+
+### Browser questions
+
+- initd asks about its browser tools itself, so the CLIs should not ask a second time. [Claude](../src/provider/claude.rs) gets the tools in `--allowedTools`, [Codex](../src/provider/codex.rs) gets `approval_mode: "approve"` for each. initd sets either only for a server that it added.
+- With these settings neither CLI holds a call back, not even in Read only or a mode that denies prompts. The [rules in initd](../src/shared/access.rs) therefore decide every action.
+- Your own deny and ask rules in Claude still win. A deny rule for `mcp__initd_browser` turns the tools off.
+- `tabs`, `inspect` and `screenshot` are marked with `readOnlyHint`, because Claude's Plan mode asks about tools without it. For the other tools Claude can ask there in addition to initd.
+- Codex waits 610 seconds for an answer, as with `chat_wait`. initd gives up after 600.
 
 ### FreeHand compatibility
 
@@ -22,26 +75,11 @@ The most consequential problems involved associating a result or approval with t
 - [Codex](../src/provider/codex.rs) sends `baseInstructions` on thread start and resume. It reads local configuration to disable configured MCP servers, disables web search and optional app, browser, image and multi-agent features, and keeps the selected sandbox and approval policy. Other native tools may remain available.
 - [Prompt preview](../src/ui/prompt_preview.rs) uses the same per-provider message and FreeHand instruction builders as the adapters. Offline tests compare the rendered messages with the text echoed by both CLI fixtures. This checks what initd submits. Provider-added instructions, tool schemas and compaction remain under CLI control.
 
-## Local workflow protocols
+## Group chat
 
-The December 18 implementation uses the [pinned T3 Code examples](https://github.com/pingdotgg/t3code/tree/c210c26b0f2f97a201f2fe3aef61865aab2bbf04) as design references for caller checks, command receipts, context delivery, waits and launch pressure. There is no T3 build or runtime dependency. The shared Rust desktop process owns scheduling, permissions, the journal and the result outbox.
+Run `INITD_LIVE_CHAT=group cargo test --locked --lib signed_in_group_chat -- --ignored` with both providers signed in on macOS. This uses both accounts. It checks Claude → Codex → Claude, including the saved transcript after reopening.
 
-| Client | Local compatibility check | Managed delivery |
-| --- | --- | --- |
-| Claude Code | Windows ARM64 help for 2.1.351 listed `--append-system-prompt`, `--restricted`, `--strict-mcp-config` and `--tools`. | A fresh stream-JSON process appends one current application harness to the native preset. It receives the scoped MCP server through `mcp_set_servers`. The user assignment and quoted evidence travel in the user frame. A session ID alone never acknowledges a report. A successful matching result and settled work do. |
-| Codex | Windows ARM64 codex-cli 0.178.0 generated the experimental `v2/TurnStartParams.json` schema with typed `additionalContext`. | Each managed `turn/start` replaces a map of numbered `application` and `untrusted` entries of at most 4,000 UTF-8 bytes. The app verifies the returned sandbox and approval policy. A matching start reply with a turn ID confirms delivery. Unsupported schemas block the workflow. |
-
-Run `cargo test --locked --lib installed_workflow_protocols -- --ignored` to check CLI metadata only. It doesn't submit a prompt. The stand-ins model the provider frames and use the authenticated loopback connection. They do not prove that signed-in clients expose every tool, preserve instructions through native compaction, or behave identically on each OS.
-
-### Grants and evidence
-
-- `--initd-workflow-mcp` serves stdio JSON-RPC for a single dispatch using a separate authenticated localhost connection. The desktop binds workflow, task, attempt, run and provider. No credentials enter the prompt or journal through server configuration. Browser sharing has no workflow grant.
-- `initd_capabilities` lists the two authorized profiles and remaining limits. `initd_delegate` accepts a scoped request key, target, role, brief, paths, acceptance criteria, optional earlier sibling dependencies, mode and access. Roles are implementation, research, review, design, test and general. Access defaults to `read_only`. Explicit `copy` requires user consent. Arbitrary settings and broader permissions fail.
-- `initd_status` inspects children and authorized history references. `initd_send` follows up on a settled managed assignment using its prior report and a new attempt. Reviews always start fresh. Native corrections stay with the native parent. `initd_wait` observes a condition for at most five seconds. Approval or timeout releases the wait. Reports use the durable asynchronous route. `initd_complete` submits evidence. `initd_cancel` stops a child and its dependent subtree.
-- A native foreground reply alone cannot release a review. Native status, command completion and approval signals come from the owning adapter. Ambient monitors and recognized development servers are exempt. Unknown or missing terminal status can block completion. Native Stop depends on a current provider-reported target.
-- Saved evidence covers 1–32 explicit regular UTF-8 paths, up to 128 KiB per file and per packet. It includes SHA-256 hashes, Git HEAD-to-disk diffs, tracked deletions and untracked files. Unchanged text is included for context. [Path exclusions](../src/workflow/copy.rs) and additional credential checks apply. Detection is heuristic. Review the preview and avoid secret-bearing paths. Unsaved initd buffers block launches. External editor buffers are invisible.
-- Reviewers have no workflow grant. Claude uses restricted mode and an empty tool list. Codex uses a fresh ephemeral thread in an empty directory, read-only sandbox, no network, disabled shell and agent features and configured MCP servers turned off. This relies on the CLI enforcing its sandbox. Each isolated writer receives a temporary copy of its assigned files. Applying a copy requires user selection, path validation and a fresh baseline check.
-- Each launch reserves estimated spend before dispatch. Provider pressure reduces that provider's worker slots for 30 seconds. Successful launches restore capacity one slot at a time. Rate errors never trigger automatic paid retries. Uncertain local calls remain paused. Recovery checks the journal and local revisions, without querying private provider history. Explicit retries use fresh attempts. Native timers, internal retries and actual subscription charges remain provider-controlled.
+For a live coordination check, build the local MCP executable with `cargo build --locked`. Run `INITD_TEST_MCP_EXE="$PWD/target/debug/initd" INITD_LIVE_CHAT=coordination cargo test --locked --lib signed_in_coordination -- --ignored --nocapture` on macOS, adjusting the executable path for a custom target directory. This uses both accounts in a temporary project. The test checks retrieval from a 200-message backlog, actual peer answer delivery in each direction and a pair of independent tasks.
 
 ## What changed
 
@@ -66,8 +104,8 @@ The [provider runtime](../src/provider/runtime.rs) keeps a CLI connected while i
 
 ## Boundaries and next checks
 
-- **Retries and routing.** initd tracks provider retries. It does not submit another paid turn, select a substitute model, take over a busy conversation or start another provider automatically. Check the conversation before retrying an interrupted operation. The CLI may already have applied work.
-- **Interactive features.** Use the provider terminal for full-screen menus such as `/plugins`. Secret questions, URL handoffs and MCP forms with fields are declined. Plain confirmations can be reviewed. Windows discovery skips shell wrappers without a recognised native executable.
+- **Retries and routing.** initd tracks provider retries. It never repeats a failed turn, selects a substitute model, takes over a busy conversation or starts another provider by itself. After a failure the queue starts another paid turn only when the user resumes it, at once or at the time a [usage limit resets](#usage-limits). Check the conversation before retrying an interrupted operation. The CLI may already have applied work.
+- **Interactive features.** Use the provider terminal for full-screen menus such as `/mcp`. [Plugins](manual/chat.md#plugins) have a page of their own. Secret questions, URL handoffs and MCP forms with fields are declined. Plain confirmations can be reviewed. Windows discovery skips shell wrappers without a recognised native executable.
 - **Usage.** Counts are estimates when logs omit IDs or counters. A close burst of inherited events in a Codex fork is treated as copied history. Missing rate data can leave costs unpriced. Batching reduces local UI messages. The CLIs control internet requests.
 - **Runtime validation.** The isolated probes check protocol support without submitting prompts. The [signed-in tests](manual/building.md#signed-in-background-agent-tests) require explicit opt-in and use real model turns. Real Codex permission requests, CLI upgrades and running the packaged GUI in a Windows ARM VM remain manual checks.
 

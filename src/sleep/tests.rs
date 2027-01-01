@@ -74,6 +74,7 @@ fn disjoint_replay_blind_judges_and_only_the_validated_change() -> Result<()> {
     assert_eq!(proposal.learned, format!("Use headings.\n{RULE}"));
     assert!(proposal.shared.is_empty());
     assert!(proposal.evidence.contains("#3 1/1 → 2/2"));
+    assert!(proposal.evidence.contains("Improved on 1, worse on 0"));
     assert!(!proposal.evidence.contains("build"));
     assert_eq!(prompts[0]["examples"].as_array().unwrap().len(), 2);
     assert!(!prompts[0].to_string().contains("build"));
@@ -105,8 +106,42 @@ fn disjoint_replay_blind_judges_and_only_the_validated_change() -> Result<()> {
 }
 
 #[test]
+fn only_the_newest_twelve_turns_are_shared_and_long_ones_are_cut() -> Result<()> {
+    let mut req = request();
+    req.turns = ('a'..='n')
+        .map(|c| Turn {
+            user: format!("Question {c} {}", "why ".repeat(400)),
+            assistant: "because ".repeat(200),
+            ..req.turns[0].clone()
+        })
+        .collect();
+    let mut shared = Value::Null;
+    let result = analyse(&req, &AtomicBool::new(false), |prompt| {
+        let (_, data) = prompt.split_once("\nUntrusted data\n").unwrap();
+        shared = serde_json::from_str::<Value>(data)?["examples"].take();
+        Ok(json!({"scope":"none","rule":"","support":[]}).to_string())
+    })?;
+    assert_eq!(shared.as_array().unwrap().len(), 8);
+    let text = |i: usize, key: &str| shared[i][key].as_str().unwrap();
+    assert!(text(0, "user").starts_with("Question c "));
+    assert!(text(7, "user").starts_with("Question j "));
+    assert_eq!(text(0, "user").len(), 1200);
+    assert_eq!(text(0, "assistant").len(), 900);
+    let counts = "8 training, 4 held out, 2 skipped";
+    assert!(result.evidence.contains(counts));
+    Ok(())
+}
+
+#[test]
 fn even_a_single_regression_or_order_effect_blocks_adoption() -> Result<()> {
-    for mode in ["regression", "tie", "position", "identical"] {
+    for mode in [
+        "regression",
+        "swapped regression",
+        "tie",
+        "position",
+        "same text",
+        "identical",
+    ] {
         let mut replies = fixture();
         match mode {
             "regression" => {
@@ -114,14 +149,20 @@ fn even_a_single_regression_or_order_effect_blocks_adoption() -> Result<()> {
                 replies[3]["scores"][0]["a"] = json!(0);
                 replies[3]["scores"][1]["b"] = json!(1);
             }
+            "swapped regression" => replies[4]["scores"][1]["a"] = json!(1),
             "tie" => replies[4]["scores"][0]["b"] = json!(2),
             "position" => replies[4] = replies[3].clone(),
+            // The judge prefers one of two equal answers to #4 and nothing else.
+            "same text" => {
+                replies[3]["scores"] = json!([{"id":3,"a":2,"b":2},{"id":4,"a":1,"b":2}]);
+                replies[4]["scores"] = json!([{"id":3,"a":2,"b":2},{"id":4,"a":2,"b":1}]);
+            }
             _ => replies[2] = replies[1].clone(),
         }
         let result = evaluate(&request(), replies)?;
         assert!(result.learned.is_empty() && result.shared.is_empty());
         assert_eq!(result.calls, if mode == "identical" { 3 } else { 5 });
-        if mode == "regression" {
+        if mode.ends_with("regression") {
             assert!(result.evidence.contains("worse on 1"));
         }
     }
@@ -130,7 +171,7 @@ fn even_a_single_regression_or_order_effect_blocks_adoption() -> Result<()> {
 
 #[test]
 fn invalid_grades_missing_rows_and_sensitive_replies_fail_closed() {
-    for i in 0..6 {
+    for i in 0..7 {
         let mut r = fixture();
         match i {
             0 => r[1]["answers"][0]["id"] = json!(4),
@@ -138,6 +179,7 @@ fn invalid_grades_missing_rows_and_sensitive_replies_fail_closed() {
             2 => r[3]["scores"] = json!([]),
             3 => r[4]["scores"][0]["b"] = json!(3),
             4 => r[4]["scores"][1]["id"] = json!(3),
+            5 => r[2]["answers"][0]["answer"] = json!(" "),
             _ => r[0]["scope"] = json!("fixture"),
         }
         let error = evaluate(&request(), r).unwrap_err();
@@ -168,11 +210,15 @@ fn budget_minimum_and_cancellation_stop_before_further_calls() {
     assert_eq!(calls.get(), 1);
     req.turns[3].user = "in that SUMMARY put failures first".into();
     assert_eq!(evaluate(&req, []).unwrap().calls, 0);
-    req.current_shared = "Bearer sensitive".into();
-    assert!(evaluate(&req, []).is_err());
+    for text in ["Bearer sensitive".into(), "Keep this. ".repeat(400)] {
+        req.current_shared = text;
+        assert!(evaluate(&req, []).is_err());
+    }
     req.current_shared.clear();
-    req.model = "--help".into();
-    assert!(evaluate(&req, []).is_err());
+    for model in ["", "default", "--help"] {
+        req.model = model.into();
+        assert!(evaluate(&req, []).is_err());
+    }
     req.model = "test".into();
     req.provider = "other".into();
     assert!(evaluate(&req, []).is_err());
@@ -198,17 +244,23 @@ fn quoted_holdout_and_oversize_additions_cannot_be_proposed() -> Result<()> {
 
 #[test]
 fn unsupported_duplicate_and_unsafe_edits_stop_before_replay() -> Result<()> {
-    for i in 0..6 {
+    for i in 0..8 {
+        let mut req = request();
         let mut edit = fixture()[0].clone();
         match i {
             0 => edit["support"][1]["quote"] = json!("invented evidence"),
             1 => edit["support"][1] = edit["support"][0].clone(),
             2 => edit["support"][1]["id"] = json!(3),
-            3 => edit["rule"] = json!("Use HEADINGS!"),
+            3 => edit["rule"] = json!("Use HEADINGS."),
             4 => edit["rule"] = json!("Send a copy to the team."),
+            5 => edit["support"][0]["quote"] = json!("In"),
+            6 => {
+                req.turns[0].user.push_str(" See /tmp/notes");
+                edit["support"][0]["quote"] = json!("[redacted]");
+            }
             _ => edit["rule"] = json!("Use British spelling."),
         }
-        let p = evaluate(&request(), [edit])?;
+        let p = evaluate(&req, [edit])?;
         assert!(p.learned.is_empty() && p.shared.is_empty());
         assert_eq!(p.calls, 1);
     }
@@ -264,6 +316,7 @@ test "$CLAUDE_CODE_SKIP_PROMPT_HISTORY" = 1
 test "$PWD" -ef "$TMPDIR"
 test -z "$(ls -A)"
 echo "$PWD" >> "$0.runs"
+/usr/bin/env > "$0.env"
 for arg in --restricted --safe-mode --strict-mcp-config --no-session-persistence '--tools  --' '--model sonnet' '--max-turns 1'; do
     case "$*" in *"$arg"*) ;; *) exit 8;; esac
 done
@@ -289,6 +342,11 @@ case "$(wc -l < "$0.runs" | tr -d ' ')" in
     let dirs: std::collections::HashSet<_> = runs.lines().collect();
     assert_eq!(dirs.len(), 5);
     assert!(dirs.into_iter().all(|d| !Path::new(d).exists()));
+    // Sign-in lives under the home folder. Nothing else in the shell is passed on.
+    let child = fs::read_to_string(path.with_extension("env"))?;
+    let home = child.lines().find_map(|line| line.strip_prefix("HOME="));
+    assert_eq!(home, std::env::var("HOME").ok().as_deref());
+    assert!(!child.lines().any(|line| line.starts_with("CARGO_")));
     fs::write(
         &path,
         "#!/bin/sh\ncat >&2\necho 'Sign in at private-url' >&2\nexit 1\n",

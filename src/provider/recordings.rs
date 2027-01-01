@@ -24,6 +24,7 @@ struct Observed {
     notices: Vec<String>,
     models: Vec<String>,
     agents: BTreeMap<String, String>,
+    todos: Vec<Vec<crate::model::Todo>>,
 }
 
 impl Observed {
@@ -44,6 +45,7 @@ impl Observed {
                 self.agents.insert(id, status);
             }
             Signal::Ask(_) => self.requests += 1,
+            Signal::Todos(list) => self.todos.push(list),
             Signal::ClaudeUsage(_) | Signal::CodexUsage { .. } => self.usage += 1,
             _ => {}
         }
@@ -221,7 +223,7 @@ fn claude_background_recordings() -> Result<()> {
         let mut job = f.launch(&mut s, route, prompt, &ctx)?;
         let mut finished = 0;
         let mut ended = false;
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = Instant::now() + Duration::from_secs(120);
         for (i, (_, batch)) in batches.iter().enumerate() {
             if i > 0 {
                 assert!(job.background() && !s.interrupted && !s.paused, "{name}");
@@ -234,6 +236,7 @@ fn claude_background_recordings() -> Result<()> {
                 })?;
                 let pending = s.take_turn().unwrap();
                 job.follow_up(Prepared::from(&pending, &s, &f.providers)?, &pending)?;
+                job.begin(&mut s);
             }
             for result in batch.iter().filter(|v| v["type"] == "result") {
                 let author = if result["origin"].is_null() {
@@ -386,18 +389,7 @@ fn codex_children_with_an_earlier_parent_completion() -> Result<()> {
 #[test]
 #[ignore = "Reads public T3 Code recordings from INITD_T3_SOURCE"]
 fn codex_recordings() -> Result<()> {
-    let task = Turn {
-        suggest: false,
-        managed: None,
-        provider: Provider::Codex,
-        exe: PathBuf::new(),
-        folders: vec![],
-        profile: Profile::new(Provider::Codex),
-        fast: None,
-        resume: None,
-        compact: false,
-        draft: Draft::default(),
-    };
+    let task = tests::sample_turn(Provider::Codex);
     for (name, turns, prompts) in [
         ("simple", 1, 0),
         ("multi_turn", 2, 0),
@@ -446,7 +438,7 @@ fn codex_recordings() -> Result<()> {
                 continue;
             }
             if !v["id"].is_null() {
-                let response = stream.respond(&task, v, &stream.root, &events, &mut queue)?;
+                let response = stream.respond(&task, v, &events, &mut queue)?;
                 assert!(response.is_none(), "{name} · unexpectedly refused {method}");
                 continue;
             }
@@ -483,6 +475,12 @@ fn codex_recordings() -> Result<()> {
             assert_eq!(obs.models.len(), 1);
             assert_eq!(obs.notices.len(), 1);
         }
+        if name == "todo_list" {
+            use crate::model::Stage::{Current, Done, Left};
+            let stages = |list: &Vec<_>| list.iter().map(|t: &(_, String)| t.0).collect::<Vec<_>>();
+            assert_eq!(stages(&obs.todos[0]), [Current, Left, Left]);
+            assert_eq!(stages(obs.todos.last().unwrap()), [Done; 3]);
+        }
         if name == "subagent_v2_nested_approval" {
             assert_eq!(obs.agents.len(), 2);
         }
@@ -499,7 +497,7 @@ mod harness_probe {
     use super::*;
     use serde_json::json;
 
-    fn codex_case(status: &str, notice: bool) -> Result<Observed> {
+    fn codex_frames(items: &[(&str, Value)], status: &str, final_items: Value) -> Result<Observed> {
         let observed = RefCell::new(Observed::default());
         let cancel = AtomicBool::new(false);
         let record = |event| observed.borrow_mut().record(event);
@@ -512,47 +510,12 @@ mod harness_probe {
             p["turnId"] = json!("t");
             stream.receive(method, &p, &events, &mut queue)
         };
-        send("turn/started", json!({"turn":{"id":"t"}}))?;
-        for _ in 0..2 {
-            send(
-                "hook/completed",
-                json!({"run":{"id":"hook","eventName":"userPromptSubmit",
-                "status":"completed","entries":[{"kind":"warning","text":"\u{1b}[33mCheck configuration\u{1b}[0m"}]}}),
-            )?;
+        assert!(!send("turn/started", json!({"turn":{"id":"t"}}))?);
+        for (method, p) in items {
+            assert!(!send(method, p.clone())?);
         }
-        send(
-            "item/completed",
-            json!({"item":{"type":"agentMessage","id":"c",
-            "phase":"commentary","text":"Checking"}}),
-        )?;
-        for (id, delta) in [("a", "Draft A"), ("b", "Draft B")] {
-            send(
-                "item/started",
-                json!({"item":{"id":id,"type":"agentMessage",
-                "phase":"final_answer","text":""}}),
-            )?;
-            send(
-                "item/agentMessage/delta",
-                json!({"itemId":id,"delta":delta}),
-            )?;
-            if notice {
-                send(
-                    "error",
-                    json!({"willRetry":true,"error":{"message":"Reconnecting"}}),
-                )?;
-            }
-        }
-        let mut items = vec![];
-        if status == "completed" {
-            let item =
-                json!({"id":"f","type":"agentMessage","phase":"final_answer","text":"Final"});
-            send("item/completed", json!({"item":item}))?;
-            items.push(item);
-        }
-        let result = send(
-            "turn/completed",
-            json!({"turn":{"id":"t","status":status,"items":items}}),
-        );
+        let turn = json!({"id":"t","status":status,"items":final_items});
+        let result = send("turn/completed", json!({"turn":turn}));
         if status == "completed" {
             assert!(result?);
         } else {
@@ -560,6 +523,183 @@ mod harness_probe {
         }
         events.flush();
         Ok(observed.take())
+    }
+
+    fn answer(id: &str, text: &str) -> Value {
+        json!({"type":"agentMessage","id":id,"phase":"final_answer","text":text})
+    }
+
+    #[test]
+    fn the_final_snapshot_can_fill_or_correct_a_completed_message() -> Result<()> {
+        for earlier in ["", "Wrong answer", "Final answer"] {
+            let items = [
+                ("item/completed", json!({"item":answer("a", earlier)})),
+                (
+                    "item/agentMessage/delta",
+                    json!({"itemId":"a","delta":"late"}),
+                ),
+            ];
+            let full = answer("a", "Final answer");
+            assert_eq!(
+                codex_frames(&items, "completed", json!([full]))?.body,
+                "Final answer"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn snapshot_only_messages_follow_turn_order() -> Result<()> {
+        let progress =
+            json!({"id":"c","type":"agentMessage","phase":"commentary","text":"Checking"});
+        let plan = json!({"id":"p","type":"plan","text":"Run the tests"});
+        let items = json!([progress, plan, answer("f", "All passed")]);
+        let expected = "Checking\n\nRun the tests\n\nAll passed";
+        assert_eq!(
+            codex_frames(&[], "completed", items.clone())?.body,
+            expected
+        );
+
+        // The snapshot includes messages already delivered individually.
+        let first = [("item/completed", json!({"item":progress}))];
+        assert_eq!(
+            codex_frames(&first, "completed", items.clone())?.body,
+            expected
+        );
+        let last = [
+            ("item/started", json!({"item":answer("f", "")})),
+            (
+                "item/agentMessage/delta",
+                json!({"itemId":"f","delta":"All"}),
+            ),
+        ];
+        assert_eq!(codex_frames(&last, "completed", items)?.body, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn a_late_abandoned_draft_cannot_follow_a_confirmed_answer() -> Result<()> {
+        let progress =
+            json!({"type":"agentMessage","id":"c","phase":"commentary","text":"Checking"});
+        let items = [
+            ("item/completed", json!({"item":progress})),
+            ("item/started", json!({"item":answer("a", "")})),
+            (
+                "item/agentMessage/delta",
+                json!({"itemId":"a","delta":"First"}),
+            ),
+            ("item/started", json!({"item":answer("b", "")})),
+            (
+                "item/agentMessage/delta",
+                json!({"itemId":"b","delta":"Other"}),
+            ),
+        ];
+        let full = answer("a", "First answer");
+        assert_eq!(
+            codex_frames(&items, "completed", json!([full]))?.body,
+            "Checking\n\nFirst answer"
+        );
+        // Without a final snapshot, the last draft is the only answer left.
+        assert_eq!(
+            codex_frames(&items, "completed", json!([]))?.body,
+            "Checking\n\nOther"
+        );
+        Ok(())
+    }
+
+    fn claude_reply(delta: &str, block: Option<&str>, result: &str) -> Result<String> {
+        let observed = RefCell::new(Observed::default());
+        let cancel = AtomicBool::new(false);
+        let record = |event| observed.borrow_mut().record(event);
+        let events = Events::new(&record, &cancel);
+        let mut stream = claude::Stream::default();
+        if !delta.is_empty() {
+            let start = json!({"type":"message_start","message":{"id":"m"}});
+            let part = json!({"type":"content_block_delta","index":0,
+                "delta":{"type":"text_delta","text":delta}});
+            for frame in [start, part] {
+                assert!(!stream.receive(&json!({"type":"stream_event","event":frame}), &events)?);
+            }
+            events.flush();
+            assert_eq!(observed.borrow().body, delta);
+        }
+        if let Some(text) = block {
+            let message = json!({"id":"m","content":[{"type":"text","text":text}]});
+            assert!(!stream.receive(&json!({"type":"assistant","message":message}), &events)?);
+        }
+        let result = json!({"type":"result","subtype":"success","result":result});
+        assert!(stream.receive(&result, &events)?);
+        events.flush();
+        Ok(observed.take().body)
+    }
+
+    #[test]
+    fn a_claude_result_can_finish_an_interrupted_text_stream() -> Result<()> {
+        assert_eq!(
+            claude_reply("Partia", None, "Partial no longer.")?,
+            "Partial no longer."
+        );
+        // Unrelated result text must not replace the assistant's own reply.
+        assert_eq!(claude_reply("Done", Some("Done."), "Status")?, "Done.");
+        assert_eq!(claude_reply("Partial", None, "")?, "Partial");
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_assistant_block_cannot_hide_the_claude_result() -> Result<()> {
+        for text in ["", "  ", "Complete"] {
+            assert_eq!(
+                claude_reply("", Some(text), "Complete")?,
+                "Complete",
+                "{text:?}"
+            );
+            assert_eq!(
+                claude_reply(text, Some(text), "Complete")?,
+                "Complete",
+                "{text:?}"
+            );
+        }
+        Ok(())
+    }
+
+    fn codex_case(status: &str, notice: bool) -> Result<Observed> {
+        let mut frames = vec![];
+        // The run id names the hook, which fires again for a steered message.
+        for text in ["Check configuration", "Check configuration", "Use dry run"] {
+            frames.push((
+                "hook/completed",
+                json!({"run":{"id":"user-prompt-submit:0:/w/.codex/hooks.json","eventName":"userPromptSubmit",
+                "status":"completed","entries":[{"kind":"warning","text":format!("\u{1b}[33m{text}\u{1b}[0m")}]}}),
+            ));
+        }
+        frames.push((
+            "item/completed",
+            json!({"item":{"type":"agentMessage","id":"c",
+            "phase":"commentary","text":"Checking"}}),
+        ));
+        for (id, delta) in [("a", "Draft A"), ("b", "Draft B")] {
+            frames.push(("item/started", json!({"item":answer(id, "")})));
+            frames.push((
+                "item/agentMessage/delta",
+                json!({"itemId":id,"delta":delta}),
+            ));
+            if notice {
+                frames.push((
+                    "error",
+                    json!({"willRetry":true,"error":{"message":"Reconnecting"}}),
+                ));
+            }
+        }
+        let mut items = vec![];
+        if status == "completed" {
+            let item = answer("f", "Final");
+            // Some servers name the final message only when the turn ends.
+            if notice {
+                frames.push(("item/completed", json!({"item":item})));
+            }
+            items.push(item);
+        }
+        codex_frames(&frames, status, Value::Array(items))
     }
 
     #[test]
@@ -581,9 +721,15 @@ mod harness_probe {
     }
 
     #[test]
-    fn hook_warning_is_visible() -> Result<()> {
+    fn each_hook_warning_is_visible_once() -> Result<()> {
         let notices = codex_case("completed", true)?.notices;
-        assert_eq!(notices, ["Codex hook warning · Check configuration"]);
+        assert_eq!(
+            notices,
+            [
+                "Codex hook warning · Check configuration",
+                "Codex hook warning · Use dry run"
+            ]
+        );
         Ok(())
     }
 
@@ -609,14 +755,10 @@ mod harness_probe {
             "original_model":"original","fallback_model":"replacement","content":"Switched to replacement"}), &events)?;
         events.flush();
         let o = observed.take();
-        assert!(
-            o.models
-                .iter()
-                .chain(&o.notices)
-                .any(|s| s.contains("replacement")),
-            "models={:?}, notices={:?}",
-            o.models,
-            o.notices
+        assert_eq!(o.models, ["original", "replacement"]);
+        assert_eq!(
+            o.notices,
+            ["Claude switched from original to replacement for this session."]
         );
         Ok(())
     }

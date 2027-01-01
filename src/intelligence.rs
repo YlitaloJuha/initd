@@ -19,7 +19,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
     time::{Duration, Instant, SystemTime},
@@ -73,8 +73,15 @@ struct Source {
     parsed: Arc<Parsed>,
 }
 
+#[derive(Default, Clone)]
+pub(crate) struct FolderStats {
+    pub files: usize,
+    pub definitions: usize,
+}
+
 #[derive(Default)]
 pub(crate) struct Index {
+    pub folder_stats: Vec<FolderStats>,
     files: Vec<Source>,
     // Coordinates in files and Parsed::items. Only one reverse lookup per name.
     by_name: BTreeMap<Arc<str>, Vec<(usize, usize)>>,
@@ -143,11 +150,23 @@ impl Index {
         self.files.len()
     }
 
+    #[cfg(test)]
     fn scan(
         folders: &[PathBuf],
         previous: Option<&Self>,
         quick: bool,
         stop: &AtomicBool,
+    ) -> Option<Self> {
+        Self::counted(folders, previous, quick, stop, &AtomicUsize::default())
+    }
+
+    /// `done` is the number of files so far, for those who watch.
+    fn counted(
+        folders: &[PathBuf],
+        previous: Option<&Self>,
+        quick: bool,
+        stop: &AtomicBool,
+        done: &AtomicUsize,
     ) -> Option<Self> {
         let start = Instant::now();
         let old: HashMap<_, _> = previous
@@ -157,6 +176,7 @@ impl Index {
             .collect();
         let mut index = Index {
             folders: folders.to_vec(),
+            folder_stats: vec![FolderStats::default(); folders.len()],
             ..Self::default()
         };
         let mut bytes = 0;
@@ -167,8 +187,11 @@ impl Index {
                 index.partial += 1;
                 continue;
             }
+            // Rules of plain folders count too, but without this flag the
+            // walker also applies rules from outside the repository.
+            let in_repo = root.ancestors().any(|dir| dir.join(".git").exists());
             let walker = ignore::WalkBuilder::new(root)
-                .require_git(false)
+                .require_git(in_repo)
                 .follow_links(false)
                 .max_depth(Some(40))
                 .sort_by_file_name(|a, b| a.cmp(b))
@@ -233,14 +256,20 @@ impl Index {
                 index.parsed += usize::from(fresh);
                 index.partial += usize::from(source.parsed.partial);
                 index.files.push(source);
+                done.store(index.files.len(), Ordering::Relaxed);
             }
         }
         for (f, src) in index.files.iter().enumerate() {
             if stop.load(Ordering::Relaxed) {
                 return None;
             }
+            let stats = &mut index.folder_stats[src.folder];
+            stats.files += 1;
             for (i, item) in src.parsed.items.iter().enumerate() {
-                index.definitions += usize::from(matches!(item.role, Role::Definition(_)));
+                if matches!(item.role, Role::Definition(_)) {
+                    stats.definitions += 1;
+                    index.definitions += 1;
+                }
                 index
                     .by_name
                     .entry(item.name.clone())
@@ -269,6 +298,7 @@ pub(crate) struct Service {
     state: Shared,
     refresh: mpsc::SyncSender<()>,
     stop: Arc<AtomicBool>,
+    done: Arc<AtomicUsize>,
     #[cfg(any(windows, target_os = "macos"))]
     pub sharing: Option<Sharing>,
 }
@@ -293,12 +323,14 @@ impl Service {
             })),
             refresh,
             stop: Arc::default(),
+            done: Arc::default(),
             #[cfg(any(windows, target_os = "macos"))]
             sharing: None,
         };
         let state = service.state.clone();
         let roots = service.folders.clone();
         let stop = service.stop.clone();
+        let done = service.done.clone();
         std::thread::Builder::new()
             .name("code index".into())
             .stack_size(4 * 1024 * 1024)
@@ -310,7 +342,8 @@ impl Service {
                         state.busy = true;
                         state.index.clone()
                     };
-                    let Some(index) = Index::scan(&roots, previous.as_deref(), quick, &stop) else {
+                    let old = previous.as_deref();
+                    let Some(index) = Index::counted(&roots, old, quick, &stop, &done) else {
                         break;
                     };
                     let changed = previous.as_ref().is_none_or(|old| {
@@ -346,6 +379,12 @@ impl Service {
 
     pub fn refresh(&self) {
         let _ = self.refresh.try_send(());
+    }
+
+    /// The files read so far, while there is no index yet.
+    pub fn starting(&self) -> Option<usize> {
+        let first = self.state.lock().unwrap().index.is_none();
+        first.then(|| self.done.load(Ordering::Relaxed))
     }
 
     pub fn snapshot(&self) -> (Option<Arc<Index>>, bool) {

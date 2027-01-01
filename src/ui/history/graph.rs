@@ -9,15 +9,6 @@ use std::collections::HashMap;
 const LANES: usize = 5;
 const STEP: f32 = 8.4;
 const RAIL: f32 = 1.55;
-const INK: [Color32; LANES + 1] = [
-    Color32::from_rgb(85, 145, 251),
-    Color32::from_rgb(109, 190, 149),
-    Color32::from_rgb(220, 159, 97),
-    Color32::from_rgb(178, 135, 223),
-    Color32::from_rgb(81, 182, 204),
-    Color32::from_rgb(152, 162, 179),
-];
-
 #[derive(Default, Debug)]
 pub(super) struct Row {
     node: usize,
@@ -109,16 +100,39 @@ pub(super) fn width(rows: &[Row]) -> f32 {
 }
 
 impl Row {
-    pub(super) fn draw(&self, painter: &Painter, rect: Rect, head: bool, selected: bool) {
+    pub(super) fn draw(
+        &self,
+        painter: &Painter,
+        rect: Rect,
+        head: bool,
+        selected: bool,
+        bg: Color32,
+    ) {
         let x = |lane: usize| rect.left() + 9. + lane as f32 * STEP;
         let y = rect.center().y;
         let dot = pos2(x(self.node), y);
-        let bg = if selected {
-            colors().select
-        } else {
-            colors().bar
-        };
-        for (lane, &ink) in INK.iter().enumerate().take(LANES) {
+        let c = colors();
+        // Avoid repeating a mint, amber or rose main rail on the adjacent fork.
+        let mut rails = [
+            c.detail,
+            c.good,
+            c.warn,
+            c.icon_purple,
+            c.icon_pink,
+            c.muted,
+        ];
+        for ink in &mut rails[1..LANES] {
+            if ink
+                .r()
+                .abs_diff(c.detail.r())
+                .max(ink.g().abs_diff(c.detail.g()))
+                .max(ink.b().abs_diff(c.detail.b()))
+                < 64
+            {
+                *ink = c.fg;
+            }
+        }
+        for (lane, &ink) in rails.iter().enumerate().take(LANES) {
             let up = self.above & (1 << lane) != 0;
             let down = self.below & (1 << lane) != 0;
             if up || down {
@@ -129,9 +143,9 @@ impl Row {
         }
         for &(from, to) in &self.bends {
             let ink = if self.below & (1 << to) != 0 {
-                INK[from]
+                rails[from]
             } else {
-                INK[to]
+                rails[to]
             };
             let mid = (y + rect.bottom()) * 0.5;
             let points = [
@@ -150,7 +164,7 @@ impl Row {
                 ));
             }
         }
-        let color = INK[self.node];
+        let color = rails[self.node];
         if self.truncated {
             // A filtered or off-page parent gets a broken stub, never a
             // solid line that might look connected to the next visible row.
@@ -173,7 +187,7 @@ impl Row {
             painter.circle_filled(dot, 1.65, bg);
         }
         if head || selected {
-            let rim = if selected { Color32::WHITE } else { color };
+            let rim = if selected { c.fg } else { color };
             painter.circle_stroke(dot, 5.35, Stroke::new(1.25_f32, rim));
         }
     }
@@ -245,5 +259,43 @@ mod tests {
             assert!(row.bends.is_empty());
         }
         assert_eq!(rows.last().unwrap().below, 0);
+    }
+
+    #[test]
+    fn main_rail_uses_theme_color_inside_a_neutral_selection() {
+        let ctx = eframe::egui::Context::default();
+        let row = Row {
+            below: 1,
+            ..Default::default()
+        };
+        for scheme in [crate::store::Scheme::Light, crate::store::Scheme::Dark] {
+            let prefs = crate::store::Appearance {
+                scheme,
+                theme: 1,
+                ..Default::default()
+            };
+            crate::ui::theme::apply(&ctx, &prefs, &[]);
+            let c = colors();
+            let out = ctx.run(Default::default(), |ctx| {
+                row.draw(
+                    &ctx.layer_painter(eframe::egui::LayerId::background()),
+                    Rect::from_min_max(pos2(0., 0.), pos2(32., 40.)),
+                    true,
+                    true,
+                    c.canvas,
+                );
+            });
+            use eframe::egui::Shape;
+            assert!(
+                out.shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape,Shape::Circle(node) if node.fill==c.detail))
+            );
+            assert!(
+                out.shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape,Shape::Circle(node) if node.stroke.color==c.fg))
+            );
+        }
     }
 }

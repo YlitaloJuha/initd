@@ -8,6 +8,8 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 LICENSES = ROOT / "licenses"
+ENDINGS = ROOT / "assets/site-endings/public-suffix-list.txt"
+BLOCKLIST = ROOT / "assets/blocklist/domains.txt"
 TARGETS = ("aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-pc-windows-msvc",
            "x86_64-pc-windows-msvc", "aarch64-pc-windows-gnullvm")
 # Some crates publish their terms only at their workspace root.
@@ -15,9 +17,9 @@ FALLBACKS = {
     "tree-sitter": "tree-sitter",
     "tree-sitter-typescript": "tree-sitter-typescript",
     "accesskit-MIT accesskit-Apache chromium": "accesskit accesskit_consumer accesskit_macos accesskit_windows accesskit_winit",
-    "objc2-MIT objc2-info": "objc2 block2 objc-sys objc2-encode objc2-foundation objc2-app-kit objc2-web-kit objc2-core-graphics objc2-core-foundation dispatch2",
+    "objc2-MIT objc2-info": "objc2 block2 objc-sys objc2-encode objc2-foundation objc2-app-kit objc2-web-kit objc2-user-notifications objc2-core-graphics objc2-core-foundation dispatch2",
     "objc2-MIT": "dispatch",  # same MIT author, Steven Sheldon
-    "egui": "egui egui-wgpu egui-winit egui_glow ecolor emath eframe epaint epaint_default_fonts",
+    "egui": "egui egui-wgpu egui-winit egui_glow ecolor emath eframe epaint",
     "gl-rs": "gl_generator khronos_api",
     "webview2-rs": "webview2-com webview2-com-sys webview2-com-macros",
     "CC0-1.0": "hexf-parse",
@@ -66,9 +68,6 @@ def notices(p):
     if p["name"] == "tree-sitter":
         # The lexer compiles ICU's UTF-8/16 headers. Fail if a new crate moves the notice.
         files.append(directory / "src/unicode/LICENSE")
-    if p["name"] == "epaint_default_fonts":
-        for name in ("Hack-Regular.txt", "UFL.txt", "OFL.txt", "emoji-icon-font-mit-license.txt"):
-            files.append(directory / "fonts" / name)
     return sorted(files, key=lambda x: x.name)
 
 
@@ -104,9 +103,12 @@ def render():
         "Windows setup created with Inno Setup [" + add(LICENSES / "supplements/InnoSetup.txt") + "]",
         "AccessKit includes work by the AccessKit Authors (2021-2025),",
         "the Chromium Authors (2018, 2021) and the kurbo Authors (2018).",
-        "Noto Emoji Copyright 2013 Google Inc. All Rights Reserved. (OFL)",
+        "Noto Emoji Copyright 2013 Google LLC. (OFL)",
         "Ubuntu Light Copyright 2011 Canonical Ltd. (Ubuntu Font Licence)",
-        "Hack and the emoji icon font credits accompany epaint_default_fonts.",
+        "initd carries reduced copies of these fonts, Hack, the emoji icon font,",
+        "JetBrains Mono, Inter and Lucide. In Noto Emoji the skin tones have no picture,",
+        "and the letters of flags and the frame of keys are changed.",
+        "Ubuntu Light is named Ubuntu Light derivative initd.",
         "",
         "Rust packages | version | declared terms | notice numbers",
         "Obtain the corresponding unmodified source from https://crates.io/crates/NAME/VERSION",
@@ -118,6 +120,22 @@ def render():
             raise ValueError("Review source links and SDK notices for " + key)
         ids = ", ".join(add(f) for f in notices(p))
         lines.append(f"{key} | {p['license']} | [{ids}]")
+    # Append new font terms after crate notices to keep existing text IDs stable.
+    lines.extend(["", "Interface type and icon fonts",
+                  "Inter (Latin subset, regular and medium) [" + add(LICENSES / "Inter.txt") + "]",
+                  "Lucide 0.564.0 icon subset [" + add(LICENSES / "Lucide.txt") + "]",
+                  "Noto Emoji 3.002 [" + add(LICENSES / "NotoEmoji.txt") + "]"])
+    for name, file in (("Hack", "Hack"), ("Ubuntu Light", "UbuntuLight"), ("Emoji icon font", "emoji-icon-font")):
+        lines.append(name + " [" + add(LICENSES / "supplements" / (file + ".txt")) + "]")
+    version = re.search(r"^// Version (.+)$", ENDINGS.read_text(encoding="utf-8"), re.M).group(1)
+    lines.extend(["", "Data", "Public suffix list, version " + version + ", changed by initd [" +
+                  add(LICENSES / "public-suffix-list.txt") + "]",
+                  "Original: https://publicsuffix.org/list/public_suffix_list.dat",
+                  "Source of the changed list: https://github.com/YlitaloJuha/initd/tree/main/assets/site-endings"])
+    lists = re.findall(r"^# (Easy\w+, .+)$", BLOCKLIST.read_text(encoding="utf-8"), re.M)
+    lines.extend(["The EasyList authors (https://easylist.to/), " + " and ".join(lists) +
+                  ", changed by initd [" + add(LICENSES / "EasyList.txt") + "]",
+                  "Source of the changed list: https://github.com/YlitaloJuha/initd/tree/main/assets/blocklist"])
     for text, n in texts.items():
         lines.extend(("", f"========== [{n}] ==========", text))
     return ("\n".join(lines) + "\n").encode()
@@ -132,7 +150,8 @@ def main():
     if not check:
         output.write_bytes(data)
     inputs = [ROOT / f for f in ("LICENSE", "website/assets/LICENSE.txt", "Cargo.lock", "Cargo.toml", "rust-toolchain.toml",
-                                 "assets/fonts/OFL.txt", "scripts/release-notices.py")]
+                                 "assets/fonts/OFL.txt", "scripts/release-notices.py")] + [ENDINGS, BLOCKLIST]
+    inputs += sorted((ROOT / "assets/fonts").glob("*.ttf"))
     inputs += sorted(LICENSES.glob("*.txt")) + sorted((LICENSES / "supplements").glob("*.txt"))
     hashes = "".join(hashlib.sha256(p.read_bytes()).hexdigest() + "  " +
                      p.relative_to(ROOT).as_posix() + "\n" for p in inputs).encode()

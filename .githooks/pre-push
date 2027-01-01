@@ -1,0 +1,3 @@
+#!/bin/sh
+# Looks again at all that is new to the remote. Not every way to commit runs the other hook.
+exec python3 scripts/check-secrets.py --pushed "$1"

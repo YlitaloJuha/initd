@@ -162,7 +162,7 @@ fn setup() -> io::Result<()> {
     {
         return Ok(());
     }
-    let payload = env::current_exe()?.with_file_name("../Resources/initd.zip");
+    let payload = env::current_exe()?.with_file_name("../Resources/initd.aar");
     maintain(parent, &payload, installed.as_deref(), remove)?;
     if remove {
         dialog(
@@ -217,9 +217,10 @@ fn maintain(
     let stage = Path::new(&temp);
     let result = (|| {
         output(
-            Command::new("/usr/bin/ditto")
-                .args(["-x", "-k"])
+            Command::new("/usr/bin/aa")
+                .args(["extract", "-i"])
                 .arg(payload)
+                .arg("-d")
                 .arg(stage),
         )?;
         let app = stage.join(APP);
@@ -269,7 +270,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn packaged_app_lifecycle() -> io::Result<()> {
-        let payload = Path::new("build/rust/initd Setup.app/Contents/Resources/initd.zip");
+        let payload = Path::new("build/rust/initd Setup.app/Contents/Resources/initd.aar");
         let temp = output(Command::new("/usr/bin/mktemp").arg("-d"))?;
         let dir = Path::new(&temp);
         let app = dir.join(APP);

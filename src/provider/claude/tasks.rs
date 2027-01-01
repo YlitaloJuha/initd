@@ -11,6 +11,8 @@ struct Task {
     background: bool,
     explicit: bool,
     detached: bool,
+    codex_cli: Option<String>,
+    command: bool,
     done: bool,
     notified: bool,
     report: Report,
@@ -22,7 +24,11 @@ impl Task {
             self.notified = true;
             let mut report = std::mem::take(&mut self.report);
             report.name = self.name.clone();
-            if !report.text.is_empty() || !report.files.is_empty() || !report.locations.is_empty() {
+            if report.step.is_some()
+                || !report.text.is_empty()
+                || !report.files.is_empty()
+                || !report.locations.is_empty()
+            {
                 events.emit(Signal::Report(report));
             }
         }
@@ -38,12 +44,9 @@ pub(super) struct Owner<'a> {
 #[derive(Default)]
 pub(super) struct Tasks {
     entries: HashMap<String, Task>,
-    pub managed: bool,
-    services: HashSet<String>,
-    service_tools: HashSet<String>,
     retired: HashMap<String, HashSet<String>>,
     by_tool: HashMap<String, String>,
-    hints: HashSet<String>,
+    hints: HashMap<String, Option<String>>,
     sequence: u64,
     pub wake_due: bool,
 }
@@ -71,10 +74,10 @@ impl Tasks {
 
     pub fn request_owner<'a>(&'a self, v: &'a Value) -> Option<Owner<'a>> {
         let req = &v["request"];
-        let id = req["agent_id"]
-            .as_str()
-            .or_else(|| req["task_id"].as_str())
-            .filter(|id| self.entries.contains_key(*id))
+        let id = ["agent_id", "task_id"]
+            .into_iter()
+            .filter_map(|field| req[field].as_str())
+            .find(|id| self.entries.contains_key(*id))
             .or_else(|| self.owner(req["parent_tool_use_id"].as_str()?))
             .or_else(|| self.owner(v["parent_tool_use_id"].as_str()?))?;
         let task = self.entries.get(id)?;
@@ -105,20 +108,33 @@ impl Tasks {
         self.by_tool.get(tool).map(String::as_str)
     }
 
-    pub fn attachment(&mut self, parent: &Value) -> Option<&mut Report> {
-        let id = self.by_tool.get(parent.as_str()?)?;
-        let task = self.entries.get_mut(id)?;
+    pub fn attachment(&mut self, frame: &Value) -> Option<&mut Report> {
+        let parent = frame["parent_tool_use_id"].as_str()?;
+        let task = if let Some(id) = self.by_tool.get(parent) {
+            self.entries.get_mut(id)?
+        } else {
+            // A resumed agent can still name the original launch call.
+            // Only use a description when it identifies a single live task.
+            let name = frame["task_description"]
+                .as_str()
+                .filter(|s| !s.is_empty())?;
+            let mut candidates = self
+                .entries
+                .values_mut()
+                .filter(|t| t.background && !t.done && t.name == name);
+            let first = candidates.next()?;
+            if candidates.next().is_some() {
+                return None;
+            }
+            first
+        };
         (task.detached && !task.notified).then_some(&mut task.report)
     }
 
-    pub fn service(&mut self, tool: &str) {
-        if self.managed {
-            self.service_tools.insert(tool.to_owned());
-        }
-    }
-
-    pub fn hint(&mut self, tool: &str) {
-        self.hints.insert(tool.into());
+    pub fn hint(&mut self, tool: &str, name: &str, input: &Value) {
+        let command = codex_command(name, input)
+            .then(|| input["command"].as_str().unwrap_or_default().to_owned());
+        self.hints.insert(tool.into(), command);
     }
 
     // Some releases expose the background ID first in the tool result.
@@ -130,17 +146,17 @@ impl Tasks {
         events: &Events,
     ) {
         let result = &value["tool_use_result"];
-        let id = if result["status"] == "async_launched" {
-            result["agentId"].as_str()
+        let (id, kind) = if result["status"] == "async_launched" {
+            (result["agentId"].as_str(), "local_agent")
         } else {
-            result["backgroundTaskId"].as_str()
+            (result["backgroundTaskId"].as_str(), "local_bash")
         };
         if let Some(id) = id.filter(|id| !id.is_empty())
             && !self.by_tool.contains_key(tool)
         {
             self.event(
                 &json!({"subtype":"task_started","task_id":id,"tool_use_id":tool,
-                "is_backgrounded":true}),
+                "task_type":kind,"is_backgrounded":true}),
                 runs,
                 events,
             );
@@ -189,28 +205,6 @@ impl Tasks {
         }
         let sub = v["subtype"].as_str().unwrap_or("snapshot");
         let starts = matches!(sub, "task_started" | "snapshot");
-        // Only explicit service metadata or a known monitor launch exempts
-        // a native task. Descriptions can contain arbitrary agent prose.
-        if self.managed {
-            if v["awaited"] == true {
-                self.services.remove(id);
-            } else if matches!(v["task_type"].as_str(), Some("monitor" | "dev_server"))
-                || v["tool_use_id"]
-                    .as_str()
-                    .is_some_and(|tool| self.service_tools.contains(tool))
-            {
-                self.services.insert(id.into());
-                events.emit(Signal::Activity(
-                    "Native service · outside the review".into(),
-                ));
-                return;
-            } else if self.services.contains(id) {
-                if sub != "task_started" {
-                    return;
-                }
-                self.services.remove(id);
-            }
-        }
         let native = v["run_id"].as_str().filter(|r| !r.is_empty());
         if native.is_some_and(|run| self.retired.get(id).is_some_and(|past| past.contains(run))) {
             return;
@@ -246,8 +240,15 @@ impl Tasks {
         if let Some(run) = native {
             task.native_run = Some(run.to_owned());
         }
+        if let Some(kind) = v["task_type"].as_str() {
+            task.command = kind == "local_bash";
+        }
         let tool = v["tool_use_id"].as_str();
-        let hinted = tool.is_some_and(|call| self.hints.remove(call));
+        let hint = tool.and_then(|call| self.hints.remove(call));
+        let hinted = hint.is_some();
+        if let Some(cmd) = hint.flatten() {
+            task.codex_cli = Some(cmd);
+        }
         if let Some(call) = tool {
             self.by_tool.insert(call.into(), id.into());
             if runs.remove(call) && call != id {
@@ -262,6 +263,9 @@ impl Tasks {
             && (sub != "task_progress" || task.name.is_empty())
         {
             task.name = name.chars().take(180).collect();
+        }
+        if task.codex_cli.is_some() && !task.name.starts_with("Codex CLI · ") {
+            task.name = format!("Codex CLI · {}", task.name);
         }
         // Older versions omit the flag. Keep unclosed tasks, but do not
         // mistake a foreground shell that already finished for a pending wake.
@@ -305,6 +309,8 @@ impl Tasks {
             events.emit(Signal::Target(Target {
                 id: id.into(),
                 run: task.key.clone(),
+                // Claude starts the Codex CLI through its shell.
+                command: task.command && task.codex_cli.is_none(),
             }));
         }
         if sub == "task_notification" {
@@ -313,6 +319,24 @@ impl Tasks {
                     && (task.report.text.is_empty() || s.trim() != task.name.trim())
             }) {
                 task.report.text = text.into();
+            }
+            if let Some(command) = &task.codex_cli {
+                let output = v["output"]
+                    .as_str()
+                    .or_else(|| v["stdout"].as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_default();
+                task.report.step = Some(Box::new(StepUpdate {
+                    id: id.into(),
+                    doing: "Running Codex CLI".into(),
+                    done: consultation::CODEX_OUTPUT.into(),
+                    detail: command.clone(),
+                    result: Some((task.report.failed, output.into())),
+                    ..Default::default()
+                }));
+                if output.is_empty() && matches!(status, "completed" | "finished") {
+                    task.report.text.push_str(consultation::STATUS_ONLY);
+                }
             }
             task.flush(events);
             task.notified = true;
@@ -323,6 +347,90 @@ impl Tasks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_resumed_result_needs_an_unambiguous_owner() {
+        let cancel = AtomicBool::new(false);
+        let events = Events::new(&|_| {}, &cancel);
+        let mut tasks = Tasks::default();
+        let mut runs = HashSet::new();
+        let resumed = json!({"parent_tool_use_id":"previous","task_description":"Review"});
+        for id in ["first", "second"] {
+            tasks.receive(
+                &json!({"subtype":"task_started","task_id":id,"tool_use_id":id,
+                    "description":"Review","is_backgrounded":true}),
+                &mut runs,
+                &events,
+            );
+            tasks.detach();
+            if id == "first" {
+                assert!(tasks.attachment(&resumed).is_some());
+            }
+        }
+        assert!(tasks.attachment(&resumed).is_none());
+        let direct = json!({"parent_tool_use_id":"second","task_description":"Review"});
+        tasks
+            .attachment(&direct)
+            .unwrap()
+            .files
+            .push("two.rs".into());
+        assert!(tasks.entries["first"].report.files.is_empty());
+        assert_eq!(
+            tasks.entries["second"].report.files,
+            [PathBuf::from("two.rs")]
+        );
+    }
+
+    #[test]
+    fn codex_shell_exit_and_returned_output_are_distinct() {
+        let cancelled = AtomicBool::new(false);
+        // Claude can leave out the summary. The reply then arrives alone.
+        for (output, summary) in [(None, "Exit code 0"), (Some("response from CLI"), "")] {
+            let result = std::cell::RefCell::new(None);
+            let record = |signal| {
+                if let Signal::Report(report) = signal {
+                    result.replace(Some(report));
+                }
+            };
+            let events = Events::new(&record, &cancelled);
+            let mut tasks = Tasks::default();
+            let mut runs = HashSet::new();
+            assert!(!codex_command(
+                "Bash",
+                &json!({"command":"echo codex exec"})
+            ));
+            let command = json!({"command":"cd project && codex exec -o answer.md -","run_in_background":true});
+            assert!(
+                step("x", "Bash", &command)
+                    .done
+                    .starts_with("Started Codex CLI")
+            );
+            tasks.hint("x", "Bash", &command);
+            tasks.receive(&json!({"subtype":"task_started","task_id":"a","tool_use_id":"x","description":"Review","is_backgrounded":true}),&mut runs,&events);
+            tasks.detach();
+            tasks.receive(&json!({"subtype":"task_notification","task_id":"a","status":"completed","summary":summary, "output":output}),&mut runs,&events);
+            let report = result.take().unwrap();
+            assert_eq!(report.name, "Codex CLI · Review");
+            assert_eq!(report.step.as_ref().unwrap().id, "a");
+            assert_eq!(
+                report.step.as_ref().unwrap().detail,
+                command["command"].as_str().unwrap()
+            );
+            assert_eq!(
+                report.text.contains("No Codex transcript"),
+                output.is_none()
+            );
+            assert_eq!(
+                report
+                    .step
+                    .as_ref()
+                    .and_then(|s| s.result.as_ref())
+                    .map(|r| r.1.as_str())
+                    .filter(|s| !s.is_empty()),
+                output
+            );
+        }
+    }
 
     #[test]
     fn background_progress_preserves_the_agent_name_and_stop_report() {
@@ -389,6 +497,7 @@ mod tests {
         tasks.detach();
         tasks.receive(&late, &mut runs, &events);
         assert!(!tasks.live());
+        assert!(last.borrow().is_none(), "offers to stop a finished run");
         tasks.receive(&start("new"), &mut runs, &events);
         let current = last.take().unwrap();
         assert_ne!(old, current);
@@ -397,5 +506,111 @@ mod tests {
         assert!(tasks.live() && tasks.current(&current) && !tasks.current(&old));
         assert!(tasks.owner("old").is_none());
         assert_eq!(tasks.owner("new"), Some("same"));
+    }
+
+    #[test]
+    fn a_task_first_named_by_its_tool_result_stays_live_and_reports() {
+        let cancelled = AtomicBool::new(false);
+        for launch in [
+            json!({"status":"async_launched","agentId":"a"}),
+            json!({"backgroundTaskId":"a"}),
+        ] {
+            let reports = std::cell::RefCell::new(vec![]);
+            let record = |signal| {
+                if let Signal::Report(report) = signal {
+                    reports.borrow_mut().push(report);
+                }
+            };
+            let events = Events::new(&record, &cancelled);
+            let mut stream = Stream::default();
+            let output = |call: &str, text: &str| {
+                json!({"type":"user","message":{"content":[{"type":"tool_result",
+                    "tool_use_id":call,"content":text}]}})
+            };
+            let mut started = output("launch", "Started");
+            started["tool_use_result"] = launch;
+            stream.receive(&started, &events).unwrap();
+            assert!(stream.tasks.live());
+            stream.tasks.detach();
+            let mut found = output("search", "src/cart.ts:12");
+            found["parent_tool_use_id"] = json!("launch");
+            stream.receive(&found, &events).unwrap();
+            let ended = json!({"type":"system","subtype":"task_notification","task_id":"a",
+                "status":"completed"});
+            stream.receive(&ended, &events).unwrap();
+            assert!(!stream.tasks.live());
+            // It said nothing. The place it found is still worth a report.
+            assert_eq!(reports.take()[0].locations[0].line, 12);
+        }
+    }
+
+    #[test]
+    fn a_shell_is_a_command_unless_it_runs_codex() {
+        let cancelled = AtomicBool::new(false);
+        let agent = json!({"status":"async_launched","agentId":"a"});
+        let shell = json!({"backgroundTaskId":"a"});
+        for (launch, input, command) in [
+            (&agent, "", false),
+            (&shell, "npm run dev", true),
+            (&shell, "codex exec 'Review the cart'", false),
+        ] {
+            let last = std::cell::RefCell::new(None);
+            let record = |signal| {
+                if let Signal::Target(target) = signal {
+                    last.replace(Some(target));
+                }
+            };
+            let events = Events::new(&record, &cancelled);
+            let mut tasks = Tasks::default();
+            tasks.hint("call", "Bash", &json!({"command":input}));
+            let result = json!({"tool_use_result":launch});
+            tasks.launched(&result, "call", &mut HashSet::new(), &events);
+            assert_eq!(last.take().unwrap().command, command, "{input}");
+        }
+    }
+
+    #[test]
+    fn a_resumed_agent_keeps_its_own_file_changes() {
+        let cancelled = AtomicBool::new(false);
+        // The agent may have been launched in this process or an earlier one.
+        for launched_here in [true, false] {
+            let answer = std::cell::RefCell::new(vec![]);
+            let reports = std::cell::RefCell::new(vec![]);
+            let record = |signal| match signal {
+                Signal::File(path) => answer.borrow_mut().push(path),
+                Signal::Report(report) => reports.borrow_mut().push(report),
+                _ => {}
+            };
+            let events = Events::new(&record, &cancelled);
+            let mut stream = Stream::default();
+            let task = |sub: &str, call: &str| {
+                json!({"type":"system","subtype":sub,"task_id":"a","tool_use_id":call,
+                "description":"Audit math.ts","is_backgrounded":true})
+            };
+            if launched_here {
+                for sub in ["task_started", "task_notification"] {
+                    stream.receive(&task(sub, "launch"), &events).unwrap();
+                }
+            }
+            // SendMessage starts the next run. The agent's own frames still
+            // name the call that launched it.
+            stream
+                .receive(&task("task_started", "message"), &events)
+                .unwrap();
+            stream.tasks.detach();
+            for frame in [
+                json!({"type":"assistant","parent_tool_use_id":"launch",
+                    "task_description":"Audit math.ts","message":{"content":[{"type":"tool_use",
+                    "id":"edit","name":"Edit","input":{"file_path":"math.ts"}}]}}),
+                json!({"type":"user","parent_tool_use_id":"launch",
+                    "task_description":"Audit math.ts","message":{"content":[{"type":"tool_result",
+                    "tool_use_id":"edit","content":"Updated"}]}}),
+                task("task_notification", "message"),
+            ] {
+                stream.receive(&frame, &events).unwrap();
+            }
+            assert!(answer.take().is_empty(), "credited to the user's answer");
+            assert_eq!(reports.take()[0].files, [PathBuf::from("math.ts")]);
+        }
     }
 }

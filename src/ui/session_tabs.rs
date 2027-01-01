@@ -2,54 +2,162 @@
 //! conversation or stops its jobs.
 use super::*;
 use egui::{Align, FontId, Layout, Sense, vec2};
+use motion::reorder::{self, Axis, Reorder};
+
+pub(super) const HEIGHT: f32 = 36.;
 
 pub(super) fn tab_name(s: &model::Session) -> String {
-    if s.custom_title || s.folders.is_empty() {
-        return s.name().to_owned();
+    tab_preview(s, &s.title)
+}
+
+pub(super) fn tab_preview(s: &model::Session, title: &str) -> String {
+    let custom = if title == s.title {
+        s.custom_title
+    } else {
+        !title.is_empty()
+    };
+    if custom || s.folders.is_empty() || s.loose() {
+        return if title.is_empty() {
+            "New session".into()
+        } else {
+            title.into()
+        };
     }
     let mut name = file_name(&s.folders[0]);
     if s.folders.len() > 1 {
         name.push_str(&format!(" +{}", s.folders.len() - 1));
     }
-    if !s.title.is_empty() {
-        name.push_str(&format!("  ·  {}", s.title));
+    if !title.is_empty() {
+        name.push_str(&format!("  ·  {title}"));
     }
     name
 }
 
+const UNSAVED: &str = "Unsaved files";
+
+enum TabAction {
+    Edit,
+    Worktree,
+    Duplicate,
+    MoveLeft,
+    MoveRight,
+    Close,
+}
+
+// The tab identifies the session. Repeating its title in the menu obscures
+// the source tab and pushes the action under the pointer as menus open.
+//
+// `place` is the number of the tab and how many there are.
+fn tab_menu(
+    tab: &egui::Response,
+    bounds: egui::Rect,
+    has_folders: bool,
+    place: (usize, usize),
+) -> Option<TabAction> {
+    let keyed = tab.has_focus() && hints::pressed(&tab.ctx, egui::Modifiers::SHIFT, Key::F10);
+    let mut menu = egui::Popup::context_menu(tab);
+    if keyed {
+        menu = menu.open_memory(egui::SetOpenCommand::Bool(true));
+    }
+    menu.anchor(bounds)
+        .align(egui::emath::RectAlign::BOTTOM_START)
+        .gap(4.)
+        .frame(chrome::menu_frame(&tab.ctx))
+        .show(|ui| {
+            let duplicate = "New session with same folders";
+            let width = if has_folders {
+                let text = ui.painter().layout_no_wrap(
+                    duplicate.into(),
+                    FontId::proportional(14.),
+                    colors().fg,
+                );
+                (text.size().x + 40.).max(245.)
+            } else {
+                200.
+            };
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = 0.;
+            // egui would look for the nearest widget, also behind the menu.
+            for (key, step) in [
+                (Key::ArrowDown, egui::FocusDirection::Next),
+                (Key::ArrowUp, egui::FocusDirection::Previous),
+            ] {
+                if ui.input(|i| i.key_pressed(key)) {
+                    ui.memory_mut(|m| m.move_focus(step));
+                }
+            }
+            let mut action = None;
+            let mut first = keyed;
+            for (icon, label, target) in [
+                (Icon::Pencil, "Rename and color…", TabAction::Edit),
+                (Icon::Branch, "Switch to worktree…", TabAction::Worktree),
+                (Icon::FolderPlus, duplicate, TabAction::Duplicate),
+                (Icon::Back, "Move left", TabAction::MoveLeft),
+                (Icon::Right, "Move right", TabAction::MoveRight),
+                (Icon::Close, "Close tab", TabAction::Close),
+            ] {
+                let mut possible = true;
+                match target {
+                    TabAction::Worktree | TabAction::Duplicate if !has_folders => continue,
+                    TabAction::MoveLeft | TabAction::MoveRight if place.1 < 2 => continue,
+                    TabAction::MoveLeft => possible = place.0 > 0,
+                    TabAction::MoveRight => possible = place.0 + 1 < place.1,
+                    TabAction::Close => chrome::menu_separator(ui),
+                    _ => {}
+                }
+                let row = ui.add_enabled_ui(possible, |ui| {
+                    chrome::menu_row(ui, icon, label, None, false)
+                });
+                let row = row.inner;
+                if std::mem::take(&mut first) {
+                    row.request_focus();
+                }
+                if row.clicked() {
+                    // From the keyboard the tab can be moved on.
+                    if row.has_focus() {
+                        tab.request_focus();
+                    }
+                    ui.close();
+                    action = Some(target);
+                }
+            }
+            action
+        })
+        .and_then(|response| response.inner)
+}
+
 impl App {
     pub(super) fn folders_locked(&self, index: usize) -> bool {
-        self.desk.folders_locked(index) || self.session_jobs(index).next().is_some()
+        self.moving(index)
+            || self.desk.folders_locked(index)
+            || self.session_jobs(index).next().is_some()
     }
 
-    pub(super) fn finish_clone(&mut self, owner: usize, path: PathBuf, ctx: &Context) {
-        let active = self.desk.active;
-        if active == owner {
-            self.add_folders(vec![path], ctx);
-            return;
+    /// Everything a tab has to say, most urgent first. Its dot shows the first.
+    fn tab_states(&self, i: usize) -> Vec<(&'static str, Color32)> {
+        let s = &self.desk.sessions[i];
+        let mut states = vec![];
+        if self.session_jobs(i).any(Job::waiting_on_user) {
+            states.push(("Needs you", colors().warn));
+        } else if self.jobs.contains_key(&i) {
+            states.push(("Working", colors().good));
         }
-        let fresh = self.folders_locked(owner);
-        let mut roots = if fresh {
-            vec![]
-        } else {
-            self.desk.sessions[owner].folders.clone()
-        };
-        roots.push(path);
-        match model::folders(&roots) {
-            Ok(valid) => {
-                if fresh {
-                    self.desk.active = owner;
-                    self.desk.new_session(false);
-                    self.desk.session_mut().folders = valid;
-                    self.desk.show_session(self.desk.active);
-                    self.desk.active = active;
-                } else {
-                    self.desk.sessions[owner].folders = valid;
-                }
-                self.changed(ctx);
-            }
-            Err(e) => self.notice = e.to_string(),
+        if let Some(failed) = s.unread {
+            let text = if failed {
+                "Failed, unread"
+            } else {
+                "Finished, unread"
+            };
+            // The accent of a theme can pass for one of the other dots.
+            states.push((text, colors().fg));
         }
+        if s.background.contains(&true) {
+            states.push(("Background work", colors().good));
+        }
+        if self.explorer.get(&i).is_some_and(Explorer::has_unsaved) {
+            states.push((UNSAVED, colors().warn));
+        }
+        states
     }
 
     pub(super) fn close_tab(&mut self, ctx: &Context, i: usize) {
@@ -57,6 +165,9 @@ impl App {
             return;
         };
         self.desk.open_tabs.remove(n);
+        self.remember_closed(i, None);
+        #[cfg(any(windows, target_os = "macos"))]
+        self.end_browser_access(ctx, i);
         if self.desk.open_tabs.is_empty() {
             self.new_chat(ctx, false);
         } else if self.desk.active == i {
@@ -68,22 +179,95 @@ impl App {
         self.changed(ctx);
     }
 
+    pub(super) fn remember_closed(&mut self, session: usize, file: Option<PathBuf>) {
+        if self.closed.len() == 20 {
+            self.closed.remove(0);
+        }
+        self.closed.push((session, file));
+    }
+
+    fn reopen(&mut self, ctx: &Context) {
+        while let Some((i, file)) = self.closed.pop() {
+            if let Some(path) = file {
+                let docs = self.explorer.get(&i).map_or(&[][..], |ex| &ex.docs);
+                let folders = &self.desk.sessions[i].folders;
+                if docs.iter().all(|d| d.path != path)
+                    && folders.iter().any(|dir| path.starts_with(dir))
+                    && path.is_file()
+                {
+                    if self.desk.active != i {
+                        self.activate(ctx, i);
+                    }
+                    return self.open_file(ctx, path);
+                }
+            } else if !self.desk.open_tabs.contains(&i) {
+                return self.activate(ctx, i);
+            }
+        }
+    }
+
+    /// Keys for the tabs of the whole window, wherever the focus is.
+    pub(super) fn tab_keys(&mut self, ctx: &Context) {
+        use egui::Modifiers as M;
+        let free = !self.covered();
+        // The side panel would take this for ⌘T.
+        if free && hints::pressed(ctx, M::COMMAND | M::SHIFT, Key::T) {
+            self.reopen(ctx);
+        }
+        // So would the find in the terminal, the file and the chat.
+        if free && hints::pressed(ctx, M::COMMAND | M::SHIFT, Key::F) {
+            self.find_in_files();
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        if terminal::focused(ctx) {
+            return;
+        }
+        // egui moves the focus on every Tab, whatever is held with it.
+        let ours = |e: &egui::Event| match e {
+            egui::Event::Key { key, modifiers, .. } => *key == Key::Tab && modifiers.ctrl,
+            _ => false,
+        };
+        if ctx.input(|i| i.events.iter().any(ours)) {
+            ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        }
+        for (mods, back) in [(M::CTRL, false), (M::CTRL | M::SHIFT, true)] {
+            if hints::pressed(ctx, mods, Key::Tab)
+                && free
+                && let Some(i) = self.tab_beside(back)
+            {
+                self.activate(ctx, i);
+            }
+        }
+    }
+
+    /// The next or previous open session, unless there is only one.
+    fn tab_beside(&self, back: bool) -> Option<usize> {
+        let tabs = &self.desk.open_tabs;
+        let n = tabs.iter().position(|&i| i == self.desk.active)?;
+        let step = if back { tabs.len() - 1 } else { 1 };
+        (tabs.len() > 1).then(|| tabs[(n + step) % tabs.len()])
+    }
+
     pub(super) fn session_tabs(&mut self, ctx: &Context) {
         let mut switch = None;
         let mut close = None;
-        let mut previous = false;
         let mut setup = false;
+        let mut same = None;
+        let mut isolate = None;
         let mut edit = None;
-        let mut templates = false;
-        let mut trees = false;
+        let mut moved = None;
+        let mut on_tab = false;
+        let next = self.tab_beside(false).filter(|_| hints::workspace(ctx));
         egui::TopBottomPanel::top("session tabs")
-            .exact_height(36.)
+            .exact_height(HEIGHT)
             .frame(Frame::new())
             .show_separator_line(false)
             .show(ctx, |ui| {
                 let r = ui.max_rect();
+                let strip = r;
                 let drag = ui.interact(r, ui.id().with("drag"), Sense::drag() - Sense::FOCUSABLE);
-                if drag.drag_started() {
+                // Without the button the window would stay on the pointer.
+                if drag.drag_started() && !motion::dialog::lets_go(ctx) {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -93,17 +277,9 @@ impl App {
                     } else {
                         6.
                     });
-                    let overlap = self.concurrent_folders();
-                    let branch = self.current_branch().map(|name| {
-                        let short = chrome::short(name, 19);
-                        (name, if overlap { format!("⚠ {short}") } else { short })
-                    });
                     // Keep the new-tab button and a draggable gap available
                     // even when the session tabs overflow.
-                    let branch_width = branch
-                        .as_ref()
-                        .map_or(0., |(_, text)| 42. + 7.6 * text.chars().count() as f32);
-                    let space = ui.available_width() - 112. - branch_width;
+                    let space = ui.available_width() - 87.;
                     let width = ((space - 4.) / self.desk.open_tabs.len().max(1) as f32 - 2.)
                         .clamp(142., 218.);
                     ScrollArea::horizontal()
@@ -113,52 +289,75 @@ impl App {
                         .show(ui, |ui| {
                             ui.spacing_mut().interact_size.y = 36.;
                             ui.horizontal(|ui| {
-                                for &i in &self.desk.open_tabs {
+                                let tabs = &self.desk.open_tabs;
+                                let step = width + ui.spacing().item_spacing.x;
+                                let space = vec2(tabs.len() as f32 * step - (step - width), 36.);
+                                let (all, _) = ui.allocate_exact_size(space, Sense::hover());
+                                let tab_id = |i: &usize| {
+                                    ui.id().with(("session", &self.desk.sessions[*i].id))
+                                };
+                                let order = Reorder::new(
+                                    ui,
+                                    ui.id().with("order"),
+                                    reorder::Layout {
+                                        axis: Axis::Sideways,
+                                        start: all.left(),
+                                        step,
+                                        area: strip,
+                                    },
+                                    &tabs.iter().map(tab_id).collect::<Vec<_>>(),
+                                    |from, to| (from..from + 1, to),
+                                );
+                                moved = order.dropped();
+                                for n in order.rows() {
+                                    let i = tabs[n];
                                     let s = &self.desk.sessions[i];
                                     let active = i == self.desk.active;
                                     let name = tab_name(s);
-                                    let (area, _) =
-                                        ui.allocate_exact_size(vec2(width, 36.), Sense::hover());
-                                    let r = area.shrink2(vec2(0., 3.));
-                                    let id = ui.id().with(("session", &s.id));
+                                    let states = self.tab_states(i);
+                                    let r = egui::Rect::from_min_size(all.min, vec2(width, 36.))
+                                        .translate(vec2(n as f32 * step, 0.) + order.shift(n))
+                                        .shrink2(vec2(0., 3.));
+                                    let id = tab_id(&i);
                                     let x = chrome::close_rect(r);
                                     let mut target = r;
                                     target.max.x = x.left();
-                                    let tab = ui.interact(target, id, Sense::click());
+                                    // A single tab still moves the window.
+                                    let tab = if tabs.len() > 1 {
+                                        reorder::row(ui, target, id)
+                                    } else {
+                                        ui.interact(target, id, Sense::click())
+                                    };
+                                    on_tab |=
+                                        tabs.len() > 1 && (tab.contains_pointer() || order.held(n));
                                     let dismiss = ui.interact(x, id.with("close"), Sense::click());
                                     if active {
                                         let key = ui.id().with("active session");
-                                        if ui.data(|d| d.get_temp::<usize>(key)) != Some(i) {
-                                            tab.scroll_to_me(None);
-                                            ui.data_mut(|d| d.insert_temp(key, i));
+                                        let view = (i, space, width);
+                                        if ui.data(|d| d.get_temp(key)) != Some(view) {
+                                            ui.scroll_to_rect(r, None);
+                                            ui.data_mut(|d| d.insert_temp(key, view));
                                         }
                                     }
                                     if ui.is_rect_visible(r) {
+                                        // The bar has no single color to land on.
+                                        let fill = colors().select.gamma_multiply(order.lift());
+                                        order.ground(ui, n, r, fill);
                                         let p = ui.painter_at(r);
                                         let color =
                                             if active { colors().fg } else { colors().muted };
-                                        if active
-                                            || tab.hovered()
-                                            || tab.has_focus()
-                                            || dismiss.hovered()
-                                        {
-                                            p.rect_filled(
-                                                r,
-                                                10.,
-                                                if active {
-                                                    colors().bar.gamma_multiply(0.82)
-                                                } else {
-                                                    colors().select.gamma_multiply(0.6)
-                                                },
-                                            );
+                                        if dismiss.hovered() && !active {
+                                            p.rect_filled(r, 6., colors().hover);
                                         } else {
-                                            p.vline(
-                                                r.right() - 1.,
-                                                (r.top() + 7.)..=(r.bottom() - 7.),
-                                                Stroke::new(1_f32, colors().border),
+                                            choice_background(
+                                                ui,
+                                                r,
+                                                &tab,
+                                                active,
+                                                Color32::TRANSPARENT,
                                             );
                                         }
-                                        let icon = if s.folders.is_empty() {
+                                        let icon = if s.folders.is_empty() || s.loose() {
                                             Icon::Home
                                         } else {
                                             Icon::Folder
@@ -173,35 +372,30 @@ impl App {
                                             icon.draw(
                                                 &p,
                                                 r.left_center() + vec2(17., 0.),
-                                                15.,
-                                                if active {
-                                                    colors().blue
-                                                } else {
-                                                    colors().muted
-                                                },
+                                                16.,
+                                                color,
                                             );
                                         }
                                         let mut label = target;
                                         label.min.x += 31.;
                                         label.max.x -= 5.;
-                                        if self.jobs.contains_key(&i)
-                                            || s.background.contains(&true)
-                                            || self
-                                                .explorer
-                                                .get(&i)
-                                                .is_some_and(|e| e.docs.iter().any(Document::dirty))
-                                        {
-                                            p.circle_filled(
-                                                label.right_center(),
-                                                3.,
-                                                if self.jobs.contains_key(&i)
-                                                    || s.background.contains(&true)
-                                                {
-                                                    colors().good
-                                                } else {
-                                                    colors().warn
-                                                },
-                                            );
+                                        if let Some(&(state, ink)) = states.first() {
+                                            let dot = label.right_center();
+                                            let sign = self
+                                                .session_jobs(i)
+                                                .find_map(Sign::of)
+                                                .filter(|_| ink == colors().good);
+                                            // Hollow, as a request has the same color.
+                                            if let Some(sign) = sign {
+                                                let at = dot - vec2(2.5, 0.);
+                                                dots::paint(&p, at, dots::SMALL, sign);
+                                                label.max.x -= 5.;
+                                            } else if state == UNSAVED {
+                                                let ring = Stroke::new(1.5_f32, ink);
+                                                p.circle_stroke(dot, 2.5, ring);
+                                            } else {
+                                                p.circle_filled(dot, 3., ink);
+                                            }
                                             label.max.x -= 9.;
                                         }
                                         chrome::line(
@@ -209,7 +403,7 @@ impl App {
                                             label,
                                             &name,
                                             FontId::new(
-                                                12.5,
+                                                13.,
                                                 if active {
                                                     bold()
                                                 } else {
@@ -218,31 +412,53 @@ impl App {
                                             ),
                                             color,
                                         );
-                                        chrome::close_mark(&p, &dismiss, color);
+                                        chrome::close_mark(&p, &dismiss, colors().muted);
+                                    }
+                                    let edge = target.center_bottom();
+                                    if next == Some(i) && ui.clip_rect().contains(edge) {
+                                        hints::badge(ctx, edge, hints::NEXT_TAB);
                                     }
                                     tab.widget_info(|| {
                                         egui::WidgetInfo::selected(
                                             egui::WidgetType::SelectableLabel,
                                             tab.enabled(),
                                             active,
-                                            &name,
+                                            states.iter().fold(name.clone(), |all, (state, _)| {
+                                                all + " · " + state
+                                            }),
                                         )
                                     });
                                     let tab = tab
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .on_hover_cursor(
+                                            order.cursor(n, egui::CursorIcon::PointingHand),
+                                        )
                                         .on_hover_ui(|ui| {
                                             ui.strong(s.name());
+                                            for (state, _) in &states {
+                                                ui.label(*state);
+                                            }
                                             ui.weak("Double-click to rename or change color");
                                             for folder in &s.folders {
                                                 ui.label(folder.display().to_string());
                                             }
                                         });
-                                    tab.context_menu(|ui| {
-                                        if ui.button("Rename and color…").clicked() {
-                                            edit = Some(i);
-                                            ui.close();
+                                    let place = (n, tabs.len());
+                                    let action = tab_menu(&tab, r, !s.folders.is_empty(), place);
+                                    match action {
+                                        Some(TabAction::MoveLeft | TabAction::MoveRight) => {
+                                            let left = matches!(action, Some(TabAction::MoveLeft));
+                                            let to = if left { n - 1 } else { n + 1 };
+                                            order.glide(ctx, n..n + 1);
+                                            let by = (to as f32 - n as f32) * step;
+                                            ui.scroll_to_rect(r.translate(vec2(by, 0.)), None);
+                                            moved = Some((n, to));
                                         }
-                                    });
+                                        Some(TabAction::Edit) => edit = Some(i),
+                                        Some(TabAction::Worktree) => isolate = Some(i),
+                                        Some(TabAction::Duplicate) => same = Some(i),
+                                        Some(TabAction::Close) => close = Some(i),
+                                        None => {}
+                                    }
                                     if active && tab.double_clicked() {
                                         edit = Some(i);
                                     } else if tab.clicked() && !active {
@@ -270,62 +486,25 @@ impl App {
                     if plus.clicked() {
                         setup = true;
                     }
-                    let more = Icon::Down.button(ui, 23., false, "New session options");
-                    egui::Popup::menu(&more).show(|ui| {
-                        if ui
-                            .add_enabled(
-                                !self.desk.session().folders.is_empty(),
-                                Button::new("Start session with previous folders"),
-                            )
-                            .on_disabled_hover_text("This session has no folders")
-                            .clicked()
-                        {
-                            previous = true;
-                            ui.close();
-                        }
-                        if ui.button("Git worktrees…").clicked() {
-                            trees = true;
-                            ui.close();
-                        }
-                        if ui.button("Start session with label template…").clicked() {
-                            templates = true;
-                            ui.close();
-                        }
-                    });
-                    if let Some((name, text)) = branch {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.add_space(10.);
-                            if chrome::control(
-                                ui,
-                                Some(Icon::Branch),
-                                &text,
-                                colors().muted,
-                                false,
-                                FontId::monospace(11.5),
-                            )
-                            .on_hover_text(if overlap {
-                                format!("{name}\nConcurrent agents can overwrite shared files. Choose Git worktrees from New session options.\nCopy branch name")
-                            } else {
-                                format!("{name}\nCopy branch name")
-                            })
-                            .clicked()
-                            {
-                                ctx.copy_text(name.to_owned());
-                            }
-                        });
-                    }
                 });
             });
+        self.on_tab = on_tab;
+        if let Some((from, to)) = moved {
+            let tab = self.desk.open_tabs.remove(from);
+            self.desk.open_tabs.insert(to, tab);
+            self.changed(ctx);
+        }
         if let Some(i) = edit {
             self.open_label_editor(i);
-        } else if trees {
-            self.open_trees();
-        } else if templates {
-            self.open_templates();
+        } else if let Some(i) = isolate {
+            if self.desk.active != i {
+                self.activate(ctx, i);
+            }
+            self.switch_to_worktree();
+        } else if let Some(i) = same {
+            self.setup_with_folders(i);
         } else if setup {
             self.open_session_setup();
-        } else if previous {
-            self.new_chat(ctx, true);
         } else if let Some(i) = close {
             self.close_tab(ctx, i);
         } else if let Some(i) = switch {

@@ -2,15 +2,18 @@
 mod chat_details;
 pub mod claude;
 pub mod codex;
+pub(crate) mod consultation;
 pub mod interaction;
 #[cfg(test)]
 mod recordings;
 pub(crate) mod runtime;
 pub(crate) mod setup;
 mod suggestion;
+mod todos;
 mod transcript;
 use crate::{
-    model::{Draft, Model, Profile, Provider, Usage},
+    locations::{self, Location},
+    model::{Connector, Draft, Link, Model, Profile, Provider, Usage},
     process::{self, Pipe},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -39,6 +42,10 @@ pub struct Installation {
     pub notice: String,
 }
 impl Installation {
+    pub(crate) fn unchanged(&self) -> bool {
+        self.fingerprint.is_some() && self.fingerprint == process::fingerprint(&self.exe)
+    }
+
     pub fn bundled(&self) -> bool {
         self.exe.to_string_lossy().contains(".app/Contents/")
             || self
@@ -51,31 +58,33 @@ pub fn inspect(p: Provider, exe: PathBuf) -> Result<Installation> {
     let dir = tempfile::tempdir()?;
     let cancel = AtomicBool::new(false);
     let mut info = setup::probe(p, exe, dir.path(), &cancel)?;
+    let check = |info: &Installation| -> Result<()> {
+        ensure!(
+            info.unchanged(),
+            "{} CLI changed during the check. Check again in Providers.",
+            p.name()
+        );
+        Ok(())
+    };
+    // Each command may trigger a self-update. Stop before invoking its successor.
+    check(&info)?;
     info.signed_in = setup::signed_in(p, &info.exe, dir.path(), &cancel).unwrap_or_else(|e| {
         info.notice = e.to_string();
         false
     });
+    check(&info)?;
     if info.signed_in {
         info.models = discover(p, &info.exe, &mut info.commands, || false).unwrap_or_else(|e| {
             info.notice = format!("Model list unavailable · {e}");
             vec![]
         });
+        check(&info)?;
     }
-    ensure!(
-        info.fingerprint == process::fingerprint(&info.exe),
-        "{} CLI changed during the check. Check again in Providers.",
-        p.name()
-    );
     Ok(info)
 }
 
 pub(crate) fn cli(exe: &Path) -> Command {
     let mut cmd = process::command(exe);
-    #[cfg(test)]
-    if exe == Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/fixtures/workflow.py") {
-        cmd = process::command(Path::new(if cfg!(windows) { "python" } else { "python3" }));
-        cmd.arg(exe);
-    }
     // Keep CLI subscription sign-in under provider control. Never fall back
     // to metered API credentials inherited from a development shell.
     for key in [
@@ -100,7 +109,7 @@ fn discover(
     let dir = tempfile::tempdir()?;
     let mut cmd = cli(exe);
     cmd.current_dir(dir.path());
-    let deadline = Some(Instant::now() + Duration::from_secs(30));
+    let deadline = Some(Instant::now() + process::at_most(30));
     let mut models = vec![];
     match p {
         Provider::Claude => {
@@ -110,7 +119,7 @@ fn discover(
                 "--setting-sources",
                 "user",
             ]))?;
-            pipe.send(&json!({"type":"control_request","request_id":"catalog","request":{"subtype":"initialize"}}))?;
+            pipe.send_owned(json!({"type":"control_request","request_id":"catalog","request":{"subtype":"initialize"}}))?;
             loop {
                 let v = pipe.next(deadline, &cancelled)?;
                 if v["response"]["request_id"] == "catalog" {
@@ -121,29 +130,28 @@ fn discover(
                     let catalog = &v["response"]["response"];
                     models = claude::models(catalog);
                     commands.extend(
-                        catalog["commands"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
+                        list(&catalog["commands"])
                             .filter_map(|c| c["name"].as_str().or_else(|| c.as_str()))
                             .map(str::to_owned),
                     );
                     break;
                 }
             }
+            // Only for show: a CLI that does not know the question still has its models.
+            let _ = usual_efforts(&mut pipe, &mut models, &cancelled);
         }
         Provider::Codex => {
             let mut pipe = Pipe::spawn(cmd.args(codex::SERVER))?;
             let mut cursors = std::collections::HashSet::new();
-            pipe.send(&codex::init())?;
+            pipe.send_owned(codex::init())?;
             loop {
                 let v = pipe.next(deadline, &cancelled)?;
                 if let Some(msg) = v["error"]["message"].as_str() {
-                    bail!("{msg}")
+                    bail!("{}", process::failure_detail(msg))
                 }
                 if v["id"] == 1 {
-                    pipe.send(&json!({"method":"initialized"}))?;
-                    pipe.send(&codex::request(2, "model/list", json!({"limit":100})))?;
+                    pipe.send_owned(json!({"method":"initialized"}))?;
+                    pipe.send_owned(codex::request(2, "model/list", json!({"limit":100})))?;
                 }
                 if v["id"] == 2 {
                     let result = &v["result"];
@@ -153,7 +161,7 @@ fn discover(
                             cursors.len() < 100 && cursors.insert(cursor.to_owned()),
                             "Invalid model list pagination"
                         );
-                        pipe.send(&codex::request(
+                        pipe.send_owned(codex::request(
                             2,
                             "model/list",
                             json!({"limit":100,"cursor":cursor}),
@@ -169,6 +177,41 @@ fn discover(
     Ok(models)
 }
 
+/// The catalog of Claude leaves out which level each model uses by itself. The CLI tells it of
+/// the model it is set to, with the settings of the person taken into account. Nothing is saved.
+/// Only the names that the CLI knows by heart are asked for, such as `opus`: it looks an exact
+/// one up online first, which takes up to two seconds each, so those go without.
+fn usual_efforts(
+    pipe: &mut Pipe,
+    models: &mut [Model],
+    cancelled: impl Fn() -> bool,
+) -> Result<()> {
+    let deadline = Some(Instant::now() + Duration::from_secs(2));
+    let mut n = 0;
+    let mut ask = |request: Value| -> Result<Value> {
+        n += 1;
+        let id = format!("effort-{n}");
+        pipe.send_owned(json!({"type":"control_request","request_id":id,"request":request}))?;
+        loop {
+            let mut v = pipe.next(deadline, &cancelled)?;
+            if v["response"]["request_id"] == id.as_str() {
+                ensure!(v["response"]["subtype"] == "success", "Not supported");
+                return Ok(v["response"]["response"].take());
+            }
+        }
+    };
+    let known = |m: &&mut Model| !m.efforts.is_empty() && !m.id.starts_with("claude-");
+    for model in models.iter_mut().filter(known) {
+        ask(json!({"subtype":"set_model","model":model.id}))?;
+        let settings = ask(json!({"subtype":"get_settings"}))?;
+        model.default_effort = settings["applied"]["effort"]
+            .as_str()
+            .filter(|level| model.efforts.iter().any(|e| e == level))
+            .map(str::to_owned);
+    }
+    Ok(())
+}
+
 pub fn update(p: Provider, installation: &Installation) -> Result<String> {
     run_update(installation, process::locate(p.cli()).as_deref())
 }
@@ -176,9 +219,7 @@ pub fn update(p: Provider, installation: &Installation) -> Result<String> {
 fn run_update(installation: &Installation, located: Option<&Path>) -> Result<String> {
     let exe = &installation.exe;
     ensure!(
-        located == Some(exe.as_path())
-            && installation.fingerprint.is_some()
-            && installation.fingerprint == process::fingerprint(exe),
+        located == Some(exe.as_path()) && installation.unchanged(),
         "CLI has changed. Check again."
     );
     ensure!(
@@ -193,9 +234,18 @@ fn run_update(installation: &Installation, located: Option<&Path>) -> Result<Str
         .collect())
 }
 
+/// The tools of initd that go with a turn, each with what it may reach.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) struct Grants {
+    pub browser: Option<crate::browser_tools::Grant>,
+    pub code: Option<crate::intelligence::Grant>,
+    pub chat: Option<crate::coordination::Grant>,
+    pub app: Option<crate::app_tools::Grant>,
+}
+
 pub struct Turn {
     pub(crate) suggest: bool,
-    pub managed: Option<crate::workflow::harness::Harness>,
+    pub(crate) guidance: String,
     pub provider: Provider,
     pub exe: PathBuf,
     pub profile: Profile,
@@ -206,21 +256,23 @@ pub struct Turn {
     pub compact: bool,
 }
 impl Turn {
-    fn freehand(&self) -> bool {
-        self.managed.is_none() && self.profile.freehand
-    }
-
-    fn disable_external_tools(&self) -> bool {
-        self.managed.is_some() || self.profile.freehand
+    fn application_context(&self) -> Option<String> {
+        let mut note = crate::model::folder_context(&self.folders).unwrap_or_default();
+        if !self.guidance.is_empty() {
+            if !note.is_empty() {
+                note.push('\n');
+            }
+            note.push_str(&self.guidance);
+        }
+        (!note.is_empty()).then_some(note)
     }
 
     pub(crate) fn run(
         &self,
         cancel: &AtomicBool,
         send: &dyn Fn(Signal),
-        control: Option<mpsc::Receiver<runtime::Control>>,
-        #[cfg(any(windows, target_os = "macos"))] browser: Option<&crate::browser_tools::Grant>,
-        #[cfg(any(windows, target_os = "macos"))] code: Option<crate::intelligence::Grant>,
+        control: mpsc::Receiver<runtime::Control>,
+        #[cfg(any(windows, target_os = "macos"))] grants: Grants,
     ) -> Result<()> {
         let cwd = self.folders.first().context("No working folder")?;
         let mut cmd = cli(&self.exe);
@@ -230,20 +282,21 @@ impl Turn {
         #[cfg(any(windows, target_os = "macos"))]
         let runtime = {
             let mut runtime = runtime;
-            if !self.disable_external_tools()
-                && let Some(grant) = browser
-            {
-                runtime.servers.push((
-                    "initd_browser",
-                    crate::browser_tools::Host::start(grant, self.provider)?,
-                ));
-            }
-            if !self.disable_external_tools()
-                && let Some(grant) = code
-            {
-                runtime
-                    .servers
-                    .push(("initd_code", crate::browser_tools::code_host(grant)?));
+            if !self.profile.freehand {
+                use crate::browser_tools::{Host, app_host, chat_host, code_host};
+                if let Some(grant) = grants.app {
+                    runtime.servers.push(("initd_app", app_host(grant)?));
+                }
+                if let Some(grant) = grants.chat {
+                    runtime.servers.push(("initd_chat", chat_host(grant)?));
+                }
+                if let Some(grant) = grants.browser {
+                    let host = Host::start(&grant, self.provider, &self.profile.mode)?;
+                    runtime.servers.push(("initd_browser", host));
+                }
+                if let Some(grant) = grants.code {
+                    runtime.servers.push(("initd_code", code_host(grant)?));
+                }
             }
             runtime
         };
@@ -253,7 +306,25 @@ impl Turn {
             Provider::Codex => codex::run(self, cmd, &events, runtime),
         };
         events.flush();
+        if let Some(id) = &self.resume
+            && let Err(error) = &result
+            && lost(self.provider, id, &error.to_string())
+        {
+            bail!(crate::model::lost_conversation(self.provider));
+        }
         result
+    }
+}
+
+// What the CLIs say when the conversation to resume is gone. Anything else,
+// such as another client holding it, leaves it recoverable.
+fn lost(p: Provider, id: &str, error: &str) -> bool {
+    match p {
+        Provider::Claude => error.contains(&format!("No conversation found with session ID: {id}")),
+        Provider::Codex => {
+            error.contains(&format!("no rollout found for thread id {id}"))
+                || error.contains(&format!("session {id} is archived"))
+        }
     }
 }
 
@@ -265,8 +336,15 @@ pub struct StepUpdate {
     pub doing: String,
     pub done: String,
     pub detail: String,
+    // Whether it only reads, lists, searches or fetches something.
+    pub reads: bool,
     // Whether it failed, and what it printed.
     pub result: Option<(bool, String)>,
+}
+
+// The entries of a JSON array. A missing or malformed one has none.
+fn list(value: &Value) -> impl Iterator<Item = &Value> {
+    value.as_array().into_iter().flatten()
 }
 
 // Keep textual tool results intact, including whitespace. Binary resources
@@ -289,14 +367,26 @@ fn tool_text(value: &Value) -> String {
     }
 }
 
+fn file_name(path: &str) -> String {
+    let name = Path::new(path).file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
 // A command or pattern as a few words on one line.
 pub(crate) fn brief(text: &str) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if line.chars().count() > 72 {
-        format!("{}…", line.chars().take(71).collect::<String>())
-    } else {
-        line
-    }
+    crate::model::short(&line, 72)
+}
+
+/// More MCP servers or plugins than this are not listed.
+const CONNECTORS: usize = 200;
+const SIGNED_OUT: &str = "MCP sign-in needed";
+const NOT_STARTED: &str = "MCP did not start";
+
+// What a server or hook said about a failure, if it can be shown.
+fn reason(text: &str) -> Option<String> {
+    let text = process::failure_detail(text);
+    (!text.is_empty() && text != process::HIDDEN).then(|| crate::model::short(&text, 200))
 }
 
 #[derive(Debug)]
@@ -311,6 +401,8 @@ pub enum Signal {
     },
     SignInRequired,
     Step(StepUpdate),
+    // Always the whole list. Empty when there is none, or it is not known.
+    Todos(Vec<crate::model::Todo>),
     Thread(String),
     Usage(Usage),
     Model(String),
@@ -320,6 +412,8 @@ pub enum Signal {
         last: Option<crate::usage::Tokens>,
     },
     Limits(Vec<crate::usage::Window>),
+    // The turn fails because of one of these.
+    LimitReached,
     Delta(String),
     Replace(String),
     // Provider-published summaries have a separate stream from the answer.
@@ -332,7 +426,17 @@ pub enum Signal {
     FollowUp(crate::model::FollowUp),
     Activity(String),
     Notice(String),
+    // MCP servers this turn has to do without, and what to do about it.
+    Servers {
+        state: &'static str,
+        names: Vec<String>,
+        advice: String,
+    },
+    // Always the whole list of MCP servers and plugins, with initd's own.
+    Connectors(Vec<crate::model::Connector>),
     Detached(Option<String>),
+    /// A follow-up is about to go to the provider that is still running.
+    Submitting,
     Foreground,
     Rejected(String),
     Wake(Option<String>),
@@ -340,7 +444,7 @@ pub enum Signal {
     Report(runtime::Report),
     BackgroundResult,
     File(PathBuf),
-    Locations(Vec<crate::locations::Location>),
+    Locations(Vec<Location>),
     AgentMoved(String, String),
     Agent {
         id: String,
@@ -373,6 +477,15 @@ impl<'a> Events<'a> {
         if !text.is_empty() {
             self.last.set(Some(Instant::now()));
             (self.send)(Signal::Delta(text));
+        }
+    }
+    // Links found by detached work belong to its report, not to the answer.
+    fn locations(&self, report: Option<&mut runtime::Report>, found: Vec<Location>) {
+        if let Some(report) = report {
+            let room = 24usize.saturating_sub(report.locations.len());
+            report.locations.extend(found.into_iter().take(room));
+        } else if !found.is_empty() {
+            self.emit(Signal::Locations(found));
         }
     }
     fn emit(&self, v: Signal) {
@@ -409,7 +522,7 @@ mod tests {
     pub(super) fn sample_turn(provider: Provider) -> Turn {
         Turn {
             suggest: false,
-            managed: None,
+            guidance: String::new(),
             provider,
             exe: provider.cli().into(),
             folders: vec!["a".into(), "b".into()],
@@ -424,23 +537,14 @@ mod tests {
         }
     }
 
-    pub(super) fn managed_copy() -> crate::workflow::harness::Harness {
-        crate::workflow::harness::Harness {
-            rules: "work on a project copy".into(),
-            read_only: false,
-            copy: true,
-            ..managed_review()
-        }
-    }
-
-    pub(super) fn managed_review() -> crate::workflow::harness::Harness {
-        crate::workflow::harness::Harness {
-            rules: "review only".into(),
-            quoted: "evidence".into(),
-            server: None,
-            read_only: true,
-            copy: false,
-        }
+    #[test]
+    fn app_guidance_starts_on_its_own_line_after_untrusted_folder_names() {
+        let mut turn = sample_turn(Provider::Claude);
+        turn.guidance = "Use the built-in Browser first.".into();
+        let note = turn.application_context().unwrap();
+        assert!(note.ends_with("\n2 = \"b\"\nUse the built-in Browser first."));
+        turn.folders.pop();
+        assert_eq!(turn.application_context(), Some(turn.guidance));
     }
 
     #[test]
@@ -497,6 +601,77 @@ mod tests {
             changed.fingerprint.as_mut().unwrap().len += 1;
             assert!(run_update(&changed, Some(exe)).is_err());
         }
+        // Codex comes with the ChatGPT app, often through a link in PATH.
+        let bundled = fixture.root.join("ChatGPT.app/Contents/codex");
+        std::fs::create_dir_all(bundled.parent().unwrap())?;
+        std::fs::copy(exe, &bundled)?;
+        let link = fixture.root.join("codex");
+        std::os::unix::fs::symlink(&bundled, &link)?;
+        for exe in [bundled, link] {
+            let installation = Installation {
+                fingerprint: process::fingerprint(&exe),
+                exe: exe.clone(),
+                ..Default::default()
+            };
+            let error = run_update(&installation, Some(&exe)).unwrap_err();
+            assert!(error.to_string().contains("bundled CLI"));
+        }
+        Ok(())
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_model_list_hides_credentials() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        let exe = dir.path().join("codex");
+        let reply = json!({"id":1,"error":{"message":"Failed. Authorization: Bearer abc"}});
+        std::fs::write(
+            &exe,
+            format!("#!/bin/sh\nread -r _\necho '{reply}'\nread -r _\n"),
+        )?;
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755))?;
+        let error = discover(Provider::Codex, &exe, &mut vec![], || false).unwrap_err();
+        assert_eq!(error.to_string(), process::HIDDEN);
+        Ok(())
+    }
+    #[cfg(unix)]
+    #[test]
+    fn claude_tells_the_usual_level_of_each_model_or_the_list_comes_without() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        let exe = dir.path().join("claude");
+        let levels = r#"["low","medium","high"]"#;
+        let script = |settings: &str| {
+            format!(
+                r#"#!/bin/sh
+say() {{ printf '{{"type":"control_response","response":{{"request_id":"%s","subtype":"%s","response":%s}}}}\n' "$id" "$1" "$2"; }}
+while read -r line; do
+  id=$(printf %s "$line" | sed 's/.*"request_id":"\([^"]*\)".*/\1/')
+  case "$line" in
+    *initialize*) say success '{{"models":[{{"value":"opus","supportedEffortLevels":{levels}}},{{"value":"plain"}},{{"value":"fable","supportedEffortLevels":{levels}}},{{"value":"claude-opus-5","supportedEffortLevels":{levels}}},{{"value":"odd","supportedEffortLevels":{levels}}}]}}' ;;
+    *'"model":"claude-'*) exit 1 ;;
+    *'"model":"opus"'*) level='"medium"'; say success null ;;
+    *'"model":"fable"'*) level='"high"'; say success null ;;
+    *'"model":"odd"'*) level='"other"'; say success null ;;
+    *'"model":"plain"'*) exit 1 ;;
+    *get_settings*) {settings} ;;
+  esac
+done
+"#
+            )
+        };
+        let known = r#"say success "{\"applied\":{\"effort\":$level}}""#;
+        for (settings, expected) in [
+            (known, [Some("medium"), None, Some("high"), None, None]),
+            ("say error null", [None; 5]),
+            ("exit 1", [None; 5]),
+        ] {
+            std::fs::write(&exe, script(settings))?;
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755))?;
+            let models = discover(Provider::Claude, &exe, &mut vec![], || false)?;
+            let found: Vec<_> = models.iter().map(|m| m.default_effort.as_deref()).collect();
+            assert_eq!(found, expected, "{settings}");
+        }
         Ok(())
     }
     #[test]
@@ -507,6 +682,10 @@ mod tests {
             let models = discover(p, &exe, &mut vec![], || false)?;
             assert!(!models.is_empty());
             assert!(models.iter().all(|m| !m.id.is_empty()));
+            // Both name the level that stands behind Default, but not for exact Claude models.
+            let levels = models.iter().filter(|m| m.efforts.len() > 1);
+            let mut levels = levels.filter(|m| !m.id.starts_with("claude-"));
+            assert!(levels.all(|m| m.default_effort.is_some()), "{models:?}");
             println!("{} · {} models", p.name(), models.len());
         }
         Ok(())

@@ -27,21 +27,9 @@ pub struct Details {
 }
 
 pub(super) fn git(root: &Path) -> Result<Command> {
-    let exe = process::locate("git").context("Git is missing")?;
-    let mut cmd = process::command(&exe);
-    cmd.current_dir(root)
-        .env("LC_ALL", "C")
-        .env("GIT_ALLOW_PROTOCOL", "")
-        .env("GIT_NO_LAZY_FETCH", "1")
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .args([
-            "--no-pager",
-            "--no-optional-locks",
-            "--no-replace-objects",
-            "-c",
-            "core.fsmonitor=false",
-        ]);
+    let mut cmd = super::git(root)?;
+    cmd.env("GIT_ALLOW_PROTOCOL", "")
+        .args(["--no-pager", "--no-replace-objects"]);
     Ok(cmd)
 }
 
@@ -61,23 +49,41 @@ fn history(root: &Path) -> Result<Command> {
     Ok(cmd)
 }
 
-fn object_id(s: &str) -> bool {
+pub(super) fn object_id(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
-pub fn log(root: &Path, all: bool, limit: usize) -> Result<Log> {
-    // --revs-only returns no ID for an unborn branch. Other branches may
-    // still have commits, and a detached HEAD may belong to none of them.
+/// Empty on a branch without commits, where --revs-only prints no ID.
+pub(super) fn head(root: &Path) -> Result<String> {
     let bytes = process::output(
         git(root)?.args(["rev-parse", "--revs-only", "HEAD"]),
         5,
         128,
     )?;
     let head = std::str::from_utf8(&bytes)?.trim();
+    ensure!(head.is_empty() || object_id(head), "Invalid Git HEAD");
+    Ok(head.to_owned())
+}
+
+const FIELDS: &str = "--format=%H%x00%P%x00%s%x00%an%x00%at%x00%D";
+
+/// One commit by its full ID.
+pub fn commit(root: &Path, id: &str) -> Result<Commit> {
+    ensure!(object_id(id), "Expected a full commit ID");
+    let mut cmd = history(root)?;
+    cmd.args(["--no-walk", "--max-count=1", "--no-patch"]);
+    let bytes = process::output(cmd.args([FIELDS, id, "--"]), 10, 1024 * 1024)?;
+    let log = parse_log(&String::from_utf8_lossy(&bytes), "", 1)?;
+    log.commits.into_iter().next().context("Expected a commit")
+}
+
+pub fn log(root: &Path, all: bool, limit: usize) -> Result<Log> {
+    // Other branches may still have commits when this one has none, and a
+    // detached HEAD may belong to none of them.
+    let head = head(root)?;
     if head.is_empty() && !all {
         return Ok(Log::default());
     }
-    ensure!(head.is_empty() || object_id(head), "Invalid Git HEAD");
     let count = i32::try_from(limit)?
         .checked_add(1)
         .context("Log limit too large")?;
@@ -90,17 +96,17 @@ pub fn log(root: &Path, all: bool, limit: usize) -> Result<Log> {
         "--decorate-refs=refs/heads",
         "--decorate-refs=refs/remotes",
         "--decorate-refs=refs/tags",
-        "--format=%H%x00%P%x00%s%x00%an%x00%at%x00%D",
+        FIELDS,
     ])
     .arg(format!("--max-count={count}"));
     if !head.is_empty() {
-        cmd.arg(head);
+        cmd.arg(&head);
     }
     if all {
         cmd.args(["--branches", "--remotes", "--tags"]);
     }
     let bytes = process::output(cmd.arg("--"), 12, 8 * 1024 * 1024)?;
-    parse_log(&String::from_utf8_lossy(&bytes), head, limit)
+    parse_log(&String::from_utf8_lossy(&bytes), &head, limit)
 }
 
 fn label(s: &str) -> Option<String> {
@@ -137,7 +143,9 @@ fn parse_log(text: &str, head: &str, limit: usize) -> Result<Log> {
             parents,
             subject: next()?.to_owned(),
             author: next()?.to_owned(),
-            timestamp: next()?.parse()?,
+            // Git prints nothing for a missing or negative date. MIN has no
+            // local time, so the view leaves it blank.
+            timestamp: next()?.parse().unwrap_or(i64::MIN),
             refs: next()?.split(", ").filter_map(label).collect(),
             head: id == head,
         });
@@ -190,6 +198,7 @@ pub fn details(root: &Path, id: &str) -> Result<Details> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace::fixture_git;
 
     #[test]
     fn full_ids_and_nul_fields() -> Result<()> {
@@ -205,8 +214,19 @@ mod tests {
         assert!(log.commits[1].parents.is_empty());
         assert!(!log.more);
         assert!(parse_log(&data, &id, 1)?.more);
-        for bad in ["HEAD", "--all", "aabbcc", &"z".repeat(40)] {
+        let option = format!("{:a<40}", "--output=");
+        for bad in ["HEAD", "--all", "aabbcc", &"z".repeat(40), &option] {
             assert!(!object_id(bad));
+        }
+        let short = "b".repeat(40);
+        for (id, parent) in [
+            (&option, ""),
+            (&id, &option),
+            (&id, &"z".repeat(64)),
+            (&id, &short),
+        ] {
+            let row = format!("{id}\0{parent}\0subject\0author\01\0\0");
+            assert!(parse_log(&row, id, 2).is_err(), "{id} {parent}");
         }
         Ok(())
     }
@@ -279,6 +299,28 @@ mod tests {
         assert_eq!(page.commits.len(), 4);
         assert!(page.commits[0].head && !page.more);
         assert!(details(root, &page.commits[0].id)?.files.is_empty());
+        // Imported history can hold dates that Git itself cannot print.
+        let tree = fixture_git(root, &["rev-parse", "HEAD^{tree}"])?;
+        let object = root.join("commit");
+        std::fs::write(
+            &object,
+            format!(
+                "tree {tree}\nauthor Old <old@example.invalid> -86400 +0000\n\
+                 committer Old <old@example.invalid> 1700000000 +0000\n\nimported\n"
+            ),
+        )?;
+        let old = fixture_git(
+            root,
+            &["hash-object", "-t", "commit", "-w", "--literally", "commit"],
+        )?;
+        run(&["update-ref", "refs/heads/imported", &old])?;
+        let page = log(root, true, 10)?;
+        assert_eq!(page.commits.len(), 5);
+        assert!(
+            page.commits
+                .iter()
+                .any(|c| c.id == old && c.subject == "imported")
+        );
         Ok(())
     }
 }

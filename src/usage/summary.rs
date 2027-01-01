@@ -2,6 +2,7 @@ use super::{
     Provider, Record, Tokens,
     prices::{Cost, Prices, estimate},
 };
+use jiff::{ToSpan, ZonedDateTime};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -75,10 +76,17 @@ impl Sum {
     pub fn unpriced(&self) -> bool {
         self.cost.priced == 0 && self.cost.missing > 0
     }
-    /// This sum's part of `whole`, between 0 and 1. A cost share is unknown
-    /// when none of this sum has a price.
+    /// There were records, but none supplied a value for this metric.
+    /// Empty intervals and measured zeroes still belong at zero.
+    pub fn unknown(&self, metric: Metric) -> bool {
+        match metric {
+            Metric::Cost => self.unpriced(),
+            Metric::Tokens => self.measured == 0 && self.missing > 0,
+        }
+    }
+    /// This sum's part of `whole`, between 0 and 1, when reported.
     pub fn share(&self, whole: &Self, metric: Metric) -> Option<f64> {
-        if metric == Metric::Cost && self.unpriced() {
+        if self.unknown(metric) {
             return None;
         }
         let all = whole.amount(metric);
@@ -92,9 +100,11 @@ impl Sum {
 
 /// The end of the reporting window: the next local hour for the past 24
 /// hours, otherwise the next local midnight, so each bar is a whole hour or day.
-pub fn period_end(now: i64, days: i64, utc_offset: i64) -> i64 {
-    let unit = if days == 1 { 3600 } else { 86400 };
-    ((now + utc_offset).div_euclid(unit) + 1) * unit - utc_offset
+pub fn period_end(now: &ZonedDateTime, days: i64) -> ZonedDateTime {
+    if days == 1 {
+        return now + (3600 - i64::from(now.minute()) * 60 - i64::from(now.second())).seconds();
+    }
+    (now + 1.day()).start_of_day().expect("a date in range")
 }
 
 /// Three significant figures with K, M or B, as in 142M, 1.02M or 254K.
@@ -137,15 +147,20 @@ pub fn usd(n: f64) -> String {
     }
     let cents = format!("{:.2}", n.abs());
     let (whole, fraction) = cents.split_once('.').unwrap_or((&cents, "00"));
-    let mut grouped = String::new();
-    for (i, c) in whole.chars().enumerate() {
-        if i > 0 && (whole.len() - i).is_multiple_of(3) {
-            grouped.push(',');
-        }
-        grouped.push(c);
-    }
     let sign = if n < 0. && cents != "0.00" { "-" } else { "" };
-    format!("{sign}${grouped}.{fraction}")
+    format!("{sign}${}.{fraction}", grouped(whole))
+}
+
+/// Digits with thousands separators.
+pub fn grouped(digits: &str) -> String {
+    let mut text = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(c);
+    }
+    text
 }
 
 /// A share between 0 and 1 as a percentage with at most one decimal.
@@ -287,8 +302,9 @@ pub struct Report {
     pub models: BTreeMap<(Provider, String), Sum>,
     pub sessions: BTreeMap<usize, Sum>,
     pub buckets: Vec<[Sum; 2]>,
-    pub start: i64,
-    pub interval: i64,
+    /// Where each bucket starts, then where the last one ends. A day with a
+    /// clock change has 23 or 25 hours.
+    pub edges: Vec<i64>,
     pub filter: Filter,
     pub fast: u64,
     pub freehand: u64,
@@ -300,21 +316,22 @@ pub struct Report {
     origins: BTreeSet<(Provider, Origin)>,
 }
 impl Report {
-    pub fn new(filter: Filter, now: i64) -> Self {
-        let interval = if filter.days == 1 { 3600 } else { 86400 };
-        let count = if filter.days == 1 {
-            24
-        } else {
-            filter.days as usize
+    pub fn new(filter: Filter, end: &ZonedDateTime) -> Self {
+        let count = if filter.days == 1 { 24 } else { filter.days };
+        let edge = |ago: i64| match filter.days {
+            1 => end - ago.hours(),
+            _ => (end - ago.days()).start_of_day().expect("a date in range"),
         };
         Self {
             total: Default::default(),
             providers: Default::default(),
             models: BTreeMap::new(),
             sessions: BTreeMap::new(),
-            buckets: vec![Default::default(); count],
-            interval,
-            start: now - interval * count as i64,
+            buckets: vec![Default::default(); count as usize],
+            edges: (0..=count)
+                .rev()
+                .map(|ago| edge(ago).timestamp().as_second())
+                .collect(),
             filter,
             fast: 0,
             freehand: 0,
@@ -328,8 +345,9 @@ impl Report {
     }
     pub fn add(&mut self, prices: &Prices, row: &Record, origin: Origin) {
         let external = matches!(origin, Origin::Imported(..));
-        if row.at <= self.start
-            || row.at > self.start + self.interval * self.buckets.len() as i64
+        let after = self.edges.partition_point(|edge| *edge < row.at);
+        if after == 0
+            || after == self.edges.len()
             || self.filter.provider.is_some_and(|p| p != row.provider)
             || self.filter.fast.is_some_and(|f| f != row.fast)
             || (external && self.filter.current)
@@ -337,8 +355,7 @@ impl Report {
             return;
         }
         let i = row.provider as usize;
-        let bucket = ((row.at - self.start - 1) / self.interval) as usize;
-        let slice = &mut self.buckets[bucket][i];
+        let slice = &mut self.buckets[after - 1][i];
         self.origins.insert((row.provider, origin));
         self.total.requests += 1;
         self.providers[i].requests += 1;
@@ -434,7 +451,7 @@ impl Report {
                 let mut total = b[0];
                 total.add_sum(&b[1]);
                 Period {
-                    start: self.start + self.interval * i as i64,
+                    start: self.edges[i],
                     providers: *b,
                     total,
                 }
@@ -447,6 +464,11 @@ impl Report {
 mod tests {
     use super::*;
     use crate::usage::Charge;
+    fn at(seconds: i64, utc_offset: i8) -> ZonedDateTime {
+        jiff::Timestamp::from_second(seconds)
+            .unwrap()
+            .to_zoned_datetime(jiff::tz::offset(utc_offset).to_time_zone())
+    }
     #[test]
     fn exact_boundaries_and_multi_model_costs() {
         let mut r = Report::new(
@@ -454,10 +476,10 @@ mod tests {
                 days: 1,
                 ..Default::default()
             },
-            90_000,
+            &at(90_000, 0),
         );
         let mut row = Record {
-            at: r.start,
+            at: r.edges[0],
             provider: Provider::Codex,
             freehand: false,
             background: false,
@@ -488,14 +510,21 @@ mod tests {
         row.at += 1;
         row.freehand = true;
         row.background = true;
+        row.fast = true;
+        row.failed = true;
         r.add(&prices, &row, Origin::Session(0));
         row.at = 90_000;
         row.freehand = false;
         row.background = false;
+        row.fast = false;
+        row.failed = false;
+        // Transcripts have no duration, which must not shorten the mean turn.
+        row.ms = 0;
         r.add(&prices, &row, Origin::Imported(Provider::Codex, 0));
-        assert_eq!(r.background, 1);
-        assert_eq!(r.freehand, 1);
+        assert_eq!((r.background, r.freehand, r.fast, r.failures), (1, 1, 1, 1));
+        assert_eq!((r.ms, r.measured_ms), (20, 1));
         assert_eq!(r.total.requests, 2);
+        assert_eq!((r.total.measured, r.total.missing), (2, 2));
         assert_eq!(r.total.hit_rate(), Some(20.));
         assert_eq!(r.total.tokens.total(), 224);
         assert_eq!(r.total.cost.total(), 0.5);
@@ -504,23 +533,28 @@ mod tests {
         assert_eq!(r.imported, 1);
         assert_eq!(r.buckets[0][1].requests, 1);
         assert_eq!(r.buckets[23][1].requests, 1);
+        let count = |filter| {
+            let mut r = Report::new(filter, &at(2 * DAY, 0));
+            r.add(&prices, &row, Origin::Imported(Provider::Codex, 0));
+            r.total.requests
+        };
+        let all = Filter::default();
+        assert_eq!(count(all), 1);
         for f in [
             Filter {
                 provider: Some(Provider::Claude),
-                ..Default::default()
+                ..all
             },
             Filter {
                 current: true,
-                ..Default::default()
+                ..all
             },
             Filter {
                 fast: Some(true),
-                ..Default::default()
+                ..all
             },
         ] {
-            let mut r = Report::new(f, 90_000);
-            r.add(&prices, &row, Origin::Imported(Provider::Codex, 0));
-            assert_eq!(r.total.requests, 0);
+            assert_eq!(count(f), 0);
         }
     }
 
@@ -549,7 +583,7 @@ mod tests {
     }
     fn week() -> Report {
         let now = 10 * DAY;
-        let mut r = Report::new(Filter::default(), now);
+        let mut r = Report::new(Filter::default(), &at(now, 0));
         let prices = Prices::default();
         let claude = Provider::Claude;
         let codex = Provider::Codex;
@@ -590,6 +624,31 @@ mod tests {
         assert_eq!(r.sessions.len(), 2);
     }
     #[test]
+    fn a_reported_price_does_not_make_an_unknown_token_share_zero() {
+        let mut missing = Sum::default();
+        missing.add(
+            None,
+            Cost {
+                reported: 1.,
+                priced: 1,
+                ..Default::default()
+            },
+        );
+        let mut whole = missing;
+        whole.add(
+            Some(Tokens {
+                input: 5,
+                ..Default::default()
+            }),
+            Cost::default(),
+        );
+        assert_eq!(missing.share(&whole, Metric::Cost), Some(1.));
+        assert_eq!(missing.share(&whole, Metric::Tokens), None);
+        missing.add(Some(Tokens::default()), Cost::default());
+        assert_eq!(missing.share(&whole, Metric::Tokens), Some(0.));
+    }
+
+    #[test]
     fn shares_divide_by_the_whole_and_unpriced_cost_has_no_share() {
         let r = week();
         let claude = &r.providers[0];
@@ -605,37 +664,48 @@ mod tests {
     }
     #[test]
     fn breakdown_by_model_ranks_by_the_chosen_figure() {
-        let r = week();
+        let mut r = week();
+        // Few tokens at a high price.
+        r.add(
+            &Prices::default(),
+            &record(Provider::Codex, 9 * DAY, "gpt-b", input(50), Some(5.)),
+            Origin::Session(1),
+        );
         let names = |metric| {
             r.ranked_models(metric)
                 .into_iter()
                 .map(|((_, m), _)| m.as_str())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(names(Metric::Tokens), ["claude-a", "gpt-a", "claude-b"]);
-        assert_eq!(names(Metric::Cost), ["claude-a", "gpt-a", "claude-b"]);
         assert_eq!(
-            r.ranked_providers(Metric::Cost),
+            names(Metric::Tokens),
+            ["claude-a", "gpt-a", "claude-b", "gpt-b"]
+        );
+        assert_eq!(
+            names(Metric::Cost),
+            ["gpt-b", "claude-a", "gpt-a", "claude-b"]
+        );
+        assert_eq!(
+            r.ranked_providers(Metric::Tokens),
             [Provider::Claude, Provider::Codex]
         );
-        let mut r = r;
-        r.providers[1].cost.reported = 10.;
         assert_eq!(
             r.ranked_providers(Metric::Cost),
             [Provider::Codex, Provider::Claude]
         );
         assert_eq!(r.ranked_sessions(Metric::Tokens)[0].0, 0);
+        assert_eq!(r.ranked_sessions(Metric::Cost)[0].0, 1);
     }
     #[test]
     fn breakdown_by_day_lists_active_days_newest_first() {
         let r = week();
         let days = r.periods();
         assert_eq!(days.len(), 3);
-        assert_eq!(days[0].start, r.start + 6 * DAY);
+        assert_eq!(days[0].start, r.edges[6]);
         assert_eq!(days[0].total.tokens.total(), 900);
         assert_eq!(days[0].providers[1].cost.total(), 1.);
         assert_eq!(days[0].total.cost.total(), 4.);
-        assert_eq!(days[1].start, r.start + 4 * DAY);
+        assert_eq!(days[1].start, r.edges[4]);
         assert_eq!(days[2].total.requests, 2);
     }
     #[test]
@@ -715,19 +785,20 @@ mod tests {
         let hour = 3600;
         // 10:30 UTC is 12:30 at UTC+2.
         let now = 10 * hour + 1800;
-        assert_eq!(period_end(now, 1, 2 * hour), 11 * hour);
-        assert_eq!(period_end(now, 7, 0), DAY);
-        assert_eq!(period_end(now, 7, 2 * hour), DAY - 2 * hour);
+        let end = |now, days, offset| period_end(&at(now, offset), days).timestamp().as_second();
+        assert_eq!(end(now, 1, 2), 11 * hour);
+        assert_eq!(end(now, 7, 0), DAY);
+        assert_eq!(end(now, 7, 2), DAY - 2 * hour);
         // Exactly midnight starts a new day.
-        assert_eq!(period_end(DAY, 30, 0), 2 * DAY);
+        assert_eq!(end(DAY, 30, 0), 2 * DAY);
         let r = Report::new(
             Filter {
                 days: 7,
                 ..Default::default()
             },
-            period_end(now, 7, 0),
+            &period_end(&at(now, 0), 7),
         );
-        assert_eq!((r.start, r.buckets.len()), (DAY - 7 * DAY, 7));
+        assert_eq!((r.edges[0], r.buckets.len()), (DAY - 7 * DAY, 7));
     }
     #[test]
     fn axis_steps_are_round_and_cover_the_peak() {
@@ -752,5 +823,24 @@ mod tests {
         let rising = monotone_tangents(&[(0., 0.), (1., 1.), (2., 2.)]);
         assert_eq!(rising, [1., 1., 1.]);
         assert!(monotone_tangents(&[(0., 1.)]) == [0.]);
+        // A slow day next to a busy one, both ways round.
+        for points in [
+            [(0., 0.), (1., 1.), (2., 10.)],
+            [(0., 10.), (1., 1.), (2., 0.)],
+        ] {
+            let t = monotone_tangents(&points);
+            for (i, day) in points.windows(2).enumerate() {
+                let (from, to) = (day[0].1, day[1].1);
+                for step in 1..20 {
+                    let (s, u) = (step as f32 / 20., 1. - step as f32 / 20.);
+                    let (c1, c2) = (from + t[i] / 3., to - t[i + 1] / 3.);
+                    let y = u * u * u * from
+                        + 3. * u * u * s * c1
+                        + 3. * u * s * s * c2
+                        + s * s * s * to;
+                    assert!((y - from) * (y - to) <= 1e-4, "{y} between {from} and {to}");
+                }
+            }
+        }
     }
 }

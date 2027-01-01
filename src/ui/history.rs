@@ -1,10 +1,25 @@
 //! Git history is independent of the working tree and its scroll position.
+mod comments;
+mod commit;
+mod diff;
+mod files;
 mod graph;
 mod inspection;
+mod leaks;
+mod outbox;
+mod reply;
+mod request;
+mod review;
+mod ship;
 use super::*;
 use crate::workspace::history::{self as git, Commit, Log};
+pub(super) use commit::Draft;
 use egui::{Align2, FontId, Rect, Sense, vec2};
 pub(super) use inspection::Inspection;
+pub(super) use outbox::Outbox;
+pub(super) use reply::Past;
+pub(super) use review::Review;
+pub(super) use ship::Push;
 
 const PAGE: usize = 100;
 const ROW_HEIGHT: f32 = 43.;
@@ -144,19 +159,22 @@ impl View {
                             true,
                             FontId::proportional(11.5),
                         );
-                        egui::Popup::menu(&button).show(|ui| {
-                            for (current, name) in
-                                [(false, "All branches"), (true, "Current branch")]
-                            {
-                                if ui
-                                    .selectable_label(self.current_only == current, name)
-                                    .clicked()
+                        egui::Popup::menu(&button)
+                            .frame(chrome::menu_frame(ui.ctx()))
+                            .show(|ui| {
+                                ui.set_width(160.);
+                                ui.spacing_mut().item_spacing.y = 0.;
+                                for (current, name) in
+                                    [(false, "All branches"), (true, "Current branch")]
                                 {
-                                    self.current_only = current;
-                                    ui.close();
+                                    if chrome::menu_choice(ui, name, self.current_only == current)
+                                        .clicked()
+                                    {
+                                        self.current_only = current;
+                                        ui.close();
+                                    }
                                 }
-                            }
-                        });
+                            });
                     });
                 });
                 if was_closed || self.collapsed {
@@ -187,13 +205,13 @@ impl View {
         if !self.error.is_empty() {
             ui.add(egui::Label::new(label(&self.error).color(colors().warn)).truncate())
                 .on_hover_text(&self.error);
-            if ui.small_button("Retry").clicked() {
+            if ui.button("Retry").clicked() {
                 self.fetch(ui.ctx(), self.limit);
             }
         }
         let Some(graph) = &self.graph else {
             if self.pending.is_some() {
-                ui.label(label("Reading commits…"));
+                dots::line(ui, Sign::Load, label("Reading commits…"));
             }
             return None;
         };
@@ -219,12 +237,14 @@ impl View {
                             } else {
                                 "Load more commits"
                             };
-                            more = ui
-                                .add_enabled(
-                                    self.pending.is_none(),
-                                    egui::Button::new(caption).frame(false),
-                                )
-                                .clicked();
+                            ui.horizontal(|ui| {
+                                more = ui
+                                    .add_enabled(self.pending.is_none(), egui::Button::new(caption))
+                                    .clicked();
+                                if self.pending.is_some() {
+                                    dots::show(ui, Sign::Load);
+                                }
+                            });
                             break;
                         }
                         let commit = &commits[i];
@@ -235,17 +255,19 @@ impl View {
                         if !ui.is_rect_visible(r) {
                             continue;
                         }
-                        let active =
-                            self.selected == commit.id || resp.hovered() || resp.has_focus();
+                        let active = self.selected == commit.id;
                         let p = ui.painter_at(r);
-                        if active {
-                            p.rect_filled(r, 5., colors().select);
-                        }
+                        let fill = choice_background(ui, r, &resp, active, Color32::TRANSPARENT);
                         graph.rows[i].draw(
                             &p,
                             Rect::from_min_size(r.min, vec2(graph.width, r.height())),
                             commit.head,
                             active,
+                            if fill == Color32::TRANSPARENT {
+                                colors().canvas
+                            } else {
+                                fill
+                            },
                         );
                         let body = Rect::from_min_max(
                             r.min + vec2(graph.width + 5., 0.),
@@ -272,6 +294,18 @@ impl View {
             self.fetch(ui.ctx(), self.limit.saturating_add(PAGE));
         }
         inspect
+    }
+}
+
+pub(super) fn deleted(status: &str) -> bool {
+    matches!(status, "D" | "DD" | "MD" | "AD")
+}
+
+pub(super) fn status_ink(status: &str) -> Color32 {
+    match status {
+        _ if deleted(status) => colors().red,
+        "??" | "A" => colors().good,
+        _ => colors().warn,
     }
 }
 
@@ -303,7 +337,7 @@ fn summary(p: &egui::Painter, rect: Rect, commit: &Commit) {
     if commit.head || !commit.refs.is_empty() {
         let name = commit.refs.first().map_or("HEAD", String::as_str);
         let color = if commit.head {
-            Color32::from_rgb(127, 174, 255)
+            colors().detail
         } else {
             colors().good
         };

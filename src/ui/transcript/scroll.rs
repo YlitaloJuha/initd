@@ -12,6 +12,16 @@ struct Position {
     seen: usize,
     streamed: usize,
     hold: bool,
+    glide: Option<Glide>,
+}
+
+/// A short scroll to a place in the conversation.
+#[derive(Clone, Copy)]
+struct Glide {
+    /// None is the end, also when it moves on meanwhile.
+    row: Option<usize>,
+    start: f64,
+    from: Option<f32>,
 }
 
 pub(super) struct Anchors {
@@ -20,6 +30,7 @@ pub(super) struct Anchors {
     origin: f32,
     view: Rect,
     shift: f32,
+    target: Option<f32>,
 }
 
 // The main transcript is drawn once per pass. A disclosure can change its
@@ -28,10 +39,29 @@ pub(super) fn keep_place(ui: &Ui) {
     ui.data_mut(|d| d.insert_temp(Id::new("hold transcript"), true));
 }
 
-// Reset to follow mode instead of jumping to a particular row. A new reply
-// could otherwise arrive between the click and the next layout pass.
-pub(super) fn follow(viewport: &Ui) {
-    viewport.data_mut(|d| d.remove::<Position>(viewport.id()));
+/// Open or close a disclosure without moving the rows being read.
+pub(super) fn flip(ui: &Ui, id: Id, open: bool) {
+    keep_place(ui);
+    ui.data_mut(|d| d.insert_temp(id, !open));
+    ui.ctx().request_repaint();
+}
+
+/// Return to the end and follow it again. A new reply can arrive between the
+/// click and the next layout pass, so this never aims at a particular row.
+pub(super) fn to_latest(viewport: &Ui, reduce_motion: bool) {
+    let id = viewport.id();
+    let start = viewport.input(|i| i.time);
+    viewport.data_mut(|d| {
+        if reduce_motion {
+            d.remove::<Position>(id);
+        } else {
+            d.get_temp_mut_or_default::<Position>(id).glide = Some(Glide {
+                row: None,
+                start,
+                from: None,
+            });
+        }
+    });
 }
 
 impl Anchors {
@@ -45,14 +75,26 @@ impl Anchors {
             origin: 0.,
             view: Rect::NOTHING,
             shift: 0.,
+            target: None,
         }
+    }
+
+    pub(super) fn chapter(&mut self, ui: &Ui, row: usize) {
+        self.previous.glide = Some(Glide {
+            row: Some(row),
+            start: ui.input(|i| i.time),
+            from: None,
+        });
     }
 
     pub(super) fn retain(&self, show: &mut usize, entries: usize, jump: Option<usize>) {
         // A session can receive new replies while a different tab is active.
         // Keep the remembered row in the rendered range on the first frame back.
         let reading = self.previous.away_since.and(self.previous.first);
-        if let Some(n) = jump.or_else(|| reading.map(|(n, _)| n)) {
+        if let Some(n) = jump
+            .or_else(|| self.previous.glide.and_then(|g| g.row))
+            .or_else(|| reading.map(|(n, _)| n))
+        {
             *show = (*show).max(entries.saturating_sub(n));
         }
     }
@@ -64,6 +106,9 @@ impl Anchors {
 
     pub(super) fn row(&mut self, n: usize, rect: Rect) {
         let top = rect.top() - self.origin;
+        if self.previous.glide.is_some_and(|g| g.row == Some(n)) {
+            self.target = Some(top);
+        }
         if self.first.is_none() && rect.bottom() - self.origin > self.view.top() {
             self.first = Some((n, top));
         }
@@ -85,15 +130,33 @@ impl Anchors {
             .is_some();
         let hold = clicked || self.previous.hold;
         self.previous.hold = clicked;
+        if jumping || ui.input(|i| i.pointer.any_pressed() || i.raw_scroll_delta.y != 0.) {
+            self.previous.glide = None;
+        }
         if jumping {
             return;
         }
-        let delta = if hold || self.previous.away_since.is_some() {
+        // Loading earlier history prepends rows. Account for that height
+        // before interpolating, so the first frame still shows the old turn.
+        let end = (ui.min_size().y - self.view.height()).max(0.);
+        let glide = self.previous.glide.take().and_then(|g| {
+            let target = g.row.map_or(Some(end), |_| self.target)?;
+            Some((g, target.min(end)))
+        });
+        let delta = if let Some((mut g, target)) = glide {
+            let from = *g.from.get_or_insert(self.view.top() + self.shift);
+            let t = ((ui.input(|i| i.time) - g.start) / 0.2).clamp(0., 1.) as f32;
+            if t < 1. {
+                self.previous.glide = Some(g);
+                ui.ctx().request_repaint();
+            }
+            egui::lerp(from..=target, t * t * (3. - 2. * t)) - self.view.top()
+        } else if hold || self.previous.away_since.is_some() {
             self.shift
         } else {
             // Follow only when already at the bottom. egui applies a wheel
             // gesture after this adjustment, so it always releases following.
-            (ui.min_size().y - self.view.height()).max(0.) - self.view.top()
+            end - self.view.top()
         };
         if delta.abs() > 0.5 {
             ui.scroll_with_delta(vec2(0., -delta));
@@ -120,6 +183,10 @@ impl Anchors {
         }
         viewport.data_mut(|d| d.insert_temp(viewport.id(), position));
         let elapsed = now - position.away_since?;
+        // Already on the way there.
+        if position.glide.is_some_and(|g| g.row.is_none()) {
+            return None;
+        }
         if elapsed < 0.15 {
             viewport
                 .ctx()
@@ -149,7 +216,7 @@ pub(super) fn jump_button(ui: &Ui, column: Rect, new_reply: bool) -> bool {
         "Jump to latest"
     };
     let ink = if new_reply {
-        colors().blue
+        colors().accent
     } else {
         colors().fg
     };
@@ -160,37 +227,44 @@ pub(super) fn jump_button(ui: &Ui, column: Rect, new_reply: bool) -> bool {
     let size = vec2(if compact { 30. } else { full }, 30.);
     let center = column.center_bottom() + vec2(0., -23.);
     let rect = Rect::from_center_size(center, size);
-    let response = ui.interact(rect, ui.id().with("latest"), egui::Sense::click());
-    let active = response.hovered() || response.has_focus();
-    painter.rect_filled(
-        rect,
-        15.,
-        if active {
-            colors().select
-        } else {
-            colors().bar
-        },
-    );
-    painter.rect_stroke(
-        rect,
-        15.,
-        Stroke::new(1_f32, if active { ink } else { colors().border }),
-        egui::StrokeKind::Inside,
-    );
-    Icon::Down.draw(
-        painter,
-        rect.left_center() + vec2(if compact { 15. } else { 17. }, 0.),
-        14.,
-        ink,
-    );
-    if !compact {
-        painter.galley(
-            rect.left_center() + vec2(29., -caption.size().y * 0.5),
-            caption,
-            ink,
-        );
-    }
+    let caption = (!compact).then_some(caption);
+    let response = floating(ui, "latest", rect, Icon::Down, caption, ink, ink);
     art::named(response, "Jump to latest").clicked()
+}
+
+/// A control floating over the conversation, round when it has no caption.
+/// `edge` outlines it while it is active.
+pub(super) fn floating(
+    ui: &Ui,
+    id: &str,
+    rect: Rect,
+    icon: Icon,
+    caption: Option<std::sync::Arc<egui::Galley>>,
+    ink: Color32,
+    edge: Color32,
+) -> egui::Response {
+    let response = ui.interact(rect, ui.id().with(id), egui::Sense::click());
+    let c = colors();
+    let (fill, edge) = if response.hovered() || response.has_focus() {
+        (c.select, edge)
+    } else {
+        (c.bar, c.edge)
+    };
+    let (radius, x) = if caption.is_some() {
+        (6., 17.)
+    } else {
+        (15., 15.)
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, radius, fill);
+    let stroke = Stroke::new(1_f32, edge);
+    painter.rect_stroke(rect, radius, stroke, egui::StrokeKind::Inside);
+    icon.draw(painter, rect.left_center() + vec2(x, 0.), 14., ink);
+    if let Some(caption) = caption {
+        let at = rect.left_center() + vec2(29., -caption.size().y * 0.5);
+        painter.galley(at, caption, ink);
+    }
+    response
 }
 
 #[cfg(test)]
@@ -214,9 +288,11 @@ mod tests {
     fn prepend_resize_and_switch_while_reading_then_resume_following() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let (store, mut desk) = Store::open(dir.path().join("store"))?;
-        desk.session_mut()
-            .history
-            .extend((0..180).map(|i| Entry::output("initd", format!("Line {i}"))));
+        desk.session_mut().history.extend((0..180).map(|i| {
+            // An old reply is not a new one, however long ago it came.
+            let author = if i == 0 { "Claude" } else { "initd" };
+            Entry::output(author, format!("Line {i}"))
+        }));
         desk.sessions
             .push(Session::new(vec![], Route::Single(Provider::Codex)));
         desk.sessions[1]
@@ -247,11 +323,27 @@ mod tests {
         assert!(!app.stacks.at_bottom);
         let y = caption(&out, "Line 128").y;
         caption(&out, "Jump to latest");
+        // Layout can snap to a neighbouring pixel after fractional zoom.
+        let assert_anchor = |out: &egui::FullOutput| {
+            let drift = (caption(out, "Line 128").y - y).abs();
+            assert!(
+                drift * out.pixels_per_point <= 1.,
+                "anchor moved by {drift} pt"
+            );
+        };
         app.show_history.insert(0, 120);
-        assert_eq!(caption(&draw(&mut app, vec![]), "Line 128").y, y);
+        assert_anchor(&draw(&mut app, vec![]));
         // A disclosure above the viewport changes height.
         app.desk.session_mut().history[113].body = "More detail\n".repeat(4);
-        assert_eq!(caption(&draw(&mut app, vec![]), "Line 128").y, y);
+        assert_anchor(&draw(&mut app, vec![]));
+        // Neither initd's notes nor your own prompt is a reply to read.
+        let mut own = Entry::output("You  ·  Claude", "One more thing");
+        own.input = true;
+        let note = Entry::output("initd", "Saved");
+        app.desk.session_mut().history.extend([note, own]);
+        let out = draw(&mut app, vec![]);
+        assert_anchor(&out);
+        caption(&out, "Jump to latest");
         app.desk.active = 1;
         caption(&draw(&mut app, vec![]), "Other session");
         app.desk.sessions[0]
@@ -259,7 +351,7 @@ mod tests {
             .extend((0..100).map(|_| Entry::output("Claude", "New answer")));
         app.desk.active = 0;
         let out = draw(&mut app, vec![]);
-        assert_eq!(caption(&out, "Line 128").y, y);
+        assert_anchor(&out);
         let pos = caption(&out, "New reply");
         for pressed in [true, false] {
             draw(

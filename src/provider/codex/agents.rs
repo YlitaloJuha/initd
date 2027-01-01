@@ -134,6 +134,7 @@ impl Stream {
                 events.emit(Signal::Target(Target {
                     id: thread.into(),
                     run: tid.into(),
+                    command: false,
                 }));
             }
         }
@@ -152,7 +153,7 @@ impl Stream {
         {
             child.turn = turn_id.map(str::to_owned);
         }
-        for item in p["turn"]["items"].as_array().into_iter().flatten() {
+        for item in list(&p["turn"]["items"]) {
             self.receive(
                 "item/completed",
                 &json!({"threadId":thread,"turnId":turn_id,"item":item}),
@@ -161,9 +162,9 @@ impl Stream {
             )?;
         }
         if let Some(report) = self.attachment(thread)
-            && let Some(message) = p["turn"]["error"]["message"].as_str()
+            && let Some(message) = error_detail(&p["turn"]["error"])
         {
-            report.text = process::failure_detail(message);
+            report.text = message;
         }
         self.agent(
             events,
@@ -205,12 +206,7 @@ impl Stream {
                 }
             }
             "collabAgentToolCall" => {
-                for sub in item["receiverThreadIds"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                {
+                for sub in list(&item["receiverThreadIds"]).filter_map(Value::as_str) {
                     if previous.is_some() && !self.owns_child(sub, previous) {
                         continue;
                     }

@@ -1,4 +1,6 @@
 //! Saved, local daily counts. No prompt or symbol text is read by this report.
+use super::breakdown::{figures_at, proportion, table_head, table_row};
+use super::overview::metric_grid;
 use super::*;
 use crate::intelligence::lifetime::{Counts, History, MODES, SOURCES};
 
@@ -15,7 +17,7 @@ fn name(p: Option<Provider>) -> &'static str {
 }
 
 fn color(p: Option<Provider>) -> Color32 {
-    p.map_or(colors().blue, provider_ink)
+    p.map_or(colors().accent, provider_ink)
 }
 
 impl Source {
@@ -115,39 +117,25 @@ impl Report {
 
 // Keys are local civil day numbers, not elapsed 24-hour windows.
 fn date(day: i32, format: &str) -> String {
-    let epoch = model::schedule_day(jiff::civil::date(1970, 1, 1));
-    jiff::Timestamp::from_second((i64::from(day) - i64::from(epoch)) * 86400)
-        .map(|t| {
-            jiff::tz::TimeZone::UTC
-                .to_datetime(t)
-                .strftime(format)
-                .to_string()
-        })
+    let since = jiff::SignedDuration::from_hours((i64::from(day) - 1) * 24);
+    jiff::civil::date(1, 1, 1)
+        .checked_add(since)
+        .map(|d| d.strftime(format).to_string())
         .unwrap_or_default()
 }
 
 impl View {
     pub fn source_menu(&mut self, ui: &mut Ui) {
-        let button = named(
-            tinted(ui, None, self.source.label(), colors().fg, true, font(14.)),
-            "Filter code usage",
-        );
-        egui::Popup::menu(&button).show(|ui| {
-            ui.set_min_width(142.);
-            for s in [
+        let text = self.source.label();
+        menu(ui, None, text, "Filter code usage", 142., |ui| {
+            let options = [
                 Source::All,
                 Source::Agents,
                 Source::One(None),
                 Source::One(Some(Provider::Claude)),
                 Source::One(Some(Provider::Codex)),
-            ] {
-                if ui
-                    .selectable_value(&mut self.source, s, s.label())
-                    .clicked()
-                {
-                    ui.close();
-                }
-            }
+            ];
+            choices(ui, &mut self.source, &options.map(|s| (s, s.label())));
         });
     }
 
@@ -159,7 +147,7 @@ impl View {
             ui.label(title("Code index usage"));
             ui.label(label("All sessions"));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                segmented(
+                chrome::segments_with_hints(
                     ui,
                     &mut self.days,
                     &[
@@ -194,7 +182,7 @@ impl View {
         let t = &r.total;
         if t.total() == 0 {
             if data.days.is_empty() {
-                ui.label("No code lookups yet. Open Code intelligence and index a session to get started.");
+                ui.label("No lookups yet. Open Code index to index a session.");
             } else {
                 ui.label("No lookups for this filter and period.");
             }
@@ -241,13 +229,10 @@ impl View {
             ui.horizontal(|ui| {
                 heading(ui, "Breakdown");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    segmented(
+                    chrome::segments(
                         ui,
                         &mut self.by_day,
-                        &[
-                            (false, "By operation", String::new()),
-                            (true, "By day", String::new()),
-                        ],
+                        &[(false, "By operation"), (true, "By day")],
                     );
                 });
             });
@@ -258,9 +243,10 @@ impl View {
             |at: Option<i64>| at.map_or_else(|| "—".into(), |t| time_label(t, "%-d %b %Y, %H:%M"));
         ui.horizontal_wrapped(|ui| {
             ui.label(label(format!("Last used   {}", latest(r.total.last))));
-            ui.label(label(format!("  ·   Last index update   {}", latest(r.updated))));
-            ui.label(label(format!("  ·   {} builds and updates", number(r.builds))))
-                .on_hover_text("New indexes and changed scans in this period, across all sessions. Routine checks are excluded.");
+            ui.label(label(format!(
+                "  ·   Last index update   {}",
+                latest(r.updated)
+            )));
         });
         ui.label(label("Daily totals stay on this device. Tracking starts with this version. No symbol names or paths are saved here."));
     }
@@ -268,17 +254,25 @@ impl View {
 
 fn overview(ui: &mut Ui, r: &Report, source: Source) {
     let n = r.total.total();
-    ui.label(
-        RichText::new(number(n))
-            .family(bold())
-            .size(36.)
-            .color(colors().fg),
-    );
-    ui.label(label(format!(
-        "{}   ·   {}",
-        if n == 1 { "lookup" } else { "lookups" },
-        plural(r.daily.len(), "active day")
-    )));
+    // Build events belong to the index itself, not to an individual caller.
+    ui.columns(2, |cols| {
+        let metrics = [
+            ("Lookups", n, plural(r.daily.len(), "active day"), "Searches and agent calls matching the current filter."),
+            ("Index updates", r.builds, "All callers".to_owned(), "New indexes and changed scans in this period, across all sessions. Routine checks are excluded."),
+        ];
+        for (col, (title, count, detail, hint)) in cols.iter_mut().zip(metrics) {
+            col.spacing_mut().item_spacing.y = 2.;
+            col.label(label(title)).on_hover_text(hint);
+            let value = if count >= 100_000 {
+                compact(count as f64)
+            } else {
+                number(count)
+            };
+            col.add(egui::Label::new(RichText::new(value).family(bold()).size(28.)).truncate())
+                .on_hover_text(format!("{title} · {}", number(count)));
+            col.label(label(detail));
+        }
+    });
     ui.add_space(10.);
     for (i, p) in SOURCES.into_iter().enumerate() {
         if !source.includes(p) {
@@ -290,7 +284,7 @@ fn overview(ui: &mut Ui, r: &Report, source: Source) {
         } else {
             "—".into()
         };
-        let (icon, ink) = p.map_or((Icon::Search, colors().blue), |p| {
+        let (icon, ink) = p.map_or((Icon::Search, colors().accent), |p| {
             Icon::route(Route::Single(p))
         });
         ui.horizontal(|ui| {
@@ -453,7 +447,7 @@ fn breakdown(ui: &mut Ui, r: &Report, by_day: bool, source: Source) {
             rect.width() - 4. * w - 20.,
             total as f64,
             r.total.total() as f64,
-            colors().blue,
+            colors().accent,
         );
         let mut cells = values
             .into_iter()
@@ -516,17 +510,28 @@ mod tests {
             row.sources[2].modes = [6, 0, 0, 2];
             row.sources[2].unavailable = 1;
             row.builds = 2;
+            row.updated = Some(i64::from(day));
         }
-        let all = Report::new(&h, 400, 0, Source::All);
-        assert_eq!(all.total.total(), 75);
-        assert_eq!(all.daily.len(), 5);
-        assert!(all.buckets.len() <= 60);
-        assert_eq!(all.buckets.into_iter().map(sum).sum::<u64>(), 75);
-        assert_eq!(all.builds, 10);
+        // After a flight west, the latest lookups can be dated tomorrow.
+        for today in [400, 399] {
+            let all = Report::new(&h, today, 0, Source::All);
+            assert_eq!(all.total.total(), 75);
+            assert_eq!(all.sources.map(|c| c.total()), [15, 20, 40]);
+            assert_eq!(all.daily.len(), 5);
+            assert!(all.buckets.len() <= 60);
+            assert_eq!(all.buckets.into_iter().map(sum).sum::<u64>(), 75);
+            assert_eq!((all.builds, all.updated), (10, Some(400)));
+        }
         let agents = Report::new(&h, 400, 7, Source::Agents);
         assert_eq!(agents.total.modes, [12, 6, 0, 6]);
+        assert_eq!(agents.sources.map(|c| c.total()), [0, 8, 16]);
         assert_eq!(agents.total.unavailable, 2);
         assert_eq!(agents.daily.len(), 2);
+        assert_eq!(agents.builds, 4);
+        assert_eq!(
+            agents.builds,
+            Report::new(&h, 400, 7, Source::One(None)).builds
+        );
         assert_eq!(agents.buckets.len(), 7);
         assert_eq!(Report::new(&h, 400, 1, Source::One(None)).total.total(), 3);
         assert_eq!(

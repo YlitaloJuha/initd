@@ -2,26 +2,43 @@ use super::*;
 use crate::{locations::Location, model::Session};
 mod chapters;
 mod details;
+mod entries;
+mod exchanges;
+mod find;
+#[cfg(any(windows, target_os = "macos"))]
+pub(super) mod html;
 mod markdown;
+#[cfg(any(windows, target_os = "macos"))]
+pub(super) use markdown::{Target, links};
 mod quote;
+mod rows;
 mod scroll;
+pub(super) mod todos;
+pub(super) use find::Find;
 
-enum Action {
+pub(super) enum Action {
     #[cfg(any(windows, target_os = "macos"))]
     Browse(String),
+    #[cfg(any(windows, target_os = "macos"))]
+    Html(html::Request),
     Open(PathBuf),
     #[cfg(windows)]
     OpenWith(PathBuf),
     Jump(Location),
+    /// What the reply with these changes did, by their ID.
+    Changes(String),
     Share(Provider, String),
+    Direct(Provider, String),
+    StartOver(Provider, usize),
     Quote(String),
-    QuoteSelection(String),
+    /// Quoted text and the comment on it.
+    QuoteSelection(String, String),
 }
 
 impl App {
     pub(super) fn transcript(&mut self, ui: &mut Ui, ctx: &Context, margin: f32) {
         let index = self.desk.active;
-        let mut action = None;
+        let mut action = self.plan_link.take();
         let prefs = self.desk.appearance;
         let content_width = ui.available_width();
         // A right margin holds the agent list, with the thumbnails below it.
@@ -55,10 +72,14 @@ impl App {
         );
         viewport.set_clip_rect(area.intersect(ui.clip_rect()));
         let jump = self.stacks.jump.take();
+        let mark = self.mark(ctx);
         let mut anchors = scroll::Anchors::new(&viewport);
         let entries = self.desk.session().history.len();
+        // An empty chat starts at the greeting, even when setup needs to scroll.
+        // Following the bottom and jumping to latest only make sense for messages.
+        let welcome_only = entries == 0 && !self.jobs.contains_key(&index);
         anchors.retain(self.show_history.entry(index).or_insert(60), entries, jump);
-        let probed = quote::begin(ctx);
+        let probed = quote::begin(&viewport);
         let rail = chapters::Rail::new(&viewport, left, self.stacks.chapters.len());
         let wheel = !super::stacks::agent_list_takes_wheel(ctx)
             && !rail.as_ref().is_some_and(|r| r.takes_wheel(&viewport));
@@ -92,16 +113,25 @@ impl App {
                     self.welcome(ui, ctx);
                 }
                 let session = self.desk.session();
-                self.stacks.reading = history(
-                    ui,
+                let lost = BOTH.map(|p| {
+                    let i = p as usize;
+                    let model = &session.order.profiles[i].model;
+                    session.lost_reply(p, self.desk.freehand_models[i].contains(model))
+                });
+                self.stacks.reading = entries::History {
                     session,
-                    &self.store.dir,
+                    lost,
+                    store: &self.store,
+                    images: &mut self.paint,
+                    tx: &self.tx,
+                    prefs,
+                }
+                .show(
+                    ui,
                     self.show_history.entry(index).or_insert(60),
-                    &mut self.paint,
-                    &self.tx,
                     &mut action,
                     jump,
-                    prefs.reduce_motion,
+                    mark,
                     &mut anchors,
                 );
                 if let Some(job) = self.jobs.get_mut(&index) {
@@ -115,16 +145,15 @@ impl App {
                 if jump == Some(session.history.len()) {
                     ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                 }
-                anchors.adjust(ui, jump.is_some());
+                if !welcome_only {
+                    anchors.adjust(ui, jump.is_some());
+                }
                 inner.advance_cursor_after_rect(ui.min_rect());
             });
-        quote::end(ctx, probed);
+        quote::end(&viewport, probed, output.state.offset.y);
         let clip = viewport.clip_rect();
         let column = egui::Rect::from_x_y_ranges(left..=left + content_width, clip.y_range())
             .intersect(clip);
-        if let Some(text) = quote::control(&viewport, output.state.offset.y, column) {
-            action = Some(Action::QuoteSelection(text));
-        }
         self.stacks.at_bottom =
             output.state.offset.y + output.inner_rect.height() + 0.5 >= output.content_size.y;
         if self.stacks.at_bottom {
@@ -144,7 +173,11 @@ impl App {
                 anchors.first_row().filter(|_| !self.stacks.at_bottom),
             )
         {
-            self.stacks.jump = Some(row);
+            if prefs.reduce_motion {
+                self.stacks.jump = Some(row);
+            } else {
+                anchors.chapter(&viewport, row);
+            }
             ctx.request_repaint();
         }
         let streamed = self.jobs.get(&index).map_or(0, |job| {
@@ -152,16 +185,25 @@ impl App {
         });
         let new_reply = anchors.save(
             &viewport,
-            self.stacks.at_bottom,
+            self.stacks.at_bottom || welcome_only,
             &self.desk.session().history,
             streamed,
         );
+        let mut room = column;
         if self.notice.is_empty()
             && let Some(new_reply) = new_reply
-            && scroll::jump_button(&viewport, column, new_reply)
         {
-            scroll::follow(&viewport);
-            ctx.request_repaint();
+            if scroll::jump_button(&viewport, column, new_reply) {
+                scroll::to_latest(&viewport, prefs.reduce_motion);
+                ctx.request_repaint();
+            }
+            // Quote stays clear of the button where the column has the height.
+            if column.height() > 160. {
+                room.max.y -= 40.;
+            }
+        }
+        if let Some(quoted) = quote::control(&mut viewport, output.state.offset.y, room) {
+            action = Some(Action::QuoteSelection(quoted.text, quoted.note));
         }
         if has_margin {
             // Drawn over the margin, so agents coming and going never move
@@ -193,8 +235,15 @@ impl App {
             None => {}
             #[cfg(any(windows, target_os = "macos"))]
             Some(Action::Browse(address)) => self.dock.open_url(address),
+            #[cfg(any(windows, target_os = "macos"))]
+            Some(Action::Html(request)) => {
+                if let Err(e) = self.show_html(ctx, request) {
+                    self.notice = format!("HTML preview · {e}");
+                }
+            }
             Some(Action::Jump(loc)) => self.open_at(ctx, loc.path.clone(), Some(loc)),
             Some(Action::Open(p)) => self.open_file(ctx, p),
+            Some(Action::Changes(id)) => self.show_reply(ctx, &id),
             #[cfg(windows)]
             Some(Action::OpenWith(path)) => {
                 if let Err(e) = self.open_with(path) {
@@ -210,13 +259,27 @@ impl App {
                 chat::focus_end(ctx, index);
                 self.changed(ctx);
             }
-            Some(Action::QuoteSelection(text)) => {
+            Some(Action::QuoteSelection(text, note)) => {
                 let caret = chat::caret(ctx, index);
                 let draft = &mut self.desk.session_mut().draft.text;
-                if let Some(at) = quote::insert(draft, caret, &text) {
+                if let Some(at) = quote::insert(draft, caret, &text, &note) {
                     chat::focus_at(ctx, index, at);
                     self.changed(ctx);
                 }
+            }
+            Some(Action::Direct(p, context)) => {
+                let s = self.desk.session_mut();
+                s.order.route = Route::Single(p);
+                s.draft.address(p, Some(context));
+                s.suggestion = None;
+                chat::focus_end(ctx, index);
+                self.changed(ctx);
+            }
+            Some(Action::StartOver(p, reply)) => {
+                let s = self.desk.session_mut();
+                s.start_over(p, reply, &self.store.media);
+                chat::focus_end(ctx, index);
+                self.changed(ctx);
             }
             Some(Action::Share(p, text)) => {
                 let s = self.desk.session_mut();
@@ -227,6 +290,25 @@ impl App {
             }
         }
     }
+
+    /// The message to mark and how strongly: one just opened from search, or the current match.
+    fn mark(&mut self, ctx: &Context) -> Option<(usize, f32)> {
+        if let Some((n, since)) = self.stacks.mark {
+            let left = (since + 2.5 - ctx.input(|i| i.time)) as f32;
+            if left > 0. {
+                let still = left - 1.;
+                if still > 0. || self.desk.appearance.reduce_motion {
+                    let wait = if still > 0. { still } else { left };
+                    ctx.request_repaint_after(Duration::from_secs_f32(wait));
+                    return Some((n, 1.));
+                }
+                ctx.request_repaint();
+                return Some((n, left));
+            }
+            self.stacks.mark = None;
+        }
+        Some((self.chat_find.as_ref()?.current?, 1.))
+    }
 }
 
 /// Whether a chat with `margin` on each side has room for the agent list and
@@ -235,9 +317,27 @@ pub(super) fn beside(margin: f32) -> bool {
     margin >= 98.
 }
 
-// A small text button that stays out of the way of the conversation.
+/// A plan to approve, with the text it was made from one click away.
+pub(super) fn plan(ui: &mut Ui, text: &str, action: &mut Option<Action>) {
+    let id = ui.id().with("plan source");
+    let open = ui.data(|d| d.get_temp::<bool>(id).unwrap_or_default());
+    ui.add_space(4.);
+    markdown::answer(ui, text, action, false, true);
+    details::toggle(ui, id, open, "Plain text");
+    if open {
+        details::result(ui, text, "", false, true);
+    }
+}
+
+/// The text of a message, without tool output and what the providers told each other.
+pub(super) fn said(entry: &Entry) -> Option<&str> {
+    let shown = entry.cleared_providers().is_none();
+    shown.then(|| exchanges::Background::default().body(entry))
+}
+
+// Secondary transcript actions use a muted label.
 fn quiet(ui: &mut Ui, text: &str) -> egui::Response {
-    ui.add(Button::new(label(text)).frame_when_inactive(false))
+    ui.add(Button::new(label(text)))
         .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -280,322 +380,22 @@ fn before_clear(entry: &Entry, n: usize, cleared: [usize; 2]) -> bool {
     } else {
         parts.next()
     };
-    match name {
-        Some(name) => BOTH
-            .iter()
-            .any(|&p| p.name() == name && n < cleared[p as usize]),
-        None => false,
-    }
+    let name = name.unwrap_or_default();
+    // "Steered Claude" or "Claude + Codex" for a group chat.
+    name.trim_start_matches("Steered ")
+        .split(" + ")
+        .all(|name| {
+            BOTH.iter()
+                .any(|&p| p.name() == name && n < cleared[p as usize])
+        })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn history(
-    ui: &mut Ui,
-    s: &Session,
-    dir: &std::path::Path,
-    show: &mut usize,
-    images: &mut paint::Images,
-    tx: &Sender<Message>,
-    action: &mut Option<Action>,
-    jump: Option<usize>,
-    reduce_motion: bool,
-    anchors: &mut scroll::Anchors,
-) -> Option<usize> {
-    let anchor = ui.clip_rect().top() + ui.clip_rect().height() * 0.4;
-    let mut reading = None;
-    if s.history.len() > *show && ui.button("Load earlier messages").clicked() {
-        scroll::keep_place(ui);
-        *show += 60;
-    }
-    let start = s.history.len().saturating_sub(*show);
-    let visible = s.history.iter().enumerate().skip(start);
-    let mut cleared = [[0; 2]; 2];
-    for (n, entry) in visible.clone() {
-        if let Some(providers) = entry.cleared_providers() {
-            for &p in providers {
-                cleared[entry.freehand as usize][p as usize] = n;
-            }
-        }
-    }
-    for (n, entry) in visible {
-        let row = ui
-            .push_id(n, |ui| {
-                if let Some(providers) = entry.cleared_providers() {
-                    context_divider(ui, providers, entry);
-                    return;
-                }
-                if before_clear(entry, n, cleared[entry.freehand as usize]) {
-                    ui.multiply_opacity(0.84);
-                }
-                let plain = entry.files.is_empty()
-                    && entry.locations.is_empty()
-                    && entry.questions.is_empty();
-                if entry.input {
-                    ui.add_space(14.);
-                    prompt(ui, entry, images, tx, action);
-                } else if entry.author == "initd" && plain {
-                    // initd's own remarks are a quiet line between the turns,
-                    // muted but at the size of the rest of the conversation.
-                    ui.add_space(4.);
-                    Frame::new()
-                        .inner_margin(egui::Margin::symmetric(6, 0))
-                        .show(ui, |ui| {
-                            let ink = if entry.failed {
-                                colors().warn
-                            } else {
-                                colors().muted
-                            };
-                            let text = RichText::new(&entry.body)
-                                .text_style(egui::TextStyle::Body)
-                                .color(ink);
-                            ui.add(egui::Label::new(text).wrap().selectable(true));
-                        });
-                } else {
-                    ui.add_space(8.);
-                    reply(ui, s, dir, entry, action, reduce_motion);
-                }
-            })
-            .response
-            .rect;
-        anchors.row(n, row);
-        if row.top() <= anchor || reading.is_none() {
-            reading = Some(n);
-        }
-        if jump == Some(n) {
-            ui.scroll_to_rect(
-                egui::Rect::from_min_size(row.min, egui::Vec2::splat(1.)),
-                Some(egui::Align::TOP),
-            );
-        }
-    }
-    reading
+// The provider behind an entry such as "Claude" or "Claude · Background".
+pub(super) fn author(name: &str) -> Option<Provider> {
+    let name = name.split('·').next()?.trim();
+    BOTH.into_iter().find(|p| p.name() == name)
 }
 
-// Your own message: a filled block on the right that is only as wide as its text.
-fn prompt(
-    ui: &mut Ui,
-    entry: &Entry,
-    images: &mut paint::Images,
-    tx: &Sender<Message>,
-    action: &mut Option<Action>,
-) {
-    let (pictures, others): (Vec<_>, Vec<_>) = entry.files.iter().partition(|p| paint::is_image(p));
-    let mut timed = false;
-    ui.with_layout(egui::Layout::top_down(egui::Align::RIGHT), |ui| {
-        if !pictures.is_empty() {
-            let ctx = ui.ctx().clone();
-            ui.horizontal_wrapped(|ui| {
-                for path in pictures.into_iter().rev() {
-                    if let paint::Tap::Open = images.tile(path, ui, &ctx, tx, false) {
-                        *action = Some(Action::Open(path.clone()));
-                    }
-                }
-            });
-        }
-        if !entry.body.is_empty() {
-            let width = (ui.available_width() * 0.84).clamp(60., 680.) - 24.;
-            let id = ui.id().with("full prompt");
-            let expanded = ui.data(|d| d.get_temp::<bool>(id).unwrap_or_default());
-            let font = egui::TextStyle::Body.resolve(ui.style());
-            let height = (font.size * 1.6).round();
-            // The fold follows visual lines, even for one long paragraph.
-            let mut job =
-                egui::text::LayoutJob::simple(entry.body.clone(), font, colors().fg, width);
-            job.sections[0].format.line_height = Some(height);
-            if !expanded {
-                job.wrap.max_rows = 7;
-            }
-            let text = ui.painter().layout_job(job);
-            let folded = text.elided;
-            let toggle = folded || text.rows.len() > 7;
-            let bubble = Frame::new()
-                .fill(colors().bubble)
-                .corner_radius(17)
-                .inner_margin(egui::Margin::symmetric(12, 8))
-                .show(ui, |ui| {
-                    let rect = ui
-                        .allocate_ui_with_layout(
-                            text.size(),
-                            egui::Layout::top_down(egui::Align::LEFT),
-                            |ui| {
-                                ui.add(
-                                    egui::Label::new(text)
-                                        .selectable(true)
-                                        .show_tooltip_when_elided(false),
-                                )
-                            },
-                        )
-                        .response
-                        .rect;
-                    if folded && ui.is_rect_visible(rect) {
-                        // Fade just the last line, leaving the disclosure clear.
-                        let mut mesh = egui::Mesh::default();
-                        for (y, alpha) in [(rect.bottom() - height, 0.), (rect.bottom(), 0.86)] {
-                            for x in [rect.left(), rect.right()] {
-                                mesh.colored_vertex(
-                                    egui::pos2(x, y),
-                                    colors().bubble.gamma_multiply(alpha),
-                                );
-                            }
-                        }
-                        mesh.add_triangle(0, 1, 2);
-                        mesh.add_triangle(2, 1, 3);
-                        ui.painter().add(mesh);
-                    }
-                    if toggle
-                        && quiet(
-                            ui,
-                            if folded {
-                                "Show full message"
-                            } else {
-                                "Show less"
-                            },
-                        )
-                        .clicked()
-                    {
-                        scroll::keep_place(ui);
-                        ui.data_mut(|d| d.insert_temp(id, !expanded));
-                        ui.ctx().request_repaint();
-                    }
-                })
-                .response
-                .rect;
-            let r = egui::Rect::from_center_size(
-                bubble.left_bottom() - egui::vec2(16., 18.),
-                egui::Vec2::splat(24.),
-            );
-            let resp = ui.interact(r, id.with("copy"), egui::Sense::click());
-            let show =
-                ui.rect_contains_pointer(bubble.union(r)) || ui.input(|i| i.has_touch_screen());
-            let caption = format!("Copy prompt · {}", entry.author);
-            copy_control(ui, r, resp, &entry.body, &caption, show);
-            timed = time_beside(ui, entry, r);
-        }
-        for path in others {
-            if ui
-                .link(file_name(path))
-                .on_hover_text(path.display().to_string())
-                .clicked()
-            {
-                *action = Some(Action::Open(path.clone()));
-            }
-        }
-        if !timed {
-            sent(ui, entry);
-        }
-    });
-    if !entry.macros.is_empty() {
-        macros(ui, entry);
-    }
-}
-
-// A provider's reply: plain text on the canvas under a small name.
-fn reply(
-    ui: &mut Ui,
-    s: &Session,
-    dir: &std::path::Path,
-    entry: &Entry,
-    action: &mut Option<Action>,
-    reduce_motion: bool,
-) {
-    Frame::new()
-        .inner_margin(egui::Margin::symmetric(6, 0))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            worked(ui, entry, dir);
-            if let Some(work) = &entry.work {
-                details::summary(ui, &work.summary, action);
-            }
-            let mut linked = Vec::new();
-            if !entry.body.is_empty() {
-                if entry.failed {
-                    ui.add(egui::Label::new(&entry.body).wrap().selectable(true));
-                } else {
-                    linked = markdown::answer(ui, &entry.body, action, false, reduce_motion);
-                }
-            }
-            for question in &entry.questions {
-                if !entry.body.contains(&question.title) {
-                    ui.add(egui::Label::new(RichText::new(&question.title).strong()).wrap());
-                }
-                ui.horizontal_wrapped(|ui| {
-                    for option in &question.options {
-                        if ui
-                            .add_enabled(
-                                !entry.failed
-                                    && s.draft.text.is_empty()
-                                    && s.draft.images.is_empty(),
-                                Button::new(option),
-                            )
-                            .on_hover_text("Draft this answer for Codex")
-                            .clicked()
-                        {
-                            *action = Some(Action::Share(
-                                Provider::Codex,
-                                format!("{}\n{}", question.title, option),
-                            ));
-                        }
-                    }
-                });
-            }
-            let mut locations = entry
-                .locations
-                .iter()
-                .filter(|loc| {
-                    // Previously saved replies may contain host:port pairs.
-                    !linked.contains(loc)
-                        && !loc
-                            .path
-                            .to_str()
-                            .is_some_and(crate::locations::address_or_version)
-                })
-                .peekable();
-            if locations.peek().is_some() {
-                ui.horizontal_wrapped(|ui| {
-                    for loc in locations {
-                        if ui
-                            .link(format!("{}:{}", file_name(&loc.path), loc.line))
-                            .on_hover_text(loc.path.display().to_string())
-                            .clicked()
-                        {
-                            *action = Some(Action::Jump(loc.clone()));
-                        }
-                    }
-                });
-            }
-            if !entry.files.is_empty() {
-                let group = format!("Files and media   {}", entry.files.len());
-                egui::CollapsingHeader::new(group).show(ui, |ui| {
-                    for path in &entry.files {
-                        let name = file_name(path);
-                        let name = if name.len() == 68 && name.ends_with(".png") {
-                            format!("Image · {}", name.chars().take(8).collect::<String>())
-                        } else {
-                            name
-                        };
-                        if ui
-                            .link(name)
-                            .on_hover_text(path.display().to_string())
-                            .clicked()
-                        {
-                            *action = Some(Action::Open(path.clone()));
-                        }
-                    }
-                });
-            }
-            if !entry.body.is_empty() {
-                reply_actions(ui, s, entry, action, reduce_motion);
-            }
-        });
-}
-fn macros(ui: &mut Ui, entry: &Entry) {
-    for (p, prefix) in &entry.macros {
-        egui::CollapsingHeader::new(format!("{} macro", p.name())).show(ui, |ui| {
-            ui.add(egui::Label::new(prefix).wrap().selectable(true));
-        });
-    }
-}
-// Reserve the same space for Copy and Copied so the header stays still.
 fn copy_code(ui: &mut Ui, source: &str) {
     let width = if ui.available_width() >= 230. {
         66.
@@ -606,7 +406,7 @@ fn copy_code(ui: &mut Ui, source: &str) {
     copy_control(ui, r, resp, source, "Copy code", true);
 }
 
-fn copy_control(
+pub(super) fn copy_control(
     ui: &Ui,
     r: egui::Rect,
     resp: egui::Response,
@@ -627,9 +427,12 @@ fn copy_control(
             .request_repaint_after(Duration::from_secs_f64(until - now));
     }
     let hot = resp.has_focus() || resp.hovered();
-    if hot {
-        ui.painter().rect_filled(r, 5., colors().hover);
-    }
+    let base = if r.width() > 24. {
+        colors().bar
+    } else {
+        Color32::TRANSPARENT
+    };
+    choice_background(ui, r, &resp, false, base);
     if visible || hot || copied {
         let (icon, ink) = if copied {
             (Icon::Check, colors().good)
@@ -668,13 +471,7 @@ fn quote(text: &str) -> String {
 
 // Keep the same height when the pointer leaves, focus moves, or a draft starts.
 // The row remains keyboard reachable. Touch devices show it all the time.
-fn reply_actions(
-    ui: &mut Ui,
-    s: &Session,
-    entry: &Entry,
-    action: &mut Option<Action>,
-    reduce_motion: bool,
-) {
+fn reply_actions(ui: &mut Ui, s: &Session, entry: &Entry, body: &str, action: &mut Option<Action>) {
     let other = match entry.author.as_str() {
         "Claude" => Some(Provider::Codex),
         "Codex" => Some(Provider::Claude),
@@ -686,11 +483,7 @@ fn reply_actions(
     let show = ui.rect_contains_pointer(bounds)
         || ui.input(|i| i.has_touch_screen())
         || ui.data(|d| d.get_temp::<bool>(id).unwrap_or_default());
-    let opacity = if reduce_motion {
-        if show { 1. } else { 0. }
-    } else {
-        ui.ctx().animate_bool_with_time(id, show, 0.12)
-    };
+    let opacity = motion::shown(ui.ctx(), id, show, motion::SHOW);
     let mut focused = false;
     ui.horizontal(|ui| {
         ui.multiply_opacity(opacity);
@@ -698,7 +491,7 @@ fn reply_actions(
         let compact = ui.available_width() < 200.;
         let (r, resp) = ui.allocate_exact_size(egui::Vec2::splat(24.), egui::Sense::click());
         focused |= resp.has_focus();
-        copy_control(ui, r, resp, &entry.body, "Copy reply", true);
+        copy_control(ui, r, resp, body, "Copy reply", true);
         let response = if compact {
             Icon::Reply.button(ui, 24., false, "Quote reply")
         } else {
@@ -710,11 +503,11 @@ fn reply_actions(
                 false,
                 egui::FontId::proportional(12.),
             )
-            .on_hover_text("Quote this reply in the current draft")
+            .tip("Quote this reply in the current draft")
         };
         focused |= response.has_focus();
         if response.clicked() {
-            *action = Some(Action::Quote(quote(&entry.body)));
+            *action = Some(Action::Quote(quote(body)));
         }
         if let Some(other) = other
             && !entry.failed
@@ -722,16 +515,14 @@ fn reply_actions(
             let empty = s.draft.text.is_empty() && s.draft.images.is_empty();
             let caption = format!("Ask {}", other.name());
             let response = ui
-                .add_enabled_ui(empty, |ui| {
-                    ui.add(Button::new(label(&caption)).frame_when_inactive(false))
-                })
+                .add_enabled_ui(empty, |ui| ui.add(Button::new(label(&caption))))
                 .inner
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("Place this reply in an editable draft. Nothing is sent yet.")
+                .tip("Place this reply in an editable draft. Nothing is sent yet.")
                 .on_disabled_hover_text("Finish your current draft before switching providers");
             focused |= response.has_focus();
             if response.clicked() {
-                *action = Some(Action::Share(other, entry.body.clone()));
+                *action = Some(Action::Share(other, body.to_owned()));
             }
         }
     });
@@ -747,34 +538,65 @@ enum Mark {
     Done,
     Failed,
     Running,
+    Left,
 }
 
+const LIVE_ROW: f32 = 26.;
+
 // One step on a line: its mark, its name and, on the right, how long it took.
-// `open` is given for a step whose details can be shown.
-fn step_row(ui: &mut Ui, mark: Mark, name: &str, time: &str, open: Option<bool>) -> egui::Response {
+// `open` is given for a step whose details can be shown, `entry` for one of a
+// running turn, from 0 to 1 as it slides in.
+fn step_row(
+    ui: &mut Ui,
+    mark: Mark,
+    name: &str,
+    time: &str,
+    open: Option<bool>,
+    entry: Option<f32>,
+) -> egui::Response {
     let sense = if open.is_some() {
         egui::Sense::click()
     } else {
         egui::Sense::hover()
     };
-    let (r, row) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.), sense);
+    let height = if entry.is_some() { LIVE_ROW } else { 22. };
+    let (r, row) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), sense);
     if ui.is_rect_visible(r) {
-        let paint = ui.painter();
-        if open.is_some() && (row.hovered() || row.has_focus()) {
-            paint.rect_filled(r, 4., colors().surface);
+        // The hit target and all following rows stay at their final positions.
+        let mut painter = ui.painter().clone();
+        let progress = entry.unwrap_or(1.);
+        painter.multiply_opacity(progress);
+        let paint = &painter;
+        let r = r.translate(egui::vec2(0., (1. - progress) * 6.));
+        let hot = open.is_some() && (row.hovered() || row.has_focus());
+        if mark == Mark::Running {
+            paint.rect_filled(
+                r,
+                4.,
+                if hot {
+                    colors().select
+                } else {
+                    colors().bubble
+                },
+            );
+        } else if hot {
+            paint.rect_filled(r, 4., colors().hover);
         }
-        let at = r.left_center() + egui::vec2(9., 0.);
+        let at = r.left_center() + egui::vec2(13., 0.);
         match mark {
             Mark::Done => Icon::Check.draw(paint, at, 13., colors().good),
             Mark::Failed => Icon::Close.draw(paint, at, 12., colors().red),
             Mark::Running => {
-                paint.circle_stroke(at, 4.5, egui::Stroke::new(1.3_f32, colors().blue));
-                paint.circle_filled(at, 1.8, colors().blue);
+                paint.circle_stroke(at, 4.5, egui::Stroke::new(1.3_f32, colors().accent));
+                paint.circle_filled(at, 1.8, colors().accent);
+            }
+            Mark::Left => {
+                paint.circle_stroke(at, 4.5, egui::Stroke::new(1.3_f32, colors().faint));
             }
         }
         let mut line = r;
-        line.min.x += 23.;
-        line.max.x -= 6.;
+        line.min.x += 27.;
+        line.max.x -= 10.;
         if let Some(open) = open {
             let icon = if open { Icon::Down } else { Icon::Right };
             icon.draw(
@@ -801,7 +623,12 @@ fn step_row(ui: &mut Ui, mark: Mark, name: &str, time: &str, open: Option<bool>)
         } else {
             colors().muted
         };
-        chrome::line(paint, line, name, egui::FontId::proportional(13.), ink);
+        let name = match name {
+            "Using initd_code · explore_code" => "Searching the code index",
+            "Used initd_code · explore_code" => "Code index lookup",
+            name => name,
+        };
+        chrome::line(paint, line, name, egui::FontId::proportional(13.5), ink);
     }
     if open.is_some() {
         art::named(row, name)
@@ -860,17 +687,16 @@ fn time_beside(ui: &mut Ui, entry: &Entry, copy: egui::Rect) -> bool {
     true
 }
 
-fn reply_author(ui: &mut Ui, author: &str, ink: Color32, freehand: bool) {
-    let name = author.split('·').next().unwrap_or_default().trim();
-    if let Some(p) = BOTH.into_iter().find(|p| p.name() == name) {
+fn reply_author(ui: &mut Ui, name: &str, ink: Color32, freehand: bool) {
+    if let Some(p) = author(name) {
         let (icon, tint) = Icon::route(Route::Single(p));
         let (rect, _) = ui.allocate_exact_size(egui::vec2(20., 20.), egui::Sense::hover());
         icon.draw(ui.painter(), rect.center(), 20., tint);
     }
-    ui.label(label(author).family(bold()).size(13.).color(ink));
+    ui.label(label(name).family(bold()).size(13.).color(ink));
     if freehand {
         Frame::new()
-            .fill(colors().blue.gamma_multiply(0.12))
+            .fill(colors().bubble)
             .corner_radius(5)
             .inner_margin(egui::Margin::symmetric(6, 2))
             .show(ui, |ui| {
@@ -878,7 +704,7 @@ fn reply_author(ui: &mut Ui, author: &str, ink: Color32, freehand: bool) {
                     label("FreeHand mode")
                         .size(11.5)
                         .family(bold())
-                        .color(colors().blue),
+                        .color(colors().accent),
                 );
             });
     }
@@ -897,27 +723,16 @@ fn worked(ui: &mut Ui, entry: &Entry, dir: &std::path::Path) {
         };
         reply_author(ui, &entry.author, ink, entry.freehand);
         match &entry.work {
-            Some(work) if work.steps.is_empty() => {
+            Some(work) if work.steps.is_empty() && work.todos.is_empty() => {
                 ui.label(label(model::span(work.secs)));
             }
             Some(work) => {
                 let duration = model::span(work.secs);
-                let caption = format!("{} · {duration}", model::count(work.steps.len(), "step"));
-                let icon = if open { Icon::Down } else { Icon::Right };
-                if chrome::control(
-                    ui,
-                    Some(icon),
-                    &caption,
-                    colors().muted,
-                    false,
-                    egui::FontId::proportional(12.),
-                )
-                .clicked()
-                {
-                    scroll::keep_place(ui);
-                    ui.data_mut(|d| d.insert_temp(id, !open));
-                    ui.ctx().request_repaint();
-                }
+                let caption = match work.steps.len() {
+                    0 => duration,
+                    n => format!("{} · {duration}", model::count(n, "step")),
+                };
+                details::toggle(ui, id, open, &caption);
                 let failures = work.steps.iter().filter(|(failed, _)| *failed).count();
                 if failures > 0 {
                     ui.label(label(format!("{failures} failed")).color(colors().red));
@@ -928,31 +743,25 @@ fn worked(ui: &mut Ui, entry: &Entry, dir: &std::path::Path) {
         sent(ui, entry);
     });
     if open && let Some(work) = &entry.work {
-        ScrollArea::vertical()
-            .id_salt("steps")
-            .min_scrolled_height(232.)
-            .max_height(232.)
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 1.;
-                for (n, (failed, name)) in work.steps.iter().enumerate() {
-                    let mark = if *failed { Mark::Failed } else { Mark::Done };
-                    if let Some(detail) = work.details.get(n) {
-                        ui.push_id(n, |ui| details::saved(ui, mark, name, detail, dir));
-                    } else {
-                        step_row(ui, mark, name, "", None);
-                    }
+        ui.push_id("steps", |ui| {
+            todos::show(ui, &work.todos);
+            ui.spacing_mut().item_spacing.y = 1.;
+            for (n, (failed, name)) in work.steps.iter().enumerate() {
+                let mark = if *failed { Mark::Failed } else { Mark::Done };
+                if let Some(detail) = work.details.get(n) {
+                    ui.push_id(n, |ui| details::saved(ui, mark, name, detail, dir));
+                } else {
+                    step_row(ui, mark, name, "", None, None);
                 }
-            });
+            }
+        });
     }
 }
 
 // How long the turn has run and when the provider was last heard, so a quiet
 // turn can be told from a stalled one. The flag is set after a long silence
 // with nothing running.
-pub(super) fn pulse(job: &Job, live: &crate::engine::Live) -> Option<(String, bool)> {
-    if live.finished || job.background() || !live.requests.is_empty() {
-        return None;
-    }
+pub(super) fn pulse(job: &Job, live: &crate::engine::Live) -> (String, bool) {
     let mut text = format!("Working {}", model::span(job.elapsed().as_secs()));
     let silent = live.heard.map(|at| at.elapsed().as_secs());
     match silent {
@@ -960,29 +769,54 @@ pub(super) fn pulse(job: &Job, live: &crate::engine::Live) -> Option<(String, bo
         Some(0..2) => text.push_str("  ·  last activity just now"),
         Some(secs) => text.push_str(&format!("  ·  last activity {} ago", model::span(secs))),
     }
-    let idle = !live.steps.iter().any(|step| step.open());
-    Some((text, idle && silent.is_some_and(|secs| secs >= 120)))
+    (text, live.stalled())
 }
 
-fn activity(ui: &mut Ui, live: &crate::engine::Live) -> Option<usize> {
+fn activity(ui: &mut Ui, live: &crate::engine::Live, reduce_motion: bool) -> Option<usize> {
+    let count = live.steps.len();
     let mut tapped = None;
+    // The slot exists before the first tool arrives. It never grows with
+    // step count or a switch from running to complete while folded.
+    let rows = if ui.ctx().content_rect().height() < 680. {
+        4
+    } else {
+        6
+    };
+    let height = (LIVE_ROW + 1.) * rows as f32 - 1.;
+    let key = ui.id().with("step entry");
+    let now = ui.input(|i| i.time);
+    let (previous, mut first, mut start) = ui
+        .data(|d| d.get_temp::<(usize, usize, f64)>(key))
+        .unwrap_or_default();
+    if count != previous {
+        first = previous.min(count);
+        start = now;
+        ui.data_mut(|d| d.insert_temp(key, (count, first, start)));
+    }
+    let progress = if reduce_motion {
+        1.
+    } else {
+        motion::ease_out(((now - start) / 0.16) as f32)
+    };
+    if count > first && progress < 1. {
+        ui.ctx().request_repaint();
+    }
+    let expanded = live.steps.iter().any(|s| s.shown);
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 1.;
-        let all = ui.id().with("all");
-        let hidden = if ui.data(|d| d.get_temp(all).unwrap_or(false)) {
-            0
-        } else {
-            live.steps.len().saturating_sub(8)
-        };
-        if hidden > 0 {
-            let more = format!("Show {}", model::count(hidden, "earlier step"));
-            if quiet(ui, &more).clicked() {
-                scroll::keep_place(ui);
-                ui.data_mut(|d| d.insert_temp(all, true));
-                ui.ctx().request_repaint();
-            }
+        let mut area = ScrollArea::vertical()
+            .id_salt("live steps")
+            .auto_shrink([false, false])
+            .min_scrolled_height(height)
+            .max_height(height)
+            .stick_to_bottom(!expanded);
+        let follow = key.with("follow");
+        let at_end = ui.data(|d| d.get_temp::<bool>(follow)).unwrap_or(true);
+        if count > previous && at_end && !expanded {
+            area = area.vertical_scroll_offset(count.saturating_sub(rows) as f32 * (LIVE_ROW + 1.));
         }
-        for (n, step) in live.steps.iter().enumerate().skip(hidden) {
+        let mut draw = |ui: &mut Ui, n: usize| {
+            let step = &live.steps[n];
             let mark = if step.open() {
                 Mark::Running
             } else if step.failed {
@@ -998,7 +832,17 @@ fn activity(ui: &mut Ui, live: &crate::engine::Live) -> Option<usize> {
             } else {
                 model::span(secs)
             };
-            if step_row(ui, mark, step.title(), &time, detailed.then_some(shown)).clicked() {
+            let entry = if n >= first { progress } else { 1. };
+            if step_row(
+                ui,
+                mark,
+                step.title(),
+                &time,
+                detailed.then_some(shown),
+                Some(entry),
+            )
+            .clicked()
+            {
                 tapped = Some(n);
             }
             if shown {
@@ -1006,7 +850,33 @@ fn activity(ui: &mut Ui, live: &crate::engine::Live) -> Option<usize> {
                     details::result(ui, &step.detail, &step.output, step.failed, step.open())
                 });
             }
+        };
+        // An explicit disclosure uses the transcript's own scroll surface.
+        let reveal_offset = key.with("step offset");
+        if expanded {
+            // Moving from the folded list into the outer transcript exposes
+            // all earlier rows. Keep the chosen step at the same screen Y.
+            if let Some(offset) = ui.data_mut(|d| d.remove_temp::<f32>(reveal_offset)) {
+                ui.scroll_with_delta(egui::vec2(0., -offset));
+                ui.ctx().request_discard("keep expanded step visible");
+            }
+            ui.set_min_height(height);
+            for n in 0..count {
+                draw(ui, n);
+            }
+            return;
         }
+        let output = area.show_rows(ui, LIVE_ROW, count, |ui, range| {
+            for n in range {
+                draw(ui, n);
+            }
+        });
+        if tapped.is_some() && output.state.offset.y > 0. {
+            ui.data_mut(|d| d.insert_temp(reveal_offset, output.state.offset.y));
+        }
+        let at_end =
+            output.state.offset.y + output.inner_rect.height() + 0.5 >= output.content_size.y;
+        ui.data_mut(|d| d.insert_temp(follow, at_end));
     });
     tapped
 }
@@ -1020,14 +890,22 @@ fn active_turn(
 ) {
     let p = job.route.provider();
     let live = &mut job.sides[p as usize];
-    if !live.requests.is_empty() && live.answer.is_empty() {
+    // The plan that waits for approval is shown there until then.
+    let plan = live.requests.front().and_then(|r| r.plan.as_deref());
+    let answer = plan.and_then(|plan| live.answer.strip_suffix(plan));
+    let answer = answer.unwrap_or(&live.answer);
+    if !live.requests.is_empty() && answer.is_empty() {
         return;
     }
     let details = chat::activity_expanded(ui.ctx(), session_index);
-    if !details && live.answer.is_empty() && live.summary.trim().is_empty() {
+    if !details
+        && answer.is_empty()
+        && live.summary.trim().is_empty()
+        && !exchanges::has_cli(p, live)
+    {
         return;
     }
-    ui.push_id(p, |ui| {
+    let toggled = ui.push_id(p, |ui| {
         ui.add_space(8.);
         Frame::new()
             .inner_margin(egui::Margin::symmetric(6, 0))
@@ -1035,19 +913,44 @@ fn active_turn(
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| reply_author(ui, p.name(), colors().fg, live.freehand()));
                 details::summary(ui, &live.summary, action);
-                if !live.answer.is_empty() {
+                if !answer.is_empty() {
                     ui.push_id("streaming reply", |ui| {
-                        markdown::answer(ui, &live.answer, action, !live.finished, reduce_motion);
+                        markdown::answer(ui, answer, action, !live.finished, reduce_motion);
                     });
                 }
-                // Keep the steps near the composer disclosure even for long answers.
-                if details
-                    && live.requests.is_empty()
-                    && let Some(n) = activity(ui, live)
-                {
-                    scroll::keep_place(ui);
-                    live.steps[n].shown = !live.steps[n].shown;
-                }
-            });
+                exchanges::live(ui, p, live, action);
+                // The live step list follows streamed text. Tool output stays opt-in.
+                (details && live.requests.is_empty())
+                    .then(|| {
+                        todos::show(ui, &live.todos);
+                        activity(ui, live, reduce_motion)
+                    })
+                    .flatten()
+            })
+            .inner
     });
+    if let Some(n) = toggled.inner {
+        scroll::keep_place(ui);
+        live.steps[n].shown = !live.steps[n].shown;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompts_fade_once_every_provider_they_name_is_cleared() {
+        for (author, by_claude, by_both) in [
+            ("You  ·  Claude", true, true),
+            ("You  ·  Codex", false, true),
+            ("You · Steered Claude", true, true),
+            ("You  ·  Claude + Codex", false, true),
+        ] {
+            let mut entry = Entry::output(author, "Check the totals");
+            entry.input = true;
+            assert_eq!(before_clear(&entry, 0, [1, 0]), by_claude, "{author}");
+            assert_eq!(before_clear(&entry, 0, [1, 1]), by_both, "{author}");
+        }
+    }
 }

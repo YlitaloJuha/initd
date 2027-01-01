@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stops a commit with something that looks like a key or password.
+exec python3 scripts/check-secrets.py --staged

@@ -1,3 +1,2 @@
-# Preserve the upstream JetBrains Mono distribution byte for byte.
 *.ttf binary
 OFL.txt -text whitespace=-blank-at-eol

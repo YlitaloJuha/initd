@@ -120,11 +120,108 @@ mod tests {
             "@file",
             "!run",
             "$skill",
+            "`rm`",
             "two\nlines",
             &"x".repeat(181),
         ] {
             assert_eq!(clean(raw), None);
         }
         assert_eq!(clean("  Show the diff  ").as_deref(), Some("Show the diff"));
+    }
+
+    // Answer the offer as the composer does, with the slot of an empty draft.
+    #[cfg(unix)]
+    fn offer(slot: &Target, ask: impl FnOnce(&Events)) {
+        let sink = |signal| {
+            if let Signal::OfferSuggestion(reply) = signal {
+                reply.send(slot.clone()).unwrap();
+            }
+        };
+        ask(&Events::new(&sink, &AtomicBool::new(false)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_fills_an_open_draft_with_the_reply_for_this_turn() -> Result<()> {
+        let mut pipe = Pipe::spawn(process::command(Path::new("/bin/sh")).args([
+            "-c",
+            r#"
+                read -r line
+                case "$line" in *'"expectedTurnId":"turn"'*) ;; *) exit 1 ;; esac
+                echo '{"id":9,"method":"item/tool/call","params":{}}'
+                echo '{"id":8,"result":{"sourceTurnId":"turn","text":"Another request"}}'
+                echo '{"id":9,"result":{"sourceTurnId":"old","text":"Another turn"}}'
+                echo '{"id":9,"result":{"sourceTurnId":"turn","text":" Show the diff "}}'
+            "#,
+        ]))?;
+        let draft = std::sync::Arc::new(std::sync::OnceLock::new());
+        let slot = std::sync::Arc::downgrade(&draft);
+        offer(&slot, |events| codex(&mut pipe, events, "root", "turn", 9));
+        assert_eq!(draft.get().map(String::as_str), Some("Show the diff"));
+
+        // Typing drops the slot. A request then would only spend tokens.
+        let mut pipe = Pipe::spawn(&mut process::command(Path::new("/bin/cat")))?;
+        drop(draft);
+        offer(&slot, |events| codex(&mut pipe, events, "root", "turn", 9));
+        pipe.close();
+        let nothing_sent = pipe.next(None, || false).unwrap_err();
+        assert!(nothing_sent.is::<process::Closed>());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_asks_a_tool_free_copy_only_without_a_suggestion_of_its_own() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        let asked = dir.path().join("asked");
+        let mut turn = super::super::tests::sample_turn(Provider::Claude);
+        turn.exe = dir.path().join("claude");
+        turn.folders = vec![dir.path().into()];
+        turn.profile.model = "haiku".into();
+        std::fs::write(
+            &turn.exe,
+            r#"#!/bin/sh
+echo "$*" > asked
+read -r _
+echo '{"type":"system","subtype":"init"}'
+echo '{"type":"result","subtype":"success","is_error":true,"result":"Credit balance is too low"}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"Run the tests"}'
+"#,
+        )?;
+        std::fs::set_permissions(&turn.exe, std::fs::Permissions::from_mode(0o700))?;
+        let session = "0b7c5a52-3f0f-4c56-9a53-6f1f5e2f7a10";
+        for (own, expected) in [
+            (
+                r#"{"type":"prompt_suggestion","suggestion":"Show the diff"}"#,
+                "Show the diff",
+            ),
+            ("", "Run the tests"),
+        ] {
+            let mut pipe = Pipe::spawn(process::command(Path::new("/usr/bin/printf")).args([
+                "%s\n",
+                r#"{"type":"system","subtype":"status"}"#,
+                own,
+            ]))?;
+            let draft = std::sync::Arc::new(std::sync::OnceLock::new());
+            let slot = std::sync::Arc::downgrade(&draft);
+            offer(&slot, |events| {
+                claude(&mut pipe, events, &turn, Some(session));
+            });
+            assert_eq!(draft.get().map(String::as_str), Some(expected));
+            assert_eq!(asked.exists(), own.is_empty());
+        }
+        let args = std::fs::read_to_string(asked)?;
+        for arg in [
+            "--tools  --",
+            "--restricted",
+            "--strict-mcp-config",
+            "--no-session-persistence",
+            &format!("--resume {session} --fork-session"),
+            "--model haiku",
+        ] {
+            assert!(args.contains(arg), "{arg}");
+        }
+        Ok(())
     }
 }

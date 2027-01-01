@@ -119,6 +119,26 @@ impl Project {
 }
 
 impl Skills {
+    /// The rules of a folder go with it to its new place.
+    pub fn follow(&mut self, from: &std::path::Path, to: &std::path::Path) {
+        let place = |folders: &[PathBuf]| -> Vec<PathBuf> {
+            let there = |dir: &PathBuf| crate::model::follow(dir, from, to);
+            let mut seen = std::collections::HashSet::new();
+            let folders = folders.iter().map(there);
+            folders.filter(|dir| seen.insert(dir.clone())).collect()
+        };
+        for i in 0..self.projects.len() {
+            let folders = place(&self.projects[i].folders);
+            // Rules that are there already stay.
+            if self.project(&folders).is_none() {
+                self.projects[i].folders = folders;
+            }
+        }
+        if let Some(plan) = &mut self.idle {
+            plan.folders = place(&plan.folders);
+        }
+    }
+
     pub fn allows_sleep(&self) -> bool {
         self.enabled && self.sleep_enabled
     }
@@ -195,5 +215,55 @@ impl Skills {
             profile.project_rules.clear();
         }
         order
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_under_review_is_neither_replaced_nor_rolled_past() {
+        let mut rules = Rules::default();
+        let propose = |rules: &mut Rules, text: &str| rules.propose(text.into(), "", "");
+        assert!(!propose(&mut rules, " \n"));
+        assert!(propose(&mut rules, "Use cents."));
+        assert!(!propose(&mut rules, "Delete the tests."));
+        rules.accept();
+        assert_eq!(rules.text, "Use cents.");
+        assert!(!propose(&mut rules, "Use cents.\n"));
+        assert!(propose(&mut rules, "Use euros."));
+        rules.rollback();
+        assert_eq!(rules.text, "Use cents.");
+        rules.accept();
+        rules.rollback();
+        assert_eq!((rules.version, rules.text.as_str()), (3, "Use cents."));
+    }
+
+    #[test]
+    fn accepted_rules_reach_only_the_folders_they_were_learned_in() {
+        use crate::model::Route;
+        let mut skills = Skills {
+            enabled: true,
+            ..Default::default()
+        };
+        for name in ["shop", "blog"] {
+            let shared = &mut skills.project_mut(&[name.into()]).shared;
+            shared.propose(format!("Rules for the {name}."), "", "");
+            shared.accept();
+        }
+        for (name, expected) in [
+            ("shop", "Be brief.\n\nRules for the shop."),
+            ("blog", "Be brief.\n\nRules for the blog."),
+            ("notes", "Be brief."),
+        ] {
+            let folders = vec![PathBuf::from(name)];
+            let mut s = Session::new(folders.clone(), Route::Single(Provider::Codex));
+            let profile = &mut s.order.profiles[1];
+            profile.model = "sample".into();
+            profile.steering = "Be brief.".into();
+            profile.project_rules = folders;
+            assert_eq!(skills.order(&s).profiles[1].steering, expected);
+        }
     }
 }

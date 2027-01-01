@@ -1,4 +1,4 @@
-import { useState, type ComponentType } from 'react'
+import { useLayoutEffect, useSyncExternalStore, type ComponentType } from 'react'
 import { Frame } from './Frame'
 import Paper from './variants/Paper'
 import Desk from './variants/Desk'
@@ -344,26 +344,45 @@ const rounds = [
   },
 ]
 
+function listenToHash(change: () => void) {
+  window.addEventListener('hashchange', change)
+  return () => window.removeEventListener('hashchange', change)
+}
+
+function roundId(label: string) {
+  return label.toLowerCase().replace(' ', '-')
+}
+
+function currentRound() {
+  const id = window.location.hash.slice(1)
+  return rounds.find(round => roundId(round.label) === id || round.samples.some(s => s.id === id)) ?? rounds[0]
+}
+
 export default function App() {
-  const [r, setR] = useState(0)
-  const { samples, title, intro } = rounds[r]
+  const round = useSyncExternalStore(listenToHash, currentRound)
+  const { samples, title, intro } = round
+  // An anchor in a different round only exists after React has mounted it.
+  useLayoutEffect(() => {
+    document.getElementById(window.location.hash.slice(1))?.scrollIntoView({ behavior: 'instant' })
+  }, [round])
   return (
     <div className="min-h-screen bg-[#e7e5e0] font-sans text-[#1c1b19]">
       <header className="sticky top-0 z-10 border-b border-black/10 bg-[#e7e5e0]/90 backdrop-blur">
-        <div className="mx-auto flex max-w-[1360px] items-center gap-6 px-8 py-3">
+        <div className="mx-auto flex max-w-[1360px] flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3 sm:px-8">
           <span className="font-mono text-[14px] font-semibold">initd</span>
-          <div className="flex rounded-full bg-black/5 p-0.5">
-            {rounds.map((x, i) => (
-              <button
+          <div className="flex min-w-0 overflow-x-auto rounded-full bg-black/5 p-0.5 whitespace-nowrap">
+            {rounds.map(x => (
+              <a
                 key={x.label}
-                onClick={() => setR(i)}
-                className={`rounded-full px-3 py-1 text-[13px] ${i === r ? 'bg-white font-medium shadow-sm' : 'text-black/50'}`}
+                href={`#${roundId(x.label)}`}
+                aria-current={x === round ? 'page' : undefined}
+                className={`rounded-full px-3 py-1 text-[13px] ${x === round ? 'bg-white font-medium shadow-sm' : 'text-black/50'}`}
               >
                 {x.label}
-              </button>
+              </a>
             ))}
           </div>
-          <nav className="ml-auto flex gap-1">
+          <nav className="flex min-w-0 gap-1 overflow-x-auto whitespace-nowrap xl:ml-auto">
             {samples.map((s) => (
               <a key={s.id} href={`#${s.id}`} className="rounded-full px-3 py-1 text-[13px] text-black/60 hover:bg-black/5 hover:text-black">
                 <span className="mr-1.5 font-mono text-[11px] text-black/40">{s.id}</span>
@@ -374,7 +393,7 @@ export default function App() {
         </div>
       </header>
 
-      <div className="mx-auto max-w-[1360px] px-8 pb-24">
+      <div id={roundId(round.label)} className="mx-auto max-w-[1360px] scroll-mt-32 px-4 pb-24 sm:px-8">
         <div className="max-w-[640px] py-14">
           <h1 className="text-[34px] font-semibold leading-tight tracking-[-0.02em]">{title}</h1>
           <p className="mt-3 text-[16px] leading-relaxed text-black/60">{intro}</p>
@@ -382,7 +401,7 @@ export default function App() {
 
         <div className="space-y-24">
           {samples.map(({ View, ...s }) => (
-            <section key={s.id} id={s.id} className="scroll-mt-20">
+            <section key={s.id} id={s.id} className="scroll-mt-32">
               <div className="mb-6 grid grid-cols-1 gap-6 lg:grid-cols-[1.2fr_1fr_1fr_auto]">
                 <div>
                   <div className="flex items-baseline gap-3">

@@ -26,6 +26,8 @@ jobs:
           persist-credentials: false
       - run: |
           python3 scripts/check-publication.py
+          python3 scripts/test-publication.py
+          node --test scripts/test-theme.mjs
           rustup component add clippy rustfmt
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
           sh scripts/check-rust.sh --previews --benchmark
@@ -61,7 +63,13 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           cargo test --locked
           if ($LASTEXITCODE) { exit 1 }
-          cargo test --locked --lib -- --ignored native_webview_loopback powershell_round_trip
+      - name: Timed move, WebView2 and PowerShell
+        shell: bash
+        run: |
+          sh scripts/run-ignored.sh workspace::loose::tests::many_small_files_move_quickly
+          sh scripts/run-ignored.sh ui::webview::win32::tests::native_webview_loopback \
+            ui::webview::win32::tests::native_html_preview_renders_css_and_blocks_page_scripts \
+            ui::terminal::tests::powershell_round_trip
       - name: Build and exercise isolated installer
         run: |
           $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"

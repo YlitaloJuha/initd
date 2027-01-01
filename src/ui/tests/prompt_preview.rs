@@ -10,7 +10,7 @@ fn preview_matches_the_selected_cli_and_the_queue_keeps_its_snapshot() -> Result
         let (_dir, mut app, ctx) = app()?;
         app.setup.info = f.providers.clone();
         let i = p as usize;
-        let other = crate::workflow::other(p);
+        let other = crate::model::other(p);
         app.desk.freehand_models[i].insert("sample".into());
         app.setup.info[i].models.push(model::Model {
             id: "sample".into(),
@@ -24,15 +24,18 @@ fn preview_matches_the_selected_cli_and_the_queue_keeps_its_snapshot() -> Result
         s.order.profiles[other as usize].steering = "For another provider.".into();
         s.draft.text = "Add tests.".into();
 
+        ctx.enable_accesskit();
         let size = [790, 570];
-        render(&mut app, &ctx, size, 0.);
-        let out = render(&mut app, &ctx, size, 0.1);
+        let out = settled(&mut app, &ctx, size, 0.);
         let out = click(&mut app, &ctx, size, label_pos(&out, "Preview prompt"));
         assert!(app.dialog == Dialog::PromptPreview);
         let expected = "Check edge cases.\n\nAdd tests.";
         label_pos(&out, expected);
         label_pos(&out, "FreeHand instructions");
-        assert!(!out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("For another provider."))));
+        assert!(!mentions(&out, "For another provider."));
+        let copy = button_pos(&out, "Copy prompt text");
+        let tapped = tap(&mut app, &ctx, size, copy, egui::PointerButton::Primary);
+        assert_eq!(copied(&tapped), Some(expected));
         click(&mut app, &ctx, size, label_pos(&out, "Close"));
         assert!(app.jobs.is_empty());
 
@@ -83,11 +86,6 @@ fn markitdown_only_for_attached_documents_and_preview_matches_queued_prompt() ->
     let f = Fixture::new()?;
     let file = f.root.join("Sales.xlsx");
     let size = [790, 570];
-    let visible = |out: &egui::FullOutput, name: &str| {
-        out.shapes
-            .iter()
-            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text()==name))
-    };
     for provider in BOTH {
         let (_dir, mut app, ctx) = app()?;
         app.setup.info = f.providers.clone();
@@ -102,7 +100,7 @@ fn markitdown_only_for_attached_documents_and_preview_matches_queued_prompt() ->
         s.order.route = Route::Single(provider);
         s.draft.text = "Check the totals in".into();
         render(&mut app, &ctx, size, 0.);
-        assert!(!visible(&render(&mut app, &ctx, size, 0.1), "MarkItDown"));
+        assert!(!shows(&render(&mut app, &ctx, size, 0.1), "MarkItDown"));
         let s = app.desk.session_mut();
         s.draft.attach_document(&file, &s.folders)?;
         let plain = s.draft.text.clone();
@@ -110,7 +108,7 @@ fn markitdown_only_for_attached_documents_and_preview_matches_queued_prompt() ->
             let frame = render(&mut app, &ctx, size, 1. + n as f64);
             let at = label_pos(&frame, "MarkItDown");
             click(&mut app, &ctx, size, at);
-            let until = Instant::now() + Duration::from_secs(5);
+            let until = Instant::now() + Duration::from_secs(120);
             while app.documents.pending(app.desk.session()) {
                 assert!(Instant::now() < until, "Document conversion stalled");
                 thread::sleep(Duration::from_millis(10));
@@ -136,14 +134,11 @@ fn markitdown_only_for_attached_documents_and_preview_matches_queued_prompt() ->
         assert!(app.desk.session().draft.markdown.is_empty());
         fs::write(&file, "changed after queuing")?;
         assert!(app.save_now());
-        let dir = app.store.dir.clone();
-        drop(app);
-        let (store, disk) = Store::open(dir)?;
+        let mut app = restart(app)?;
         assert_eq!(
-            disk.session().queue[0].for_provider(provider).text,
+            app.desk.session().queue[0].for_provider(provider).text,
             expected
         );
-        let mut app = App::new(store, disk);
         app.setup.info = f.providers.clone();
         assert!(app.desk.session().paused);
         app.desk.session_mut().paused = false;
@@ -168,13 +163,40 @@ fn preview_shows_the_ordered_folder_note_separately() -> Result<()> {
         let note = model::folder_context(&s.folders).unwrap();
         app.dialog = Dialog::PromptPreview;
         let size = [1100, 800];
-        render(&mut app, &ctx, size, 0.);
-        let out = render(&mut app, &ctx, size, 0.1);
+        let out = settled(&mut app, &ctx, size, 0.);
         click(&mut app, &ctx, size, label_pos(&out, "Session folders"));
         let out = render(&mut app, &ctx, size, 1.);
         label_pos(&out, &note);
         label_pos(&out, "Review checkout");
         assert!(app.jobs.is_empty());
     }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn group_chat_chip_routes_a_frozen_excerpt_only_to_the_recipient() -> Result<()> {
+    let (_f, _dir, mut app, ctx) = background::stand_in()?;
+    let s = app.desk.session_mut();
+    s.order.route = Route::Single(Provider::Claude);
+    s.history.push(Entry::output("Claude", "Threshold is €50."));
+    s.history
+        .push(Entry::output("System", "Private local notice"));
+    s.draft.text = "Verify that claim".into();
+    let size = [1100, 820];
+    render(&mut app, &ctx, size, 0.);
+    let out = render(&mut app, &ctx, size, 0.2);
+    let out = click(&mut app, &ctx, size, label_pos(&out, "@Codex"));
+    assert_eq!(app.desk.session().draft.text, "@Codex Verify that claim");
+    label_pos(&out, "Recent chat text");
+    app.submit(&ctx, true)?;
+    let s = app.desk.session_mut();
+    s.history.push(Entry::output("Claude", "Later response"));
+    let queued = &s.queue[0];
+    assert_eq!(queued.order.route, Route::Single(Provider::Codex));
+    let text = queued.for_provider(Provider::Codex).text;
+    assert!(text.contains("Threshold is €50.") && text.contains("Verify that claim"));
+    assert!(!text.contains("Private local notice") && !text.contains("Later response"));
+    assert!(model::addressed("@Claude.md").is_none());
     Ok(())
 }

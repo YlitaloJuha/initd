@@ -1,30 +1,48 @@
 mod about;
 mod agents;
+mod alerts;
 mod art;
 mod chat;
 mod chrome;
+mod closing;
 mod code;
 mod palette;
 mod trees;
-mod workflows;
 use art::{Flick, Icon};
+use motion::dots::{self, Sign};
+use motion::tooltip::{self, Tip};
 mod automation;
+mod awake;
+mod caret;
 mod dialogs;
 #[cfg(any(windows, target_os = "macos"))]
 mod dock;
 mod documents;
 mod editor;
+mod find;
 mod hints;
 mod history;
+mod info;
+mod loose;
 mod mascot;
+mod motion;
+mod notices;
 mod onboarding;
 use hints::KeyHint;
 mod paint;
 mod panels;
+mod plugins;
 mod preferences;
+mod progress;
 mod prompt_preview;
+mod provider_status;
+mod providers;
+mod rank;
+mod rows;
 mod session_labels;
 mod session_tabs;
+mod settings;
+mod sheet;
 mod skillopt;
 mod stacks;
 mod stats;
@@ -37,6 +55,11 @@ mod theme;
 mod transcript;
 #[cfg(any(windows, target_os = "macos"))]
 mod webview;
+pub(crate) use notices::Notices;
+#[cfg(all(target_os = "macos", debug_assertions))]
+pub(crate) use webview::check_webview;
+#[cfg(target_os = "macos")]
+pub(crate) use webview::{add_edit_menu, deliver_control_tab};
 
 use crate::{
     engine::{Job, Prepared},
@@ -44,7 +67,8 @@ use crate::{
     model::{self, BOTH, Command, Draft, Entry, Pending, Provider, Route, Schedule},
     news, process,
     provider::{self, Installation},
-    store::{Desk, Store},
+    store::{Desk, Notify, Store},
+    text,
     workspace::{self, Document, Page, Workspace},
 };
 use anyhow::{Context as _, Result, bail, ensure};
@@ -79,12 +103,45 @@ enum Message {
     GitLines(usize, u64, PathBuf, workspace::LineChanges),
     Listed(usize, u64, PathBuf, Reply<Vec<workspace::Node>>),
     Github(Reply<Page>),
-    Cloned(usize, Reply<PathBuf>),
+    Cloned(Reply<PathBuf>),
     ImageSaved(usize, usize, Reply<PathBuf>),
-    Loaded(usize, Reply<Document>, Option<crate::locations::Location>),
+    Loaded(
+        usize,
+        u64,
+        Reply<Document>,
+        Option<crate::locations::Location>,
+    ),
     Saved(usize, PathBuf, Reply<Document>),
-    UpdatedDocs(usize, u64, Vec<(PathBuf, Reply<Document>)>),
+    UpdatedDocs(usize, u64, Vec<editor::files::Reload>),
     Texture(PathBuf, bool, Reply<image::RgbaImage>),
+    /// Where the lines of comments are, just before they are sent.
+    Looked(Vec<crate::review::Found>, Vec<String>),
+    Committed(workspace::commit::Order, Reply<workspace::commit::Done>),
+    Pushed(Box<workspace::push::Order>, Reply<workspace::push::Done>),
+    /// Whether an earlier push is on the server now, and whether that was the last look.
+    Landed(
+        PathBuf,
+        Box<workspace::push::Plan>,
+        workspace::push::There,
+        bool,
+    ),
+    Requested(
+        PathBuf,
+        Box<workspace::host::Order>,
+        Reply<workspace::host::Done>,
+    ),
+    Restored(String, bool, Reply<workspace::turns::Outcome>),
+    /// The files of a temporary folder have a place of their own, or stayed.
+    /// The temporary folder, then the new one and what had to stay behind.
+    Kept(PathBuf, Reply<(PathBuf, crate::workspace::loose::Left)>),
+    Plugins(Provider, plugins::Event),
+    /// How the folders and files of a chat look now, and when to look again.
+    Glanced(
+        String,
+        Vec<PathBuf>,
+        Box<workspace::glance::Glance>,
+        Duration,
+    ),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -98,21 +155,33 @@ enum Dialog {
     Worktrees,
     None,
     EditSession(usize),
+    #[cfg(any(windows, target_os = "macos"))]
+    DiscardNote(u64),
+    #[cfg(any(windows, target_os = "macos"))]
+    ProjectCommands,
+    /// Worktrees that a saved command can set up, and whether to stop asking.
+    #[cfg(any(windows, target_os = "macos"))]
+    SetUp(Vec<PathBuf>, bool),
     SessionTemplates,
     Palette,
     Code,
     Macro(Provider, String),
     PromptPreview,
     Appearance,
+    Chat,
+    Notifications,
     Learning,
+    Plugins,
     About,
     Stack,
     Setup,
     Connect(Provider),
     Stats,
     Commit,
+    Review,
+    Push,
+    Reply,
     Schedule,
-    Updates,
     GitHub,
     NewFile {
         folder: PathBuf,
@@ -122,10 +191,24 @@ enum Dialog {
     },
     Help,
     Terminal(String),
-    Update(Provider),
     Unsafe(Provider, String),
     Closing,
     Remove(usize),
+}
+impl Dialog {
+    /// Whether it is one of the pages in the settings window.
+    fn settings(&self) -> bool {
+        matches!(
+            self,
+            Self::Appearance
+                | Self::Chat
+                | Self::Notifications
+                | Self::Setup
+                | Self::Plugins
+                | Self::Learning
+                | Self::About
+        )
+    }
 }
 #[derive(Default)]
 struct GithubView {
@@ -154,12 +237,21 @@ struct Setup {
     connections: [onboarding::Connection; 2],
     checking: [bool; 2],
     updating: [bool; 2],
+    confirm_update: Option<Provider>,
+    update_result: [Option<Reply<String>>; 2],
+    /// The version before an update that is not looked at yet.
+    replaced: [Option<String>; 2],
     next_poll: Instant,
     feed_busy: [bool; 2],
     versions: [VersionCheck; 2],
     updates_note: [String; 2],
+    jump_to_updates: bool,
     pins_only: bool,
     desktop_only: bool,
+    /// The release that is open in the list, by its address and title.
+    release: Option<(String, String)>,
+    /// Reads the latest versions. Tests stay offline.
+    latest: fn(Provider, &Path, bool) -> Result<Option<news::Channels>>,
 }
 impl Setup {
     // The CLI binary can stay unchanged when the provider rejects a cached
@@ -180,17 +272,35 @@ impl Default for Setup {
             connections: Default::default(),
             checking: [false; 2],
             updating: [false; 2],
+            confirm_update: None,
+            update_result: Default::default(),
+            replaced: Default::default(),
             next_poll: Instant::now(),
             feed_busy: [false; 2],
             versions: Default::default(),
             updates_note: Default::default(),
+            jump_to_updates: false,
             pins_only: false,
             desktop_only: false,
+            release: None,
+            latest: if cfg!(test) {
+                |_, _, _| anyhow::bail!("Tests do not ask npm")
+            } else {
+                news::versions
+            },
         }
     }
 }
+// Only track successful opens in this session, never persist browsing history.
+fn remember_file(files: &mut Vec<PathBuf>, path: &Path) {
+    files.retain(|p| p != path);
+    files.insert(0, path.to_owned());
+    files.truncate(3);
+}
+
 #[derive(Default)]
 struct Explorer {
+    recent_files: Vec<PathBuf>,
     code: code::View,
     #[cfg(any(windows, target_os = "macos"))]
     parked: Option<dock::Dock>,
@@ -198,8 +308,16 @@ struct Explorer {
     repo: usize,
     loading: bool,
     pending: HashSet<PathBuf>,
+    /// Folders whose list is from before the last refresh. It stays until the new one is there.
+    relist: HashSet<PathBuf>,
+    /// Folders that could not be read, until the next refresh.
+    unread: HashSet<PathBuf>,
+    /// Files that a reply just made or changed. The next refresh lights them up.
+    touched: Vec<PathBuf>,
+    flash: motion::Flash,
     generation: u64,
     docs: Vec<Document>,
+    opens: editor::files::Opens,
     active: Option<usize>,
     jump: Option<crate::locations::Location>,
     close_dirty: Option<usize>,
@@ -209,6 +327,49 @@ struct Explorer {
     git_lines: HashMap<PathBuf, workspace::LineChanges>,
     line: (usize, usize),
     wrap: Option<bool>,
+    find: Option<editor::Find>,
+    trail: editor::Trail,
+}
+impl Explorer {
+    /// The files of a folder are in another one now. What is open stays open, with its edits.
+    fn follow(&mut self, from: &Path, to: &Path) {
+        let there = |path: &Path| model::follow(path, from, to);
+        for doc in &mut self.docs {
+            doc.path = there(&doc.path);
+        }
+        for path in &mut self.recent_files {
+            *path = there(path);
+        }
+        self.pages = (self.pages.drain())
+            .map(|(path, pages)| (there(&path), pages))
+            .collect();
+        self.stale = self.stale.drain().map(|path| there(&path)).collect();
+        self.trail.follow(there);
+    }
+    /// Close files in folders that left the session, keeping the active one if it stays.
+    fn forget_folders(&mut self, gone: impl Fn(&Path) -> bool) {
+        let active = self
+            .active
+            .and_then(|i| self.docs.get(i))
+            .map(|d| d.path.clone());
+        if active.as_deref().is_some_and(&gone) {
+            self.find = None;
+        }
+        self.docs.retain(|d| !gone(&d.path));
+        self.active = self
+            .docs
+            .iter()
+            .position(|d| Some(&d.path) == active.as_ref())
+            .or_else(|| self.docs.len().checked_sub(1));
+        self.close_dirty = None;
+        self.opens.cancel();
+        self.recent_files.retain(|path| !gone(path));
+        self.jump = self.jump.take().filter(|to| !gone(&to.path));
+        self.stale.retain(|path| !gone(path));
+        self.pages.retain(|path, _| !gone(path));
+        self.workspace = Workspace::default();
+        self.repo = 0;
+    }
 }
 #[derive(Default)]
 struct ScheduleForm {
@@ -228,18 +389,32 @@ pub struct App {
     trees: trees::Manager,
     #[cfg(any(windows, target_os = "macos"))]
     dock: dock::Dock,
+    #[cfg(any(windows, target_os = "macos"))]
+    html: Option<transcript::html::Inline>,
     store: Store,
     desk: Desk,
     tx: Sender<Message>,
     rx: Receiver<Message>,
-    workflows: HashMap<usize, workflows::Board>,
     jobs: HashMap<usize, Job>,
     background_jobs: HashMap<(usize, Provider), Job>,
     setup: Setup,
+    /// The file list started before the window, for the first scan to use.
+    pub(crate) files: Option<workspace::Ahead>,
     palette: palette::Palette,
     stats: stats::View,
     commits: history::View,
     commit: Option<history::Inspection>,
+    review: Option<history::Review>,
+    past: Option<history::Past>,
+    /// The repositories where files of a reply are being put back.
+    undoing: Option<Vec<PathBuf>>,
+    drafts: HashMap<PathBuf, history::Draft>,
+    outbox: history::Outbox,
+    pushes: HashMap<PathBuf, history::Push>,
+    /// The checkout in the Push view.
+    pushing: Option<PathBuf>,
+    /// The tools of Git hosts. None looks for them when they are needed.
+    tools: Option<workspace::host::Tools>,
     explorer: HashMap<usize, Explorer>,
     tab: Tab,
     sidebar: bool,
@@ -247,28 +422,55 @@ pub struct App {
     schedule: ScheduleForm,
     macro_form: MacroForm,
     learning: skillopt::Learning,
+    plugins: plugins::View,
+    sheet: sheet::Sheet,
+    /// What the sheet shows, unless it is a plugin.
+    page: Option<settings::Page>,
+    info: info::Info,
+    /// Both folders stay busy until the move result reaches the UI.
+    keeping: Option<loose::Moving>,
+    #[cfg(any(windows, target_os = "macos"))]
+    places: loose::Places,
     session_editor: session_labels::Editor,
     dialog: Dialog,
     documents: documents::Documents,
     paint: paint::Images,
+    markdown_images: editor::Images,
     stacks: stacks::Stacks,
-    theme_editor: preferences::ThemeEditor,
+    chat_find: Option<transcript::Find>,
     notice: String,
+    told: progress::Told,
     /// Where the main chat's composer was drawn this frame, for the notice
     /// popover. Empty while the composer is hidden.
     composer_area: Option<egui::Rect>,
     save_at: Option<Instant>,
     tick: i64,
+    awake: awake::Awake,
+    /// Made before the window, so that a click cannot come too early.
+    pub(crate) notices: Notices,
     ready_to_close: bool,
     show_history: HashMap<usize, usize>,
     focus_prompt: bool,
+    focus_request: bool,
+    /// The request the keyboard is in, by session, provider and request id.
+    asking: Option<(usize, Provider, u64)>,
+    /// When a request that went away gave the keyboard back.
+    returned: Option<Instant>,
+    /// A link chosen in a plan that waits for approval.
+    plan_link: Option<transcript::Action>,
     dialog_return_focus: Option<egui::Id>,
+    /// Closed session tabs, and files with their session. The last goes first.
+    closed: Vec<(usize, Option<PathBuf>)>,
+    /// A press of the mouse button for back, or else forward, and its place.
+    side_button: Option<(bool, egui::Pos2)>,
+    /// The pointer is on a tab, where a drag must not move the window.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    on_tab: bool,
     suggestions: suggest::Suggestions,
     hide_editor: bool,
     hide_chat: bool,
     checking_initd: bool,
     initd_check_failed: bool,
-    expand_settings: bool,
 }
 impl App {
     pub fn new(store: Store, mut desk: Desk) -> Self {
@@ -282,16 +484,26 @@ impl App {
         desk.appearance.code_size = desk.appearance.code_size.clamp(10, 22);
         desk.appearance.width = desk.appearance.width.clamp(640, 1160);
         desk.appearance.glow = desk.appearance.glow.min(140);
-        if desk.appearance.theme >= theme::PRESETS.len() + desk.themes.len() {
+        // Settled once. The alert has its own switch from then on.
+        let notify = if desk.appearance.alerts {
+            Notify::Away
+        } else {
+            Notify::Never
+        };
+        desk.appearance.notify_done.get_or_insert(notify);
+        desk.appearance.notify_asks.get_or_insert(notify);
+        if desk.appearance.theme != theme::JETBRAINS_GREY
+            && desk.appearance.theme >= theme::PRESETS.len() + desk.themes.len()
+        {
             desk.appearance.theme = 0;
         }
         let (tx, rx) = mpsc::channel();
-        let workflows = workflows::restore(&store, &desk);
         Self {
             trees: trees::Manager::load(&store.dir),
-            workflows,
             #[cfg(any(windows, target_os = "macos"))]
             dock: dock::Dock::for_session(desk.active),
+            #[cfg(any(windows, target_os = "macos"))]
+            html: None,
             store,
             desk,
             tx,
@@ -299,10 +511,19 @@ impl App {
             jobs: HashMap::new(),
             background_jobs: HashMap::new(),
             setup: Setup::default(),
+            files: None,
             palette: Default::default(),
             stats: Default::default(),
             commits: Default::default(),
             commit: None,
+            review: None,
+            past: None,
+            undoing: None,
+            drafts: Default::default(),
+            outbox: Default::default(),
+            pushes: Default::default(),
+            pushing: None,
+            tools: None,
             explorer: HashMap::new(),
             tab: Tab::Files,
             sidebar: true,
@@ -312,27 +533,44 @@ impl App {
             },
             macro_form: Default::default(),
             learning: Default::default(),
+            plugins: Default::default(),
+            sheet: Default::default(),
+            page: None,
+            keeping: None,
+            info: Default::default(),
             schedule: ScheduleForm::default(),
             session_editor: Default::default(),
             dialog: Dialog::None,
             documents: Default::default(),
             paint: Default::default(),
+            markdown_images: Default::default(),
             stacks: Default::default(),
-            theme_editor: Default::default(),
+            chat_find: None,
             notice: String::new(),
+            told: Default::default(),
+            #[cfg(any(windows, target_os = "macos"))]
+            places: Default::default(),
             composer_area: None,
             save_at: None,
             tick: 0,
+            awake: Default::default(),
+            notices: Default::default(),
             ready_to_close: false,
             show_history: HashMap::new(),
             focus_prompt: false,
+            focus_request: false,
+            asking: None,
+            returned: None,
+            plan_link: None,
             dialog_return_focus: None,
+            closed: vec![],
+            side_button: None,
+            on_tab: false,
             suggestions: Default::default(),
             hide_editor: false,
             hide_chat: false,
             checking_initd: false,
             initd_check_failed: false,
-            expand_settings: false,
         }
     }
     fn background(&self, ctx: &Context, work: impl FnOnce() -> Message + Send + 'static) {
@@ -344,55 +582,66 @@ impl App {
         });
     }
     fn changed(&mut self, ctx: &Context) {
-        self.save_at
-            .get_or_insert_with(|| Instant::now() + Duration::from_millis(650));
+        let due = Instant::now() + Duration::from_millis(650);
+        self.save_at = Some(self.save_at.map_or(due, |t| t.min(due)));
         ctx.request_repaint_after(Duration::from_millis(700));
     }
-    fn save_due(&mut self, _ctx: &Context, _closing: bool) -> Option<bool> {
-        #[cfg(target_os = "macos")]
-        if !_closing && !self.learning.unsaved_disable {
-            if self.store.autosave_busy() {
-                // Leave any due timer armed. Snapshot the latest edits once
-                // the worker finishes, without building a queue of copies.
-                _ctx.request_repaint_after(Duration::from_millis(16));
-                return None;
-            }
-            if let Err(e) = self.store.finish_autosave() {
-                self.notice = format!("Could not save session · {e:#}");
-            }
-            if self.save_at.is_some_and(|t| Instant::now() >= t) {
-                match self.store.start_autosave(&self.desk) {
-                    Ok(true) => {
-                        self.save_at = None;
-                        _ctx.request_repaint_after(Duration::from_millis(16));
-                        return None;
-                    }
-                    Ok(false) => return Some(self.save_now()),
-                    Err(e) => {
-                        self.save_at = None;
-                        self.notice = format!("Could not save session · {e:#}");
-                        return Some(false);
-                    }
-                }
-            }
-            return None;
-        }
-        self.save_at
-            .is_some_and(|t| Instant::now() >= t)
-            .then(|| self.save_now())
+    /// Save in the background, as soon as any earlier save has ended.
+    fn save_soon(&mut self, ctx: &Context) {
+        self.save_at = Some(Instant::now());
+        ctx.request_repaint();
     }
+    /// Start a save that is due. Edits during a save wait for it and then go
+    /// together, so there is never more than one copy on its way. A slider
+    /// saves once, when it is let go.
+    fn save_due(&mut self, ctx: &Context) {
+        if self.save_at.is_some_and(|t| Instant::now() >= t)
+            && !self.store.saving()
+            && !motion::slider::held(ctx)
+        {
+            self.start_save(ctx);
+        }
+    }
+    fn start_save(&mut self, ctx: &Context) {
+        self.save_at = None;
+        let ctx = ctx.clone();
+        if let Err(e) = (self.store).start(&mut self.desk, move || ctx.request_repaint()) {
+            self.report_save(Err(e));
+        }
+    }
+    /// Take in the result of a save in the background, if it has ended.
+    fn poll_save(&mut self, ctx: &Context) {
+        if let Some(result) = self.store.poll(&mut self.desk)
+            && !self.report_save(result)
+            && !self.jobs.is_empty()
+        {
+            // A running turn can be silent for long after it named its conversation.
+            let wait = Duration::from_secs(5);
+            self.save_at.get_or_insert_with(|| Instant::now() + wait);
+            ctx.request_repaint_after(wait);
+        }
+    }
+    /// Save and wait for it, before something that relies on it.
     fn save_now(&mut self) -> bool {
         self.save_at = None;
-        match self.store.save(&mut self.desk) {
-            Ok(()) => {
-                self.learning.unsaved_disable = false;
-                true
-            }
-            Err(e) => {
-                self.notice = format!("Could not save session · {e:#}");
-                false
-            }
+        let result = self.store.save(&mut self.desk);
+        self.report_save(result)
+    }
+    /// The last save before the window closes, with the sites closed to agents.
+    fn save_to_close(&mut self) -> bool {
+        #[cfg(any(windows, target_os = "macos"))]
+        if let Err(e) = crate::shared::save_again(true) {
+            self.notice = format!("{e:#}");
+            return false;
         }
+        self.save_now()
+    }
+    fn report_save(&mut self, result: Result<()>) -> bool {
+        match &result {
+            Ok(()) => self.learning.unsaved_disable = false,
+            Err(e) => self.notice = format!("Could not save session · {e:#}"),
+        }
+        result.is_ok()
     }
     fn inspect(&mut self, p: Provider, force: bool, ctx: &Context) {
         let i = p as usize;
@@ -433,11 +682,9 @@ impl App {
         // Only reuse an ETag when this session received its matching data.
         let cached = matches!(self.setup.versions[i], VersionCheck::Checked(_));
         self.setup.versions[i] = VersionCheck::Checking;
+        let latest = self.setup.latest;
         self.background(ctx, move || {
-            Message::Versions(
-                p,
-                news::versions(p, &cache, cached).map_err(|e| format!("{e:#}")),
-            )
+            Message::Versions(p, latest(p, &cache, cached).map_err(|e| format!("{e:#}")))
         });
     }
     fn update_available(&self, p: Provider) -> bool {
@@ -467,6 +714,24 @@ impl App {
         self.desk.news.checked = jiff::Timestamp::now().as_second();
         self.changed(ctx);
     }
+    fn show_editor(&mut self) {
+        self.hide_editor = false;
+        #[cfg(any(windows, target_os = "macos"))]
+        if !self.hide_chat && !self.dock.fits(655.) {
+            self.dock.toggle();
+        }
+    }
+    /// Remembers what the reply that just ended changed, to show it in the open file list once
+    /// that is read again.
+    fn touch(&mut self, i: usize) {
+        let files = std::mem::take(&mut self.desk.sessions[i].touched);
+        let folders = &self.desk.session().folders;
+        let here = |file: &PathBuf| folders.iter().any(|dir| file.starts_with(dir));
+        if let Some(state) = self.explorer.get_mut(&self.desk.active) {
+            // Another chat may end its turn before the list is there.
+            state.touched.extend(files.into_iter().filter(here));
+        }
+    }
     fn refresh(&mut self, ctx: &Context, i: usize) {
         // A background provider can finish while a different session is open
         // on the same folders. Only the visible tree needs to be rescanned.
@@ -488,43 +753,27 @@ impl App {
         state.generation += 1;
         let version = state.generation;
         state.pending.clear();
+        state.unread.clear();
         state.git_lines.clear();
         if dirs.is_empty() {
             state.workspace = Workspace::default();
             state.loading = false;
             return;
         }
+        let files = self.files.take();
+        if let Some(ws) = files.as_ref().and_then(|(files, _)| files.try_recv().ok())
+            && ws.roots == dirs
+        {
+            state.workspace = ws;
+            return;
+        }
         state.loading = true;
         self.refresh_documents(ctx, i);
         self.background(ctx, move || {
-            Message::Workspace(i, version, workspace::scan(dirs))
+            let ws = files.and_then(|(files, go)| go.send(()).ok().and(files.recv().ok()));
+            let ws = ws.filter(|ws| ws.roots == dirs);
+            Message::Workspace(i, version, ws.unwrap_or_else(|| workspace::scan(dirs)))
         });
-    }
-    fn refresh_documents(&self, ctx: &Context, i: usize) {
-        let state = &self.explorer[&i];
-        let version = state.generation;
-        if !state.docs.is_empty() {
-            let paths = state
-                .docs
-                .iter()
-                .map(|d| d.path.clone())
-                .collect::<Vec<_>>();
-            let roots = self.desk.sessions[i].folders.clone();
-            self.background(ctx, move || {
-                Message::UpdatedDocs(
-                    i,
-                    version,
-                    paths
-                        .into_iter()
-                        .map(|p| {
-                            let result =
-                                Document::open(p.clone(), &roots).map_err(|e| e.to_string());
-                            (p, result)
-                        })
-                        .collect(),
-                )
-            });
-        }
     }
     fn add_folders(&mut self, mut new: Vec<PathBuf>, ctx: &Context) {
         if new.is_empty() {
@@ -554,6 +803,8 @@ impl App {
         }
     }
     fn activate(&mut self, ctx: &Context, i: usize) {
+        #[cfg(any(windows, target_os = "macos"))]
+        self.close_inline_html(ctx);
         self.desk.show_session(i);
         #[cfg(any(windows, target_os = "macos"))]
         self.switch_side_panel(ctx);
@@ -570,21 +821,26 @@ impl App {
                 continue;
             }
             if !state.loading && state.workspace.roots == *dirs {
-                cached = Some(std::mem::take(&mut state.workspace));
+                let relist = std::mem::take(&mut state.relist);
+                cached = Some((std::mem::take(&mut state.workspace), relist));
             } else {
                 state.workspace = Workspace::default();
             }
             state.generation += 1;
             state.loading = false;
             state.pending.clear();
+            state.unread.clear();
+            state.touched.clear();
             state.git_lines.clear();
         }
         let state = self.explorer.entry(i).or_default();
-        if let Some(ws) = cached {
+        if let Some((ws, relist)) = cached {
             state.workspace = ws;
+            state.relist = relist;
             state.generation += 1;
             state.loading = false;
             state.pending.clear();
+            state.unread.clear();
             self.refresh_documents(ctx, i);
         } else if state.workspace.roots != *dirs && !state.loading {
             self.refresh(ctx, i);
@@ -597,9 +853,25 @@ impl App {
         self.show_tab(ctx, Tab::Files);
     }
     fn messages(&mut self, ctx: &Context) {
+        self.check_pushes(ctx);
         while let Ok(m) = self.rx.try_recv() {
             match m {
                 Message::Trees(result) => self.tree_result(ctx, result),
+                Message::Kept(from, result) => self.kept(ctx, &from, result),
+                Message::Plugins(p, event) => self.plugin_event(ctx, p, event),
+                Message::Glanced(id, folders, glance, pause) => {
+                    self.glanced(ctx, (id, folders), *glance, pause)
+                }
+                Message::Committed(order, result) => self.committed(ctx, order, result),
+                Message::Looked(found, failed) => self.looked(ctx, &found, &failed),
+                Message::Pushed(order, result) => self.pushed(ctx, order, result),
+                Message::Landed(root, plan, landed, last) => {
+                    self.landed(ctx, root, plan, landed, last)
+                }
+                Message::Requested(root, order, result) => {
+                    self.requested(ctx, root, &order, result)
+                }
+                Message::Restored(id, redo, result) => self.restored(ctx, &id, redo, result),
                 Message::Imported(p, result) => self.stats.finish_import(p, result),
                 Message::Quota(result) => self.stats.finish_quota(result),
                 Message::Connecting(p, event) => self.setup.progress(p, event),
@@ -614,13 +886,28 @@ impl App {
                         ..Default::default()
                     });
                     self.set_provider(ctx, p, info);
+                    self.updated(p);
                 }
                 Message::Updated(p, res) => {
-                    self.setup.updating[p as usize] = false;
-                    self.notice = res.unwrap_or_else(|e| e);
-                    if self.notice.is_empty() {
-                        self.notice = "Update finished.".into();
+                    let i = p as usize;
+                    self.setup.updating[i] = false;
+                    let result = res.map(|msg| {
+                        if msg.is_empty() {
+                            "Update finished.".into()
+                        } else {
+                            msg
+                        }
+                    });
+                    if result.is_ok() {
+                        self.setup.replaced[i] = Some(self.setup.info[i].version.clone());
+                    } else if self.dialog != Dialog::Setup {
+                        let name = p.name();
+                        let text = format!(
+                            "The {name} update failed. See Settings → Providers for details."
+                        );
+                        self.tell(text, false);
                     }
+                    self.setup.update_result[i] = Some(result);
                     self.inspect(p, true, ctx);
                     self.check_versions(p, ctx);
                 }
@@ -682,9 +969,26 @@ impl App {
                         && state.generation == g
                     {
                         let previous = state.workspace.tabs().get(state.repo).cloned();
-                        state.workspace = w;
+                        let old = std::mem::replace(&mut state.workspace, w);
+                        let new = &mut state.workspace;
+                        let mut paths = new.fresh(&old, motion::Flash::MOST);
+                        let touched = std::mem::take(&mut state.touched);
+                        paths.extend(touched.into_iter().take(motion::Flash::MOST));
+                        if !paths.is_empty() {
+                            state.flash = motion::Flash::new(ctx, paths);
+                        }
+                        state.relist.clear();
+                        if old.roots == new.roots {
+                            for (dir, nodes) in old.children {
+                                new.children.entry(dir).or_insert_with_key(|dir| {
+                                    state.relist.insert(dir.clone());
+                                    nodes
+                                });
+                            }
+                        }
                         state.loading = false;
                         state.pending.clear();
+                        state.unread.clear();
                         let tabs = state.workspace.tabs();
                         state.repo = previous
                             .and_then(|path| tabs.iter().position(|p| *p == path))
@@ -707,11 +1011,16 @@ impl App {
                         && state.generation == g
                     {
                         state.pending.remove(&dir);
+                        state.relist.remove(&dir);
                         match result {
                             Ok(nodes) => {
                                 state.workspace.children.insert(dir, nodes);
                             }
-                            Err(e) => self.notice = e,
+                            // Its place in the list says so.
+                            Err(_) => {
+                                state.workspace.children.remove(&dir);
+                                state.unread.insert(dir);
+                            }
                         }
                     }
                 }
@@ -728,15 +1037,14 @@ impl App {
                         Err(e) => self.github.notice = e,
                     }
                 }
-                Message::Cloned(owner, result) => {
+                Message::Cloned(result) => {
                     self.github.busy = false;
                     match result {
-                        Ok(dir) => {
-                            if self.dialog == Dialog::GitHub {
-                                self.dialog = Dialog::None;
-                            }
-                            self.finish_clone(owner, dir, ctx);
+                        Ok(dir) if self.dialog == Dialog::GitHub => {
+                            self.session_editor.add_folder(dir);
+                            self.dialog = Dialog::SessionTemplates;
                         }
+                        Ok(dir) => self.notice = format!("Cloned to {}", dir.display()),
                         Err(e) => self.github.notice = e,
                     }
                 }
@@ -754,135 +1062,77 @@ impl App {
                 Message::Texture(path, full, res) => {
                     self.paint.loaded(ctx, path, full, res, &mut self.notice)
                 }
-                Message::Saved(i, path, result) => {
-                    if let Some(ex) = self.explorer.get_mut(&i) {
-                        ex.saving.remove(&path);
-                        match result {
-                            Ok(saved) => {
-                                if let Some(doc) = ex.docs.iter_mut().find(|d| d.path == path) {
-                                    doc.acknowledge(saved);
-                                    ex.stale.remove(&path);
-                                }
-                                self.refresh(ctx, i);
-                            }
-                            Err(e) => {
-                                let message = format!("Could not save {} · {e}", file_name(&path));
-                                // Every queue sharing this file waited for the
-                                // save. Let the owner resolve it before a CLI
-                                // can start on the old revision.
-                                for s in &mut self.desk.sessions {
-                                    if !s.queue.is_empty()
-                                        && !s.paused
-                                        && s.folders.iter().any(|r| path.starts_with(r))
-                                    {
-                                        s.paused = true;
-                                        s.note(format!("Queue paused · {message}"), true);
-                                    }
-                                }
-                                self.notice = message;
-                                self.changed(ctx);
-                            }
-                        }
-                    }
-                }
+                Message::Saved(i, path, result) => self.file_saved(ctx, i, path, result),
                 Message::UpdatedDocs(i, g, docs) => {
                     if let Some(ex) = self.explorer.get_mut(&i)
                         && ex.generation == g
                     {
-                        for (path, loaded) in docs {
-                            if ex.saving.contains(&path) {
-                                continue;
-                            }
-                            if let Some(doc) = ex.docs.iter_mut().find(|d| d.path == path) {
-                                match loaded {
-                                    Ok(updated) if !doc.dirty() => {
-                                        if !doc.same_revision(&updated) {
-                                            *doc = updated;
-                                            ex.pages.remove(&path);
-                                        }
-                                        ex.stale.remove(&path);
-                                    }
-                                    Ok(updated) if doc.same_revision(&updated) => {
-                                        ex.stale.remove(&path);
-                                    }
-                                    _ => {
-                                        ex.stale.insert(path);
-                                    }
-                                }
-                            }
-                        }
+                        ex.updated_docs(docs);
                     }
                 }
-                Message::Loaded(i, res, jump) => match res {
-                    Ok(doc) => {
-                        if !self.desk.sessions[i]
-                            .folders
-                            .iter()
-                            .any(|d| doc.path.starts_with(d))
-                        {
-                            continue;
-                        }
-                        let explorer = self.explorer.entry(i).or_default();
-                        let index = explorer
-                            .docs
-                            .iter()
-                            .position(|d| d.path == doc.path)
-                            .unwrap_or_else(|| {
-                                explorer.docs.push(doc);
-                                explorer.docs.len() - 1
-                            });
-                        explorer.active = Some(index);
-                        explorer.jump = jump;
-                        if i == self.desk.active {
-                            let path = &explorer.docs[index].path;
-                            if let Some((n, _)) = explorer
-                                .workspace
-                                .tabs()
-                                .iter()
-                                .enumerate()
-                                .filter(|(_, r)| path.starts_with(r))
-                                .max_by_key(|(_, p)| p.as_os_str().len())
-                            {
-                                explorer.repo = n;
-                            }
-                            self.hide_editor = false;
-                            #[cfg(any(windows, target_os = "macos"))]
-                            if !self.hide_chat && !self.dock.fits(655.) {
-                                self.dock.toggle();
-                            }
-                        }
-                    }
-                    Err(e) => self.notice = e,
-                },
+                Message::Loaded(i, request, result, jump) => {
+                    self.file_loaded(ctx, i, request, result, jump)
+                }
             }
         }
     }
     fn steer_now(&mut self) -> Result<()> {
+        self.steer_input(None)
+    }
+
+    fn steer_input(&mut self, queued: Option<usize>) -> Result<()> {
         let i = self.desk.active;
         let s = &mut self.desk.sessions[i];
-        ensure!(
-            !self.documents.pending(s) && !self.paint.saving(i),
-            "Wait for attachments"
-        );
-        let target = self
-            .jobs
-            .get(&i)
-            .and_then(|job| job.steer_target(s))
-            .context("Turn unavailable for steering")?
+        if queued.is_none() {
+            ensure!(
+                !self.documents.pending(s) && !self.paint.saving(i),
+                "Wait for attachments"
+            );
+        }
+        let job = self.jobs.get(&i).context("The turn has ended.")?;
+        let target = job
+            .steer_input(s, queued)
+            .map_err(anyhow::Error::msg)?
             .to_owned();
+        let provider = job.route.provider();
         let id = uuid::Uuid::new_v4().to_string();
-        let draft = std::mem::take(&mut s.draft);
-        s.steering = Some((id.clone(), s.order.route.provider(), draft.text.clone()));
-        // Persist before handing off to the worker. A crash leaves a reviewable note.
+        // Removing the queue entry and recording the pending steering receipt
+        // must be a single save. Never dispatch the same text a second time.
+        let staged = s.staged;
+        let item = match queued {
+            Some(n) => Some((
+                n,
+                s.queue
+                    .remove(n)
+                    .context("Queued message no longer available")?,
+            )),
+            None => None,
+        };
+        let text = if let Some((_, p)) = &item {
+            if s.queue.is_empty() {
+                s.staged = false;
+            }
+            p.draft.text.clone()
+        } else {
+            s.draft.text.clone()
+        };
+        let draft = queued.is_none().then(|| std::mem::take(&mut s.draft));
+        s.steering = Some((id.clone(), provider, text.clone()));
         let saved = self.save_now();
         let result = if saved {
-            self.jobs[&i].steer(target, id, draft.text.clone())
+            self.jobs[&i].steer(target, id, text)
         } else {
             Err(anyhow::anyhow!("{}", self.notice))
         };
         if result.is_err() {
             let s = &mut self.desk.sessions[i];
-            s.draft = draft;
+            if let Some((n, p)) = item {
+                s.queue.insert(n, p);
+            }
+            if let Some(draft) = draft {
+                s.draft = draft;
+            }
+            s.staged = staged;
             s.steering = None;
             if saved {
                 self.save_now();
@@ -890,6 +1140,8 @@ impl App {
         } else {
             self.notice.clear();
             self.focus_prompt = true;
+            #[cfg(any(windows, target_os = "macos"))]
+            self.places.ask_first(&self.desk.sessions[i].id);
         }
         result
     }
@@ -904,6 +1156,16 @@ impl App {
             s.draft.markdown.is_empty() || !s.draft.text.trim_start().starts_with('/'),
             "Turn off MarkItDown before using a command."
         );
+        let addressed = model::addressed(&s.draft.text);
+        if let Some((target, question)) = addressed {
+            ensure!(
+                !question.is_empty(),
+                "Type a question for {}.",
+                target.name()
+            );
+            self.desk.session_mut().order.route = Route::Single(target);
+        }
+        let s = self.desk.session();
         let mut order = self.desk.chat_order(s);
         let shortcut_text = s.draft.text.trim().to_ascii_lowercase();
         let replace = match (shortcut_text.as_str(), order.route) {
@@ -934,22 +1196,43 @@ impl App {
             }
             Command::Clear => {
                 ensure!(s.draft.images.is_empty(), "Remove images before clearing");
-                // A waiting or running turn may still start the conversation to clear.
+                // Enter clears locally without releasing a held queue. Ctrl+Enter
+                // still inserts a clear in sequence, after the waiting prompts.
+                let clear_now = !enqueue && (s.paused || s.staged);
+                ensure!(
+                    !clear_now || self.can_clear_held_context(),
+                    "Wait for the current work to finish before clearing context."
+                );
+                // Earlier queued or running work may create the context to clear.
                 let idle = s.queue.is_empty()
                     && !s.interrupted
                     && self.session_jobs(self.desk.active).next().is_none();
-                if idle && !s.has_context(&order) {
-                    let s = self.desk.session_mut();
-                    s.draft.text.clear();
+                let known = s.has_context(&order) || s.carried(&order, "").is_some();
+                if (clear_now || idle) && !known {
+                    self.desk.session_mut().draft = Draft::default();
+                    self.focus_prompt = true;
                     self.notice = "No conversation to clear yet.".into();
                     self.changed(ctx);
+                    return Ok(());
+                }
+                if clear_now {
+                    let s = self.desk.session_mut();
+                    s.draft = Draft::default();
+                    s.clear_context(&order);
+                    s.suggestion = None;
+                    self.learning.context_cleared(&self.desk);
+                    self.focus_prompt = true;
+                    self.notice.clear();
+                    self.save_now();
+                    ctx.request_repaint();
                     return Ok(());
                 }
                 order.clear = true;
             }
             Command::Context => {
                 self.desk.session_mut().draft.text.clear();
-                self.expand_settings = true;
+                egui::Popup::open_id(ctx, chat::context_id());
+                chat::context_back(ctx);
                 self.notice.clear();
                 self.changed(ctx);
                 return Ok(());
@@ -981,6 +1264,7 @@ impl App {
                 match action {
                     Command::Settings => self.dialog = Dialog::Appearance,
                     Command::Providers => self.dialog = Dialog::Setup,
+                    Command::Plugins => self.dialog = Dialog::Plugins,
                     Command::Stats | Command::Limits => {
                         self.stats.section = if action == Command::Limits {
                             stats::Section::Limits
@@ -1000,38 +1284,77 @@ impl App {
             }
         }
         let pending = Pending {
+            draft: s.chat_draft(&order),
             order,
-            draft: s.draft.clone(),
         };
+        let begun = self.begin_loose()?;
+        let sent = self.send(self.desk.active, pending, None, enqueue);
+        if sent.is_err() && begun {
+            self.drop_loose();
+        }
+        sent?;
+        if begun {
+            self.refresh(ctx, self.desk.active);
+        }
+        self.desk.session_mut().draft = Draft::default();
+        self.focus_prompt = true;
+        self.notice.clear();
+        ctx.request_repaint();
+        self.changed(ctx);
+        Ok(())
+    }
+
+    /// Starts a finished prompt in a chat, or adds it to the queue. Messages and comments
+    /// on changes both come through here, so this is the place to check them for secrets.
+    /// `check` follows it and looks at the result. An error leaves everything as it was.
+    fn send(
+        &mut self,
+        i: usize,
+        pending: Pending,
+        check: Option<Pending>,
+        enqueue: bool,
+    ) -> Result<()> {
+        ensure!(
+            !self.moving(i),
+            "Wait until the files of this chat have moved."
+        );
+        let s = &self.desk.sessions[i];
+        if let Some(check) = &check {
+            Prepared::from(check, s, &self.setup.info)?;
+        }
         if !pending.order.clear {
             Prepared::from(&pending, s, &self.setup.info)?;
+            if let Some(guest) = pending.guest() {
+                ensure!(
+                    !pending.order.freehand() && !guest.order.freehand(),
+                    "Turn off FreeHand for both providers to invite a participant."
+                );
+                Prepared::from(&guest, s, &self.setup.info)?;
+            }
         }
-        let idle = !self.jobs.contains_key(&self.desk.active)
-            && s.queue.is_empty()
-            && !s.interrupted
-            && !s.paused;
-        if !enqueue && self.prompt_must_wait() {
+        let idle = !self.jobs.contains_key(&i) && s.queue.is_empty() && !s.interrupted && !s.paused;
+        if !enqueue && self.must_wait(i) {
             let queue = shortcut("Enter");
             bail!(if s.paused {
-                format!("The queue is on hold. Choose Resume queue, or press {queue} to add this.")
+                format!(
+                    "The queue is paused. Send or remove the waiting prompts first, or press {queue} to add this."
+                )
             } else {
                 format!("A turn is running. Press {queue} to queue this prompt.")
             });
         }
-        let s = self.desk.session_mut();
-        if enqueue {
+        let s = &mut self.desk.sessions[i];
+        if let Some(check) = check {
+            s.push_checked(pending, check, !enqueue)?;
+            s.staged |= enqueue && idle;
+        } else if enqueue {
             s.push(pending)?;
-            // On an idle chat the prompt waits until Start queue or Enter.
+            // On an idle chat the prompt waits for Send now or Enter.
             s.staged |= idle;
         } else {
             // Ahead of any prompts held with Ctrl+Enter.
             s.send_now(pending)?;
         }
-        s.draft = Draft::default();
-        self.focus_prompt = true;
-        self.notice.clear();
-        ctx.request_repaint();
-        self.changed(ctx);
         Ok(())
     }
     fn compact(&mut self, ctx: &Context) -> Result<()> {
@@ -1053,9 +1376,13 @@ impl App {
     }
 
     fn provider_busy(&self, p: Provider) -> bool {
-        self.learning.running_for(p)
-            || self.workflows.values().any(workflows::Board::busy)
-            || self.all_jobs().any(|j| j.route.providers().contains(&p))
+        self.learning.running_for(p) || self.all_jobs().any(|j| j.route.providers().contains(&p))
+    }
+
+    // A session can appear more than once.
+    fn running_sessions(&self) -> impl Iterator<Item = usize> {
+        let background = self.background_jobs.keys().map(|(i, _)| *i);
+        self.jobs.keys().copied().chain(background)
     }
 
     fn session_jobs(&self, index: usize) -> impl Iterator<Item = &Job> {
@@ -1065,36 +1392,97 @@ impl App {
         )
     }
 
+    /// A reply names who else worked in its folders, so the jobs of a chat that starts now and
+    /// those already there learn of each other.
+    fn introduce(&mut self, i: usize) {
+        let jobs = self.jobs.iter().map(|(k, job)| (*k, job.route.provider()));
+        let mut jobs: Vec<_> = jobs.chain(self.background_jobs.keys().copied()).collect();
+        let sessions = &self.desk.sessions;
+        let here = |a: &PathBuf| sessions[i].folders.iter().any(|b| trees::overlap(a, b));
+        jobs.retain(|(k, _)| sessions[*k].folders.iter().any(here));
+        for &(k, p) in &jobs {
+            for &(other, q) in &jobs {
+                let name = match other == k {
+                    true if q == p => continue,
+                    true => q.name().into(),
+                    false => format!("“{}”", sessions[other].name()),
+                };
+                let front = self.jobs.get_mut(&k).filter(|j| j.route.provider() == p);
+                if (k == i || other == i)
+                    && let Some(job) = front.or(self.background_jobs.get_mut(&(k, p)))
+                    && !job.beside.contains(&name)
+                {
+                    job.beside.push(name);
+                }
+            }
+        }
+    }
+
+    // Never reset a thread still owned by a live turn or background agent.
+    fn can_clear_held_context(&self) -> bool {
+        let i = self.desk.active;
+        let s = self.desk.session();
+        (s.paused || s.staged)
+            && !s.interrupted
+            && !self.trees.busy
+            && !s.background[s.order.primary() as usize]
+            && !self.jobs.contains_key(&i)
+            && !self.background_jobs.contains_key(&(i, s.order.primary()))
+    }
+
     /// Whether Enter would leave the prompt waiting. Then only Ctrl+Enter
     /// adds it, so nothing is queued without the user choosing to.
     pub(super) fn prompt_must_wait(&self) -> bool {
-        self.workflows
-            .get(&self.desk.active)
-            .is_some_and(workflows::Board::active)
-            || self.jobs.contains_key(&self.desk.active)
-            || self.desk.session().must_wait()
+        self.must_wait(self.desk.active)
     }
+    fn must_wait(&self, i: usize) -> bool {
+        self.jobs.contains_key(&i) || self.desk.sessions[i].must_wait()
+    }
+    fn prepare(&self, i: usize, pending: &Pending) -> Result<Prepared> {
+        let s = &self.desk.sessions[i];
+        let ex = self.explorer.get(&i);
+        let plan = Prepared::from(pending, s, &self.setup.info)?
+            .with_shared_folders(&self.shared_roots(i).collect::<Vec<_>>())
+            .keep_changes(self.changes_dir())
+            .with_code(ex.and_then(|ex| ex.code.service.as_ref()));
+        #[cfg(any(windows, target_os = "macos"))]
+        let plan = plan.with_app(&s.id, &self.places.asked);
+        Ok(plan)
+    }
+
+    /// Whether a paused chat holds back automations too, not only its queue.
+    fn automated(&self, i: usize) -> bool {
+        let id = &self.desk.sessions[i].id;
+        let mut schedules = self.desk.schedules.iter();
+        schedules.any(|a| a.enabled && a.session == *id)
+    }
+
     fn waiting_for_background(&self, i: usize) -> bool {
         let s = &self.desk.sessions[i];
         let Some(next) = s.queue.front() else {
             return false;
         };
+        if self.git_work(&s.folders).is_some() || self.undoing(&s.folders) {
+            return true;
+        }
         let p = next.order.primary();
         let job = self.background_jobs.get(&(i, p));
+        if next.draft.peer.is_some() || next.draft.check {
+            return BOTH
+                .iter()
+                .any(|q| self.background_jobs.contains_key(&(i, *q)));
+        }
+        if next.draft.group.is_some() && job.is_some() {
+            return true;
+        }
         if next.order.clear {
             // A live process still owns the old conversation.
             return s.background[p as usize] || job.is_some();
         }
         job.is_some_and(|job| {
             !job.sides[p as usize].requests.is_empty()
-                || Prepared::from(next, s, &self.setup.info)
-                    .map(|p| {
-                        p.with_code(
-                            self.explorer
-                                .get(&i)
-                                .and_then(|ex| ex.code.service.as_ref()),
-                        )
-                    })
+                || self
+                    .prepare(i, next)
                     .is_ok_and(|plan| !job.compatible(&plan))
         })
     }
@@ -1108,42 +1496,105 @@ impl App {
             let before = (s.history.len(), s.ledger.records.len());
             let ended = job.drain(s, ctx);
             self.setup.sync_auth(job);
-            let changed = before != (s.history.len(), s.ledger.records.len());
+            let changed = std::mem::take(&mut job.checkpoint_due)
+                || before != (s.history.len(), s.ledger.records.len());
             if ended {
-                self.background_jobs.remove(&(i, p));
+                let paired = job.paired;
+                job.paired = false;
+                if !job.background() {
+                    self.background_jobs.remove(&(i, p));
+                }
+                if paired && let Some(first) = self.jobs.get_mut(&i) {
+                    first.paired = false;
+                    s.interrupted = true;
+                    if s.history.last().is_some_and(|e| e.failed) {
+                        first.stop();
+                    }
+                }
             }
             if ended || changed {
-                self.save_now();
+                self.save_soon(ctx);
+                self.touch(i);
                 self.refresh(ctx, i);
-                ctx.request_repaint();
             }
         }
     }
 
+    /// Let the turn of a chat begin once its message is on disk. If that cannot be saved, the
+    /// prompt goes back to the queue. Whether the turn ended here.
+    fn begin(&mut self, i: usize) -> bool {
+        let s = &mut self.desk.sessions[i];
+        let Some(job) = self.jobs.get_mut(&i) else {
+            return false;
+        };
+        let Some(rows) = job.held() else {
+            return false;
+        };
+        let guest = (i, model::other(job.route.provider()));
+        if self.store.saved_rows(&s.id) >= rows {
+            if job.paired
+                && let Some(guest) = self.background_jobs.get_mut(&guest)
+            {
+                guest.begin(s);
+            }
+            let ended = job.begin(s);
+            self.introduce(i);
+            return ended;
+        }
+        if self.store.saving() {
+            return false;
+        }
+        if job.paired {
+            self.background_jobs.remove(&guest);
+        }
+        job.give_back(s);
+        true
+    }
+
     fn dispatch(&mut self, ctx: &Context) {
+        self.follow_sign_ins();
+        self.poll_save(ctx);
         let closing =
             self.dialog == Dialog::Closing || ctx.input(|i| i.viewport().close_requested());
         for i in 0..self.desk.sessions.len() {
             self.drain_background(ctx, i);
+            let ended = self.begin(i);
             let s = &mut self.desk.sessions[i];
             if let Some(j) = self.jobs.get_mut(&i) {
                 let before = (s.history.len(), s.ledger.records.len());
-                let ended = j.drain(s, ctx);
+                let steering = s.steering.is_some();
+                let ended = ended || j.drain(s, ctx);
+                // The agent may have found a place just before it read the correction.
+                #[cfg(any(windows, target_os = "macos"))]
+                if steering && s.steering.is_none() {
+                    self.places.ask_first(&s.id);
+                }
                 self.setup.sync_auth(j);
                 if ended {
                     chat::reset_activity(ctx, i);
-                    if let Some(job) = self.jobs.remove(&i)
-                        && job.background()
-                    {
-                        self.background_jobs.insert((i, job.route.provider()), job);
+                    if let Some(mut job) = self.jobs.remove(&i) {
+                        let p = job.route.provider();
+                        if job.paired
+                            && let Some(mut guest) =
+                                self.background_jobs.remove(&(i, model::other(p)))
+                        {
+                            guest.paired = false;
+                            s.interrupted = true;
+                            if s.history.last().is_some_and(|e| e.failed) {
+                                guest.stop();
+                            }
+                            self.jobs.insert(i, guest);
+                        }
+                        job.paired = false;
+                        if job.background() {
+                            self.background_jobs.insert((i, p), job);
+                        }
                     }
-                    self.save_now();
+                    self.save_soon(ctx);
+                    self.touch(i);
                     self.refresh(ctx, i);
-                    ctx.request_repaint();
                 } else if std::mem::take(&mut j.checkpoint_due) {
-                    if !self.save_now() {
-                        self.changed(ctx);
-                    }
+                    self.save_soon(ctx);
                 } else if before != (s.history.len(), s.ledger.records.len()) {
                     self.changed(ctx);
                 }
@@ -1151,9 +1602,8 @@ impl App {
             }
             if closing
                 || self.trees.busy
-                || s.paused
-                || s.staged
-                || s.interrupted
+                || !s.continues()
+                || self.moving(i)
                 || self.waiting_for_background(i)
             {
                 continue;
@@ -1168,15 +1618,9 @@ impl App {
             let Some(first) = s.queue.front() else {
                 continue;
             };
-            if self.workflows.get(&i).is_some_and(workflows::Board::active) {
-                continue;
-            }
-            // Keep servicing the UI and existing jobs while the previous
-            // snapshot is syncing. Leave the queue intact until dispatch
-            // can take its own durable checkpoint.
-            #[cfg(target_os = "macos")]
-            if self.store.autosave_busy() {
-                ctx.request_repaint_after(Duration::from_millis(16));
+            // A turn needs a save of its own. Leave the queue alone until the
+            // one under way has ended.
+            if self.store.saving() {
                 continue;
             }
             if first.order.clear {
@@ -1184,8 +1628,7 @@ impl App {
                     s.clear_context(&clear.order);
                     s.finish(true);
                     self.learning.context_cleared(&self.desk);
-                    self.save_now();
-                    ctx.request_repaint();
+                    self.save_soon(ctx);
                 }
                 continue;
             }
@@ -1219,13 +1662,10 @@ impl App {
             let Some(pending) = s.take_turn() else {
                 continue;
             };
-            let mut prepared = match Prepared::from(&pending, s, &self.setup.info) {
-                Ok(prepared) => prepared.with_code(
-                    self.explorer
-                        .get(&i)
-                        .and_then(|ex| ex.code.service.as_ref()),
-                ),
+            let mut prepared = match self.prepare(i, &pending) {
+                Ok(prepared) => prepared,
                 Err(e) => {
+                    let s = &mut self.desk.sessions[i];
                     s.finish(false);
                     s.queue.push_front(pending);
                     s.note(e.to_string(), true);
@@ -1233,12 +1673,40 @@ impl App {
                     continue;
                 }
             };
-            if self.desk.appearance.reply_suggestions
+            let room = crate::coordination::Room::default();
+            let primary = pending.order.primary();
+            let mut guest_plan = None;
+            if let Some(guest) = pending.guest() {
+                let q = guest.order.primary();
+                if self.setup.updating[q as usize] || self.setup.checking[q as usize] {
+                    let s = &mut self.desk.sessions[i];
+                    s.finish(true);
+                    s.queue.push_front(pending);
+                    continue;
+                }
+                let mut plan = match self.prepare(i, &guest) {
+                    Ok(plan) => plan,
+                    Err(e) => {
+                        let s = &mut self.desk.sessions[i];
+                        s.finish(false);
+                        s.queue.push_front(pending);
+                        s.note(e.to_string(), true);
+                        self.changed(ctx);
+                        continue;
+                    }
+                };
+                plan.coordinate(&room, primary, true, ctx);
+                guest_plan = Some((q, plan));
+            }
+            if pending.draft.group.is_some() && !pending.order.freehand() {
+                prepared.coordinate(&room, primary, guest_plan.is_some(), ctx);
+            }
+            let s = &mut self.desk.sessions[i];
+            if guest_plan.is_none()
+                && self.desk.appearance.reply_suggestions
                 && s.queue.is_empty()
                 && !self.desk.schedules.iter().any(|a| a.session == s.id)
-                && !self
-                    .background_jobs
-                    .contains_key(&(i, pending.order.primary()))
+                && !self.background_jobs.contains_key(&(i, primary))
             {
                 prepared.enable_suggestions();
             }
@@ -1249,7 +1717,12 @@ impl App {
                 pending.draft.text.clone()
             };
             s.history.push(Entry {
-                author: format!("You  ·  {}", pending.order.route.name()),
+                exchanges: vec![],
+                author: if let Some((q, _)) = &guest_plan {
+                    format!("You  ·  {} + {}", primary.name(), q.name())
+                } else {
+                    format!("You  ·  {}", pending.order.route.name())
+                },
                 model: pending.order.profiles[pending.order.primary() as usize]
                     .model
                     .clone(),
@@ -1263,30 +1736,32 @@ impl App {
                 work: None,
                 failed: false,
                 sent: Some(jiff::Timestamp::now().as_second()),
+                changes: None,
             });
-            if !self.save_now() {
-                let s = &mut self.desk.sessions[i];
-                s.history.pop();
-                s.queue.push_front(pending);
-                s.finish(false);
-                continue;
-            }
-            let p = pending.order.primary();
-            let job = if let Some(mut job) = self.background_jobs.remove(&(i, p)) {
+            // The provider gets nothing before the message is on disk. The
+            // window carries on, and the chat already shows the turn.
+            let job = if let Some(mut job) = self.background_jobs.remove(&(i, primary)) {
                 if let Err(e) = job.follow_up(prepared, &pending) {
-                    self.background_jobs.insert((i, p), job);
+                    self.background_jobs.insert((i, primary), job);
                     let s = &mut self.desk.sessions[i];
                     s.finish(false);
                     s.queue.push_front(pending);
                     s.note(e.to_string(), true);
-                    self.save_now();
+                    self.save_soon(ctx);
                     continue;
                 }
                 job
             } else {
-                Job::launch(prepared, ctx.clone(), Some(Box::new(pending)))
+                if let Some((q, plan)) = guest_plan {
+                    self.background_jobs
+                        .insert((i, q), Job::hold(plan, ctx.clone(), None));
+                }
+                Job::hold(prepared, ctx.clone(), Some(Box::new(pending)))
             };
             self.jobs.insert(i, job);
+            #[cfg(any(windows, target_os = "macos"))]
+            self.places.ask_first(&self.desk.sessions[i].id);
+            self.start_save(ctx);
             ctx.request_repaint();
         }
     }
@@ -1316,13 +1791,7 @@ impl App {
                     continue;
                 }
                 a.last_day = Some(crate::model::schedule_day(now.date()));
-                let Some((i, s)) = self
-                    .desk
-                    .sessions
-                    .iter_mut()
-                    .enumerate()
-                    .find(|(_, s)| s.id == a.session)
-                else {
+                let Some(s) = self.desk.sessions.iter_mut().find(|s| s.id == a.session) else {
                     a.enabled = false;
                     continue;
                 };
@@ -1334,7 +1803,6 @@ impl App {
                     || s.interrupted
                     || !s.queue.is_empty()
                     || s.background.contains(&true)
-                    || self.workflows.get(&i).is_some_and(workflows::Board::active)
                 {
                     "Skipped · session busy or paused".to_owned()
                 } else if a
@@ -1347,7 +1815,9 @@ impl App {
                 {
                     "Skipped · unrestricted access".into()
                 } else {
-                    match s.push(a.task.clone()) {
+                    let mut task = a.task.clone();
+                    task.order.scheduled = true;
+                    match s.push(task) {
                         Ok(()) => "Queued".into(),
                         Err(e) => e.to_string(),
                     }
@@ -1356,14 +1826,28 @@ impl App {
                 fired = true;
             }
             if fired {
-                self.save_now();
+                self.save_soon(ctx);
             }
         }
-        let wake = if self.desk.schedules.iter().any(|a| a.enabled) {
+        let mut wake = if self.desk.schedules.iter().any(|a| a.enabled) {
             Duration::from_secs((60 - now.timestamp().as_second().rem_euclid(60)) as u64)
         } else {
             Duration::from_secs(60)
         };
+        // Go by the clock on the wall, which also moves on while the computer sleeps.
+        let mut resumed = false;
+        for s in self.desk.sessions.iter_mut().filter(|s| s.armed) {
+            let left = s.reset.map_or(60, |at| at - now.timestamp().as_second());
+            if left > 0 {
+                wake = wake.min(Duration::from_secs(left as u64));
+            } else {
+                s.release();
+                resumed = true;
+            }
+        }
+        if resumed {
+            self.changed(ctx);
+        }
         ctx.request_repaint_after(
             wake.min(
                 self.setup
@@ -1377,6 +1861,8 @@ impl App {
         if self.ready_to_close {
             return;
         }
+        // Read first, as a dialog that comes by itself gives the keyboard back as well.
+        let (free, focus) = (!self.covered(), ctx.memory(|m| m.focused()));
         self.messages(ctx);
         self.timers(ctx, &Local::now());
         if !self.explorer.contains_key(&self.desk.active) {
@@ -1390,43 +1876,47 @@ impl App {
                 ex.code = code::View::default();
             }
         }
-        self.pump_workflows(ctx);
+        self.follow_click(ctx);
+        let before = self.activity();
         self.dispatch(ctx);
+        #[cfg(any(windows, target_os = "macos"))]
+        self.suggested_places(ctx);
+        #[cfg(any(windows, target_os = "macos"))]
+        self.serve_agents(ctx);
+        self.alert(ctx, &before);
         self.poll_sleep(ctx);
         let closing = ctx.input(|i| i.viewport().close_requested());
-        if closing && self.session_editor.finding_busy() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.dialog = Dialog::SessionTemplates;
+        if closing && self.keep_busy_dialog_open(ctx) {
             return;
         }
-        if closing && self.trees.busy {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            if self.dialog != Dialog::Schedule {
-                self.dialog = Dialog::Worktrees;
+        #[cfg(any(windows, target_os = "macos"))]
+        if crate::shared::unsaved() {
+            if let Err(e) = crate::shared::save_again(false) {
+                self.notice = format!("{e:#}");
             }
-            return;
+            ctx.request_repaint_after(crate::shared::RETRY);
         }
-        // A close must wait for durable publication. Reuse a due save in
-        // this frame rather than immediately rotating away its backup.
-        let autosave = self.save_due(ctx, closing);
-        if closing
-            && (!self.ready_to_exit()
-                || self.dirty()
-                || self.paint.editor.is_some()
-                || !autosave.unwrap_or_else(|| self.save_now()))
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.dialog = Dialog::Closing;
-        } else if closing {
-            // The final snapshot is durable. Freeze edits through Drop so
-            // another save cannot rotate the recovery copy away.
-            self.ready_to_close = true;
-            return;
+        // The last edit and a native close can arrive in one batch. Let the
+        // focused editor apply it before checking dirty files and saving the
+        // draft. The input hook keeps actions such as Send out of this pass.
+        let last_edit = closing && self.free(ctx) && ctx.input(|i| !i.events.is_empty());
+        if last_edit {
+            self.frame(ctx);
         }
-        let behind_dialog = (self.dialog == Dialog::None).then(|| ctx.memory(|m| m.focused()));
-        self.frame(ctx);
+        if closing {
+            if self.request_close(ctx) {
+                return;
+            }
+        } else {
+            self.save_due(ctx);
+        }
+        let behind_dialog = (free || !self.covered()).then_some(focus);
+        if !last_edit {
+            self.take_drop(ctx);
+            self.frame(ctx);
+        }
         if let Some(focus) = behind_dialog {
-            if self.dialog != Dialog::None {
+            if self.covered() {
                 self.dialog_return_focus = focus;
             } else if let Some(id) = self.dialog_return_focus.take() {
                 // egui blocks background widgets until the pass after dismissal.
@@ -1436,39 +1926,32 @@ impl App {
         self.notice_popover(ctx);
         self.dialogs(ctx);
         if self.dialog == Dialog::None {
-            self.workflow_window(ctx);
-        }
-        if self.dialog == Dialog::None {
             self.annotation(ctx);
         }
+        motion::dialog::settle(ctx, self.question());
         #[cfg(any(windows, target_os = "macos"))]
-        self.dock.finish(
-            ctx,
-            &self.desk.session().id,
-            self.dialog != Dialog::None
-                || self.paint.editor.is_some()
-                || egui::Popup::is_any_open(ctx),
-        );
+        self.finish_html(ctx);
+        #[cfg(any(windows, target_os = "macos"))]
+        self.dock
+            .finish(ctx, Some(&self.desk.session().id), self.hides_pages(ctx));
     }
-    fn ready_to_exit(&self) -> bool {
-        !self.learning.running()
-            && !self.workflows.values().any(workflows::Board::busy)
-            && self.jobs.is_empty()
-            && self.background_jobs.is_empty()
-            && self.explorer.values().all(|ex| ex.saving.is_empty())
-            && !self.paint.busy()
-            && !self.setup.updating.contains(&true)
-            && !self
-                .setup
-                .connections
-                .iter()
-                .any(onboarding::Connection::running)
-            && !self.github.busy
+    /// Whether something is in front of the window that a web page would cover. That is also a
+    /// dialog or menu on its way out. No agent acts on a page that the user cannot see.
+    #[cfg(any(windows, target_os = "macos"))]
+    fn hides_pages(&self, ctx: &Context) -> bool {
+        self.covered() || egui::Popup::is_any_open(ctx) || motion::dialog::seen(ctx)
     }
-    fn dirty(&self) -> bool {
-        self.explorer
-            .values()
-            .any(|e| e.docs.iter().any(Document::dirty))
+    /// Whether a dialog or the image viewer is in front of the window.
+    fn covered(&self) -> bool {
+        self.dialog != Dialog::None || self.paint.editor.is_some()
+    }
+    /// Whether a search key belongs to the window, not to a dialog, a menu or a terminal.
+    fn free(&self, ctx: &Context) -> bool {
+        #[cfg(any(windows, target_os = "macos"))]
+        if terminal::focused(ctx) {
+            return false;
+        }
+        !self.covered() && !egui::Popup::is_any_open(ctx)
     }
 }
 
@@ -1493,8 +1976,48 @@ pub(super) fn scroll_speed(input: &mut egui::RawInput, percent: u16) {
 }
 
 impl eframe::App for App {
-    fn raw_input_hook(&mut self, _ctx: &Context, raw_input: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &Context, raw_input: &mut egui::RawInput) {
+        // Windows reports the button also when it goes up outside. The tests have
+        // no real button.
+        #[cfg(all(target_os = "macos", not(test)))]
+        motion::reorder::watch(ctx, raw_input, webview::button_down);
+        #[cfg(any(not(target_os = "macos"), test))]
+        motion::reorder::watch(ctx, raw_input, || true);
+        // In the message box Stop wins, also over Enter in the same frame.
+        let message = egui::Id::new(("prompt", self.desk.active));
+        let enter = raw_input.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::Key {
+                    key: Key::Enter,
+                    pressed: true,
+                    ..
+                }
+            )
+        });
+        let together = enter && ctx.memory(|m| m.has_focus(message));
+        motion::dialog::watch(ctx, raw_input, together);
+        if raw_input.viewport().close_requested() {
+            closing::keep_edits(raw_input);
+            return;
+        }
         scroll_speed(raw_input, self.desk.appearance.scroll);
+        // Taken out here, or a press would move the caret of the text below it.
+        use egui::PointerButton::{Extra1, Extra2};
+        raw_input.events.retain(|event| match *event {
+            egui::Event::PointerButton {
+                pos,
+                button: button @ (Extra1 | Extra2),
+                pressed,
+                ..
+            } => {
+                if pressed {
+                    self.side_button = Some((button == Extra1, pos));
+                }
+                false
+            }
+            _ => true,
+        });
     }
 
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
@@ -1512,16 +2035,20 @@ impl eframe::App for App {
             }
         }
         self.render(ctx);
+        #[cfg(target_os = "macos")]
+        webview::window_moves(self.dock.native_parent, !self.on_tab);
+        let awake = self.stay_awake();
+        self.awake.set(awake);
     }
 }
 impl Drop for App {
     fn drop(&mut self) {
         self.learning.stop();
+        self.notices.quit();
+        self.plugins.finish();
         if self.ready_to_close {
             return;
         }
-        #[cfg(target_os = "macos")]
-        let _ = self.store.finish_autosave();
         let _ = self.store.save(&mut self.desk);
     }
 }

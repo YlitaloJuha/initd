@@ -1,71 +1,94 @@
+use super::comments::Notes;
+use super::diff::Page;
+use super::files::{Files, Listing, Reading};
+use super::outbox::{Go, Offer};
 use super::*;
+use crate::review::{Comment, Source, Subject};
 use git::Details;
-
-struct Reading<T> {
-    task: Task<T>,
-    result: Option<Reply<T>>,
-}
-impl<T: Send + 'static> Reading<T> {
-    fn new(ctx: &Context, read: impl FnOnce() -> Result<T> + Send + 'static) -> Self {
-        Self {
-            task: Task::start(ctx, read),
-            result: None,
-        }
-    }
-    fn show(&mut self, ui: &mut Ui) -> Option<&T> {
-        if self.result.is_none() {
-            self.result = self.task.poll();
-        }
-        match &self.result {
-            None => {
-                ui.label(label("Reading commit…"));
-            }
-            Some(Err(message)) => {
-                ui.colored_label(colors().warn, message);
-            }
-            Some(Ok(data)) => return Some(data),
-        }
-        None
-    }
-}
 
 pub(in crate::ui) struct Inspection {
     root: PathBuf,
     commit: Commit,
-    details: Reading<Details>,
-    patch: Option<(usize, Reading<Vec<String>>)>,
+    /// With the commit itself when only its ID was known.
+    details: Reading<(Details, Option<Commit>)>,
+    files: Files,
 }
 
 impl Inspection {
     pub(in crate::ui) fn new(ctx: &Context, root: PathBuf, commit: Commit) -> Self {
         let dir = root.clone();
         let id = commit.id.clone();
-        let details = Reading::new(ctx, move || git::details(&dir, &id));
+        let details = Reading::new(ctx, move || Ok((git::details(&dir, &id)?, None)));
         Self {
             root,
             commit,
             details,
-            patch: None,
+            files: Files::default(),
         }
     }
-    pub(in crate::ui) fn show(&mut self, ui: &mut Ui) {
+    /// A commit of which only the ID is known.
+    pub(super) fn find(ctx: &Context, root: PathBuf, id: &str) -> Self {
+        let (dir, own) = (root.clone(), id.to_owned());
+        let details = Reading::new(ctx, move || {
+            let commit = git::commit(&dir, &own)?;
+            Ok((git::details(&dir, &own)?, Some(commit)))
+        });
+        Self {
+            root,
+            commit: Commit {
+                id: id.into(),
+                ..Default::default()
+            },
+            details,
+            files: Files::default(),
+        }
+    }
+
+    pub(super) fn is(&self, root: &Path, id: &str) -> bool {
+        self.root == root && self.commit.id == id
+    }
+
+    pub(super) fn jump(&mut self, c: &Comment) {
+        self.files.jump(&c.subject.file, c.id);
+    }
+
+    fn show(&mut self, ui: &mut Ui, notes: &mut Notes, offer: &Offer) -> Option<Go> {
+        if self.commit.author.is_empty()
+            && let Some((_, Some(commit))) = self.details.poll()
+        {
+            self.commit = commit.clone();
+        }
         let c = &self.commit;
         ui.horizontal(|ui| {
             ui.label(label(file_name(&self.root)))
                 .on_hover_text(self.root.display().to_string());
             if ui
-                .small_button(format!("{}   Copy SHA", &c.id[..9]))
-                .on_hover_text(&c.id)
+                .button(format!("{}   Copy SHA", &c.id[..9]))
+                .tip(&c.id)
                 .clicked()
             {
                 ui.ctx().copy_text(c.id.clone());
             }
-            ui.add(
-                egui::Label::new(label(format!("{}   ·   {}", c.author, date(c.timestamp))))
-                    .truncate(),
-            );
+            if !c.author.is_empty() {
+                let text = format!("{}   ·   {}", c.author, date(c.timestamp));
+                ui.add(egui::Label::new(label(text)).truncate());
+            }
         });
-        let Some(details) = self.details.show(ui) else {
+        let mut go = None;
+        let up = egui::Layout::bottom_up(egui::Align::Min);
+        ui.allocate_ui_with_layout(ui.available_size(), up, |ui| {
+            go = offer.show(ui, notes);
+            let rest = egui::UiBuilder::new()
+                .max_rect(ui.available_rect_before_wrap())
+                .layout(egui::Layout::top_down(egui::Align::Min));
+            ui.scope_builder(rest, |ui| self.files(ui, notes));
+        });
+        go.or_else(|| offer.pressed(notes))
+    }
+
+    fn files(&mut self, ui: &mut Ui, notes: &mut Notes) {
+        let c = &self.commit;
+        let Some((details, _)) = self.details.show(ui, "Reading commit…") else {
             return;
         };
         ScrollArea::vertical()
@@ -79,7 +102,7 @@ impl Inspection {
                     ui.label(&details.message);
                 }
                 if !c.refs.is_empty() {
-                    ui.colored_label(colors().blue, c.refs.join("   ·   "));
+                    ui.colored_label(colors().fg, c.refs.join("   ·   "));
                 }
                 if c.parents.len() > 1 {
                     ui.label(label(format!(
@@ -93,118 +116,43 @@ impl Inspection {
             ui.label(label("This commit has no file changes."));
             return;
         }
-        let area = ui.available_rect_before_wrap();
-        let split = area.left() + (area.width() * 0.32).clamp(210., 305.);
-        let mut files = area;
-        files.max.x = split - 6.;
-        ui.painter()
-            .vline(split, area.y_range(), Stroke::new(1_f32, colors().border));
-        let mut selected = self.patch.as_ref().map_or(0, |p| p.0);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(files), |ui| {
-            ui.label(label(format!("Changed files   {}", details.files.len())));
-            ui.spacing_mut().item_spacing.y = 0.;
-            ScrollArea::vertical().id_salt(("files", &c.id)).show_rows(
-                ui,
-                26.,
-                details.files.len(),
-                |ui, rows| {
-                    for i in rows {
-                        let (status, path) = &details.files[i];
-                        let (r, resp) =
-                            ui.allocate_exact_size(vec2(ui.available_width(), 26.), Sense::click());
-                        let resp = art::named(resp, path);
-                        if resp.clicked() {
-                            selected = i;
-                        }
-                        if selected == i || resp.hovered() || resp.has_focus() {
-                            ui.painter().rect_filled(
-                                r,
-                                4.,
-                                if selected == i {
-                                    colors().select
-                                } else {
-                                    colors().hover
-                                },
-                            );
-                        }
-                        let color = match status.as_str() {
-                            "A" => colors().good,
-                            "D" => colors().red,
-                            _ => colors().warn,
-                        };
-                        ui.painter().text(
-                            r.left_center() + vec2(12., 0.),
-                            Align2::CENTER_CENTER,
-                            status,
-                            FontId::monospace(12.),
-                            color,
-                        );
-                        let mut text = r;
-                        text.min.x += 25.;
-                        text.max.x -= 5.;
-                        chrome::line(
-                            ui.painter(),
-                            text,
-                            path,
-                            FontId::proportional(12.5),
-                            colors().fg,
-                        );
-                    }
-                },
-            );
-        });
-        let path = &details.files[selected].1;
-        if self.patch.as_ref().is_none_or(|p| p.0 != selected) {
-            let (dir, id, file) = (self.root.clone(), c.id.clone(), path.clone());
-            self.patch = Some((
-                selected,
-                Reading::new(ui.ctx(), move || {
-                    let body = workspace::patch::patch(&dir, &id, &file)?;
-                    Ok(body.lines().map(str::to_owned).collect())
-                }),
-            ));
-        }
-        let mut diff = area;
-        diff.min.x = split + 9.;
-        ui.scope_builder(egui::UiBuilder::new().max_rect(diff), |ui| {
-            ui.add(egui::Label::new(label(path)).truncate())
-                .on_hover_text(path);
-            let Some((_, read)) = &mut self.patch else {
-                return;
-            };
-            let Some(lines) = read.show(ui) else { return };
-            if lines.is_empty() {
-                ui.label(label("No patch available for this file."));
-                return;
+        let (root, id) = (&self.root, &c.id);
+        let files = Listing {
+            files: &details.files,
+            ticks: None,
+            note: None,
+        };
+        let subject = |file: &str| Subject {
+            root: root.clone(),
+            file: file.into(),
+            source: Source::Commit { id: id.clone() },
+        };
+        let notes = Some((notes, &subject as _));
+        self.files.show(ui, id, files, notes, |file, _| {
+            let (dir, id, file) = (root.clone(), id.clone(), file.to_owned());
+            let subject = Some(subject(&file));
+            move || {
+                Ok(Page {
+                    rows: workspace::patch::committed(&dir, &id, &file)?,
+                    subject,
+                    ..Default::default()
+                })
             }
-            ui.spacing_mut().item_spacing.y = 0.;
-            ScrollArea::both()
-                .id_salt(("diff", &c.id, selected))
-                .auto_shrink([false, false])
-                .show_rows(ui, 18., lines.len(), |ui, rows| {
-                    for line in &lines[rows] {
-                        let ink = match line.as_bytes().first() {
-                            Some(b'+') => colors().good,
-                            Some(b'-') => colors().red,
-                            Some(b'@') => colors().blue,
-                            Some(b' ') => colors().fg,
-                            _ => colors().muted,
-                        };
-                        // Keep the original indentation on a common left margin.
-                        ui.allocate_ui_with_layout(
-                            vec2(ui.available_width(), 18.),
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(line).monospace().size(12.).color(ink),
-                                    )
-                                    .extend(),
-                                );
-                            },
-                        );
-                    }
-                });
         });
+    }
+}
+
+impl App {
+    pub(in crate::ui) fn commit_details(&mut self, ui: &mut Ui, ctx: &Context) {
+        let Some(mut commit) = self.commit.take() else {
+            return;
+        };
+        let offer = self.offer(ctx);
+        let mut notes = Notes::new(&mut self.desk.session_mut().comments);
+        notes.locked = offer.looking;
+        let go = commit.show(ui, &mut notes, &offer);
+        let (changed, edited) = (notes.changed, notes.edited);
+        self.commit = Some(commit);
+        self.noted(ctx, changed, edited, go);
     }
 }

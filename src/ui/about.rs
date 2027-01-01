@@ -2,58 +2,93 @@ use super::*;
 
 const GITHUB: &str = "https://github.com/YlitaloJuha/initd";
 
+/// Every text that has to come with the app.
+const LICENSES: [(&str, &str, &str); 6] = [
+    ("initd", "MIT", include_str!("../../LICENSE")),
+    (
+        "JetBrains Mono",
+        "Font",
+        include_str!("../../assets/fonts/OFL.txt"),
+    ),
+    ("Inter", "Font", include_str!("../../licenses/Inter.txt")),
+    ("Lucide", "Icons", include_str!("../../licenses/Lucide.txt")),
+    (
+        "Noto Emoji",
+        "Font",
+        include_str!("../../licenses/NotoEmoji.txt"),
+    ),
+    (
+        "EasyList and EasyPrivacy",
+        "Ads and trackers",
+        include_str!("../../licenses/EasyList.txt"),
+    ),
+];
+
 pub(super) fn show(app: &mut App, ui: &mut Ui, ctx: &Context) {
-    ui.add_space(6.);
+    ui.spacing_mut().item_spacing.y = 0.;
     ui.horizontal(|ui| {
         mascot::welcome(ui, "about initd");
-        ui.add_space(8.);
         ui.vertical(|ui| {
-            ui.horizontal(|ui| {
-                ui.label(title("initd").size(24.));
-                ui.label(label(concat!("Version ", env!("CARGO_PKG_VERSION"))));
-            });
-            ui.label("© 2026 Juha Ylitalo");
-            ui.hyperlink_to("initd on GitHub", GITHUB)
-                .on_hover_text("Repository access may be required");
+            ui.add_space(26.);
+            ui.label(title("initd").size(24.));
+            ui.add_space(4.);
+            ui.label(label(concat!("Version ", env!("CARGO_PKG_VERSION"))));
         });
     });
-    app.initd_settings(ui, ctx);
-    #[cfg(target_os = "macos")]
-    {
-        let key = egui::Id::new("web data removal status");
-        let status = ui.ctx().data(|d| d.get_temp::<String>(key));
-        if ui.add_enabled(status.as_deref() != Some("Clearing…"), egui::Button::new("Clear browser data…")).clicked()
-            && rfd::MessageDialog::new()
-                .set_title("Clear initd browser data?")
-                .set_description("Close all browser tabs first. This permanently removes cookies and website data from initd’s browser and signs you out of sites. Your projects and chat history stay on disk.")
-                .set_buttons(rfd::MessageButtons::YesNo).show() == rfd::MessageDialogResult::Yes {
-            let ctx=ui.ctx().clone();
-            ctx.data_mut(|d| d.insert_temp(key,"Clearing…".to_owned()));
-            if let Err(e) = crate::store::Store::path().and_then(|dir|
-                webview::clear_website_data(&dir.join("WebKit"), move || {
-                    ctx.data_mut(|d| d.insert_temp(key,"Browser data cleared".to_owned()));
-                    ctx.request_repaint();
-                })) {
-                ui.ctx().data_mut(|d|d.insert_temp(key,format!("Could not clear website data: {e}")));
-            }
+    ui.add_space(preferences::GAP);
+    rows::boxed(ui, |ui| {
+        app.initd_updates(ui, ctx);
+        let daily = &mut app.desk.news.app.daily;
+        let daily = rows::line("Check daily")
+            .about("Contacts GitHub while initd is open")
+            .switch(ui, daily)
+            .on_hover_text("Downloads are manual.");
+        if daily.changed() {
+            app.changed(ctx);
         }
-        if let Some(message) = status {
-            ui.label(message);
+    });
+    ui.add_space(preferences::GAP);
+    rows::boxed(ui, |ui| {
+        rows::line("GitHub")
+            .open(ui, rows::End::Web(GITHUB), |_| {})
+            .0
+            .on_hover_text("Repository access may be required");
+        let (licenses, ()) = rows::line("Licenses").open(ui, rows::End::Page, |_| {});
+        if licenses.clicked() {
+            app.open_page(settings::Page::Licenses, rows::from_key(ui, &licenses), ctx);
         }
-    }
-    ui.add_space(6.);
-    ui.separator();
-    ui.label(title("Licenses and notices"));
-    ui.label(label(
-        "Third-party components retain their own copyrights and licenses.",
-    ));
-    ui.collapsing("initd code · MIT license", |ui| {
-        ui.label(include_str!("../../LICENSE"));
     });
-    notice_links(ui);
-    ui.collapsing("JetBrains Mono license", |ui| {
-        ui.add(egui::Label::new(label(include_str!("../../assets/fonts/OFL.txt"))).wrap());
+    ui.add_space(preferences::GAP);
+    ui.label(label("© 2026 Juha Ylitalo"));
+}
+
+/// The page with every license, each closed until it is selected.
+pub(super) fn licenses(ui: &mut Ui) {
+    ui.add(
+        egui::Label::new(label(
+            "Third-party components retain their own copyrights and licenses.",
+        ))
+        .wrap(),
+    );
+    ui.add_space(preferences::GAP);
+    rows::boxed(ui, |ui| {
+        for (name, about, text) in LICENSES {
+            rows::part(ui, name, |ui| {
+                let id = ui.id().with("open");
+                let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or_default();
+                let row = rows::line(name).about(about);
+                if row.open(ui, rows::End::List(open), |_| {}).0.clicked() {
+                    ui.data_mut(|d| d.insert_temp(id, !open));
+                }
+                if open {
+                    rows::contents(ui, &[text.to_owned()], rows::PAD, false);
+                }
+            });
+        }
     });
+    ui.add_space(preferences::GAP);
+    rows::boxed(ui, notice_links);
+    ui.add_space(8.);
 }
 
 // Resolve the files shipped with this exact build, independent of the working directory.
@@ -72,7 +107,7 @@ fn notice_links(ui: &mut Ui) {
         .collect()
     });
     for (name, url) in LINKS.iter() {
-        ui.hyperlink_to(*name, url.as_str());
+        rows::line(name).open(ui, rows::End::Web(url.as_str()), |_| {});
     }
 }
 
@@ -98,10 +133,8 @@ fn notice_url(exe: &Path, file: &str) -> Option<url::Url> {
 
 #[cfg(not(any(windows, target_os = "macos")))]
 fn notice_links(ui: &mut Ui) {
-    ui.hyperlink_to(
-        "Third-party licenses",
-        format!("{GITHUB}/blob/main/licenses/THIRD-PARTY.txt"),
-    );
+    let page = format!("{GITHUB}/blob/main/licenses/THIRD-PARTY.txt");
+    rows::line("Third-party licenses").open(ui, rows::End::Web(&page), |_| {});
 }
 
 #[cfg(all(test, any(windows, target_os = "macos")))]
@@ -143,54 +176,38 @@ impl App {
         });
     }
 
-    fn initd_settings(&mut self, ui: &mut Ui, ctx: &Context) {
-        ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            ui.allocate_ui_with_layout(
-                egui::vec2(ui.available_width().min(280.), 26.),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    if preferences::setting_switch(
-                        ui,
-                        &mut self.desk.news.app.daily,
-                        "Check for initd updates",
-                    )
-                    .changed()
-                    {
-                        self.changed(ctx);
-                    }
-                },
-            );
-            ui.add_space(8.);
-            if ui
-                .add_enabled(
-                    !self.checking_initd,
-                    egui::Button::new("Check for updates now"),
-                )
-                .clicked()
-            {
-                self.check_initd(ctx);
-            }
-        });
-        ui.label(label(
-            "Automatic checks contact GitHub once a day while initd is open. Downloads are manual.",
-        ));
+    /// One line of the same height in every state, so that nothing moves during a check.
+    fn initd_updates(&mut self, ui: &mut Ui, ctx: &Context) {
         let state = &self.desk.news.app;
-        if self.checking_initd {
-            ui.label("Checking GitHub…");
-        } else if self.initd_check_failed {
-            ui.colored_label(colors().warn, "Couldn’t check GitHub. Try again later.");
-        } else if state.available().is_none() && state.latest.is_some() {
-            ui.label(format!(
-                "No newer version found at the last check. Installed version {}",
-                env!("CARGO_PKG_VERSION")
-            ));
-        }
-        if let Some(v) = state.available() {
-            ui.hyperlink_to(
-                format!("initd {v} is available · View release"),
-                format!("{GITHUB}/releases/tag/v{v}"),
-            );
+        let release = state.available().map(|v| v.to_string());
+        let out = release.as_ref().map(|v| format!("{v} is out"));
+        let failed = self.initd_check_failed && !self.checking_initd;
+        let about = match out {
+            _ if self.checking_initd => "Checking GitHub…".into(),
+            Some(out) if failed => format!("Check failed · {out}"),
+            None if failed => "Couldn’t check GitHub. Try again later.".into(),
+            Some(out) => out,
+            None if state.latest.is_some() => "No newer version at the last check".into(),
+            None => String::new(),
+        };
+        let row = rows::line("Updates").about(&about).warn(failed);
+        let (_, check) = row.show(ui, |ui| {
+            let button = egui::Button::new("Check for updates");
+            let check = ui.add_enabled(!self.checking_initd, button).clicked();
+            if let Some(v) = &release {
+                let page = format!("{GITHUB}/releases/tag/v{v}");
+                let view = ui.button("View release").on_hover_text(&page);
+                if view.clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(page));
+                }
+            }
+            if self.checking_initd {
+                dots::show(ui, Sign::Load);
+            }
+            check
+        });
+        if check {
+            self.check_initd(ctx);
         }
     }
 }

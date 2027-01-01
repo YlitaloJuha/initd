@@ -1,14 +1,9 @@
 use super::*;
 
-enum Content {
-    Picture(egui::TextureHandle),
-    Text(String),
-}
-
 pub(super) struct Preview {
     path: PathBuf,
-    rx: Receiver<Reply<Content>>,
-    ready: Option<Reply<Content>>,
+    rx: Receiver<Reply<egui::TextureHandle>>,
+    ready: Option<Reply<egui::TextureHandle>>,
 }
 
 impl Preview {
@@ -17,34 +12,21 @@ impl Preview {
         let file = path.clone();
         let ctx = ctx.clone();
         thread::spawn(move || {
-            let load = || -> Result<Content> {
-                if paint::is_image(&file) {
-                    let safe = paint::checked_image(&file, &folders, &media)?;
-                    let image = media::load(&safe)?;
-                    let image = if image.width() > 2400 || image.height() > 1600 {
-                        image::DynamicImage::ImageRgba8(image)
-                            .thumbnail(2400, 1600)
-                            .into_rgba8()
-                    } else {
-                        image
-                    };
-                    let image = egui::ColorImage::from_rgba_unmultiplied(
-                        [image.width() as usize, image.height() as usize],
-                        image.as_raw(),
-                    );
-                    Ok(Content::Picture(ctx.load_texture(
-                        "Stack preview",
-                        image,
-                        egui::TextureOptions::LINEAR,
-                    )))
+            let load = || -> Result<_> {
+                let safe = paint::checked_image(&file, &folders, &media)?;
+                let image = media::load(&safe)?;
+                let image = if image.width() > 2400 || image.height() > 1600 {
+                    image::DynamicImage::ImageRgba8(image)
+                        .thumbnail(2400, 1600)
+                        .into_rgba8()
                 } else {
-                    ensure!(
-                        folders.iter().any(|r| file.starts_with(r)),
-                        "Outside the session folders"
-                    );
-                    let doc = Document::open(file, &folders)?;
-                    Ok(Content::Text(chrome::short(doc.text(), 24_000)))
-                }
+                    image
+                };
+                let image = egui::ColorImage::from_rgba_unmultiplied(
+                    [image.width() as usize, image.height() as usize],
+                    image.as_raw(),
+                );
+                Ok(ctx.load_texture("Stack preview", image, egui::TextureOptions::LINEAR))
             };
             let _ = tx.send(load().map_err(|e| format!("{e:#}")));
             ctx.request_repaint();
@@ -56,39 +38,27 @@ impl Preview {
         }
     }
 
-    fn draw(&mut self, ui: &mut Ui, code_size: u8) {
+    fn draw(&mut self, ui: &mut Ui) {
         if self.ready.is_none() {
             self.ready = self.rx.try_recv().ok();
         }
         let area = ui.available_rect_before_wrap();
         match &self.ready {
             None => {
-                ui.painter().text(
-                    area.center(),
-                    Align2::CENTER_CENTER,
-                    "Loading…",
-                    FontId::proportional(14.),
-                    colors().muted,
-                );
+                let (id, at) = (ui.id().with("picture"), area.center() - vec2(0., 20.));
+                dots::late(ui.painter(), id, at, dots::SIZE, Sign::Load);
+                let line = Rect::from_center_size(area.center(), vec2(area.width(), 20.));
+                ui.put(line, egui::Label::new(label("Loading…").size(14.)));
             }
             Some(Err(e)) => {
                 ui.colored_label(colors().warn, "Preview unavailable");
                 ui.add(egui::Label::new(label(e)).wrap());
             }
-            Some(Ok(Content::Picture(tex))) => {
+            Some(Ok(tex)) => {
                 let size = tex.size_vec2();
                 let scale = (area.width() / size.x).min(area.height() / size.y).min(2.);
                 egui::Image::new(tex)
                     .paint_at(ui, Rect::from_center_size(area.center(), size * scale));
-            }
-            Some(Ok(Content::Text(body))) => {
-                ScrollArea::both().id_salt(&self.path).show(ui, |ui| {
-                    ui.add(
-                        egui::Label::new(RichText::new(body).monospace().size(code_size as f32))
-                            .extend()
-                            .selectable(true),
-                    );
-                });
             }
         }
     }
@@ -110,12 +80,9 @@ impl App {
         let mut close = false;
         let mut open = false;
         let is_file = kind == Kind::Files;
-        let modal = egui::Modal::new("chat stack viewer".into())
-            .frame(
-                Frame::popup(ctx.style().as_ref())
-                    .inner_margin(16)
-                    .corner_radius(14),
-            )
+        let id = egui::Id::new("chat stack viewer");
+        let modal = motion::dialog::Dialog::new(id, self.question().unwrap_or(id))
+            .frame(chrome::compact_frame(ctx).inner_margin(16))
             .show(ctx, |ui| {
                 let room = ctx.content_rect().size() - vec2(90., 105.);
                 ui.set_width(room.x.min(if is_file { 980. } else { 480. }));
@@ -166,16 +133,64 @@ impl App {
                             self.store.media.clone(),
                         ));
                     }
-                    let height = (room.y - 144.).clamp(125., 620.);
+                    let strip = count > 1 && room.y >= 340.;
+                    let height = (room.y - if strip { 202. } else { 144. }).clamp(125., 620.);
                     let (r, _) =
                         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-                    ui.painter().rect_filled(r, 9., colors().canvas);
+                    ui.painter().rect_filled(r, 6., colors().canvas);
                     let mut view = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink(9.)));
                     view.set_clip_rect(r.shrink(8.));
                     if let Some(preview) = &mut self.stacks.preview
                         && preview.path == *path
                     {
-                        preview.draw(&mut view, self.desk.appearance.code_size);
+                        preview.draw(&mut view);
+                    }
+                    if strip {
+                        // Only request thumbnails for the visible window around the selection.
+                        let visible = ((ui.available_width() / 66.) as usize)
+                            .clamp(1, 9)
+                            .min(count);
+                        let from = n.saturating_sub(visible / 2).min(count - visible);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.;
+                            ui.add_space(
+                                ((ui.available_width() - visible as f32 * 66.) * 0.5).max(0.),
+                            );
+                            for i in from..from + visible {
+                                let file = &self.stacks.files[i];
+                                let (r, button) =
+                                    ui.allocate_exact_size(vec2(60., 46.), Sense::click());
+                                let hot = i == n || button.hovered() || button.has_focus();
+                                ui.painter().rect(
+                                    r,
+                                    7.,
+                                    colors().canvas,
+                                    Stroke::new(
+                                        if hot { 2_f32 } else { 1_f32 },
+                                        if hot { colors().accent } else { colors().edge },
+                                    ),
+                                    egui::StrokeKind::Inside,
+                                );
+                                if let Ok(Some(tex)) =
+                                    self.paint.thumbnail(&file.path, ctx, &self.tx)
+                                {
+                                    let size = tex.size_vec2();
+                                    let bounds = r.shrink(4.).size() / size;
+                                    egui::Image::new(tex).corner_radius(3.).paint_at(
+                                        ui,
+                                        Rect::from_center_size(
+                                            r.center(),
+                                            size * bounds.x.min(bounds.y),
+                                        ),
+                                    );
+                                } else {
+                                    Icon::File.draw(ui.painter(), r.center(), 18., colors().muted);
+                                }
+                                if art::named(button, &file.name(&self.store.media)).clicked() {
+                                    next = i;
+                                }
+                            }
+                        });
                     }
                     ui.horizontal(|ui| {
                         if let Source::Entry(entry) = item.source
@@ -186,23 +201,70 @@ impl App {
                         }
                         let draft = item.source == Source::Draft
                             && self.desk.session().draft.images.contains(path);
-                        let text = if draft {
-                            "Annotate"
-                        } else if paint::is_image(path) {
-                            "Open image"
-                        } else {
-                            "Open in editor"
-                        };
+                        let text = if draft { "Annotate" } else { "Open image" };
                         open = ui.button(text).clicked();
                     });
                 } else {
-                    self.agent_details(ui, n);
-                    if let Some(entry) = self.stacks.agents[n].history
-                        && ui.button("Go to message").clicked()
-                    {
-                        self.stacks.jump = Some(entry);
-                        close = true;
+                    // Reserve the same space across runs so Previous, Next and Close
+                    // stay under the pointer as the selected agent changes.
+                    let height = (room.y - 54.).clamp(110., 385.);
+                    let list = if count > 1 {
+                        (height * 0.32).min(100.)
+                    } else {
+                        0.
+                    };
+                    if count > 1 {
+                        ScrollArea::vertical()
+                            .id_salt("agent list")
+                            .max_height(list)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 0.;
+                                let key = ui.id().with("last selection");
+                                let changed = ui.data_mut(|d| {
+                                    let previous = d.get_temp::<usize>(key);
+                                    d.insert_temp(key, n);
+                                    previous != Some(n)
+                                });
+                                for (i, agent) in self.stacks.agents.iter().enumerate() {
+                                    let state = agent.age.map_or_else(
+                                        || agent.status.clone(),
+                                        |age| model::span(age.as_secs()),
+                                    );
+                                    let text = if agent.id.is_some() {
+                                        format!(
+                                            "{} · {} · {state}",
+                                            agent.name,
+                                            agent.provider.name()
+                                        )
+                                    } else {
+                                        format!("{} · {state}", agent.name)
+                                    };
+                                    let row =
+                                        chrome::menu_choice(ui, &text, n == i).on_hover_text(text);
+                                    if row.clicked() {
+                                        next = i;
+                                    }
+                                    if changed && n == i {
+                                        row.scroll_to_me(None);
+                                    }
+                                }
+                            });
+                        ui.separator();
                     }
+                    ScrollArea::vertical()
+                        .id_salt(("agent details", n))
+                        .max_height(height - list)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            self.agent_details(ui, n);
+                            if let Some(entry) = self.stacks.agents[n].history
+                                && ui.button("Go to message").clicked()
+                            {
+                                self.stacks.jump = Some(entry);
+                                close = true;
+                            }
+                        });
                 }
             });
         if open {
@@ -277,7 +339,13 @@ impl App {
                 provider.name().to_owned()
             }));
         }
-        ui.colored_label(agent.ink(), &agent.status);
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(agent.ink(), &agent.status);
+            if let Some(age) = agent.age {
+                ui.label(label(format!("{} elapsed", model::span(age.as_secs()))));
+                ui.ctx().request_repaint_after(Duration::from_secs(1));
+            }
+        });
         if let Some(id) = &agent.id {
             ui.add(egui::Label::new(label(id)).wrap().selectable(true));
         }
@@ -320,5 +388,36 @@ impl App {
         if let Some(error) = error {
             self.notice = error;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_that_loads_says_so_to_a_screen_reader() {
+        let (_tx, rx) = mpsc::channel();
+        let mut preview = Preview {
+            path: PathBuf::new(),
+            rx,
+            ready: None,
+        };
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let mut out = egui::FullOutput::default();
+        for time in [0., 0.4] {
+            let input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| preview.draw(ui));
+            });
+        }
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        assert!(nodes.iter().any(|(_, n)| n.value() == Some("Loading…")));
+        let dots = |s: &egui::epaint::ClippedShape| matches!(&s.shape, egui::Shape::Mesh(m) if m.vertices.len() == 64);
+        assert!(out.shapes.iter().any(dots));
     }
 }

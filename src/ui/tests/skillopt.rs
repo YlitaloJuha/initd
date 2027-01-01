@@ -2,6 +2,7 @@
 use super::*;
 use crate::{sleep::Proposal, store::skills::Plan};
 use Provider::{Claude, Codex};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const MODEL: &str = "sample";
 const WRITTEN: &str = "Keep the summary short.";
@@ -58,13 +59,56 @@ pub(super) fn example(app: &mut App, root: PathBuf) {
             "Covered the exact threshold.",
         ),
     ] {
-        let mut user = Entry::output(format!("You  ·  {}", p.name()), question);
+        let mut user = asked(format!("You  ·  {}", p.name()), question);
         user.model = MODEL.into();
-        user.input = true;
         let mut reply = Entry::output(p.name(), answer);
         reply.work = Some(model::Work::default());
         s.history.extend([user, reply]);
     }
+}
+
+/// For the pictures of the settings, with the names of a real project.
+pub(super) fn storefront(app: &mut App) {
+    example(app, PathBuf::from("/Projects/storefront"));
+    let model = "gpt-5.5-codex";
+    let s = app.desk.session_mut();
+    s.order.profiles[1].model = model.into();
+    for entry in &mut s.history {
+        if !entry.model.is_empty() {
+            entry.model = model.into();
+        }
+    }
+    let folders = s.folders.clone();
+    let project = app.desk.skills.project_mut(&folders);
+    let shared = format!("{SHARED}\nName tests after the behaviour they check.");
+    project.shared.propose(shared, "Codex", "");
+    project.shared.accept();
+    let learned = project.learned_mut(Codex, model);
+    learned.propose(LEARNED.into(), "Codex", "");
+    learned.accept();
+}
+
+pub(super) fn storefront_proposal(app: &mut App) {
+    let s = app.desk.session();
+    let (folders, model) = (s.folders.clone(), s.order.profiles[1].model.clone());
+    let project = app.desk.skills.project_mut(&folders);
+    let text = format!("{LEARNED}\nRound only the final total.");
+    project.learned_mut(Codex, &model).propose(
+        text,
+        "Codex · gpt-5.5-codex · 4 turns · 5 calls",
+        "The same correction came up in two chats about the cart.",
+    );
+}
+
+pub(super) fn storefront_idle(app: &mut App) {
+    let s = app.desk.session();
+    app.desk.skills.idle = Some(Plan {
+        folders: s.folders.clone(),
+        model: s.order.profiles[1].model.clone(),
+        provider: Codex,
+        source: Some(Codex),
+        freehand: false,
+    });
 }
 
 pub(super) fn open_sleep(app: &mut App) {
@@ -114,7 +158,8 @@ fn fixture() -> Result<(tempfile::TempDir, App, Context)> {
 }
 
 fn wait(app: &mut App, ctx: &Context) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // Five fixture calls have taken over 5 s on a busy machine.
+    let deadline = Instant::now() + Duration::from_secs(120);
     while app.learning.running() {
         assert!(Instant::now() < deadline);
         app.poll_sleep(ctx);
@@ -126,7 +171,7 @@ fn press(app: &mut App, ctx: &Context, name: &str) -> egui::FullOutput {
     let size = [1100, 800];
     let time = ctx.input(|i| i.time);
     render(app, ctx, size, time + 0.1);
-    let out = render(app, ctx, size, time + 0.3);
+    let out = render(app, ctx, size, time + 0.5);
     click(app, ctx, size, label_pos(&out, name))
 }
 
@@ -136,10 +181,10 @@ fn sleep_consent_review_and_rollback_preserve_handwritten_text() -> Result<()> {
     let folders = app.desk.session().folders.clone();
     assert!(app.desk.skills.idle.is_none());
     app.open_macro(Codex);
-    let out = press(&mut app, &ctx, "Sleep");
+    let out = press(&mut app, &ctx, "Suggest rules");
     label_pos(&out, "0 of 4 recent turns selected");
     press(&mut app, &ctx, "Select all");
-    press(&mut app, &ctx, "Run Sleep now");
+    press(&mut app, &ctx, "Suggest now");
     assert!(app.desk.skills.last_run.is_none());
     press(&mut app, &ctx, CONSENT);
     let out = press(&mut app, &ctx, "Both");
@@ -149,14 +194,14 @@ fn sleep_consent_review_and_rollback_preserve_handwritten_text() -> Result<()> {
         "Cross-provider sharing sends Claude transcript text to Codex.",
     );
     press(&mut app, &ctx, "Select all");
-    press(&mut app, &ctx, "Run Sleep now");
+    press(&mut app, &ctx, "Suggest now");
     assert!(app.desk.skills.last_run.is_none());
     // Reopen to restore same-provider defaults.
     app.open_macro(Codex);
-    press(&mut app, &ctx, "Sleep");
+    press(&mut app, &ctx, "Suggest rules");
     press(&mut app, &ctx, "Select all");
     press(&mut app, &ctx, CONSENT);
-    press(&mut app, &ctx, "Run Sleep now");
+    press(&mut app, &ctx, "Suggest now");
     wait(&mut app, &ctx);
     let pr = app.desk.skills.project(&folders).unwrap();
     assert!(pr.pending(Codex, MODEL));
@@ -240,10 +285,8 @@ fn scoped_opt_in_snapshot_survives_queue_schedule_and_restart() -> Result<()> {
     pr.shared.rollback();
     pr.learned_mut(Codex, MODEL)
         .propose("New proposal".into(), "fixture", "evidence");
-    let path = app.store.dir.clone();
     assert!(app.save_now());
-    drop(app);
-    let (_store, mut desk) = Store::open(path)?;
+    let mut desk = saved(app)?;
     assert_eq!(desk.macros[1][MODEL], WRITTEN);
     let s = desk.session();
     assert!(desk.skills.project(&folders).unwrap().pending(Codex, MODEL));
@@ -277,16 +320,16 @@ fn scoped_opt_in_snapshot_survives_queue_schedule_and_restart() -> Result<()> {
 fn idle_consent_is_local_and_reversible() -> Result<()> {
     let (_dir, mut app, ctx) = fixture()?;
     app.open_macro(Codex);
-    press(&mut app, &ctx, "Sleep");
+    press(&mut app, &ctx, "Suggest rules");
     press(&mut app, &ctx, "When idle");
-    press(&mut app, &ctx, "Enable idle Sleep");
+    press(&mut app, &ctx, "Suggest when idle");
     assert!(app.desk.skills.idle.is_none());
     press(
         &mut app,
         &ctx,
         "I allow daily sharing and usage for this project",
     );
-    press(&mut app, &ctx, "Enable idle Sleep");
+    press(&mut app, &ctx, "Suggest when idle");
     let plan = Plan {
         folders: app.desk.session().folders.clone(),
         provider: Codex,
@@ -295,17 +338,75 @@ fn idle_consent_is_local_and_reversible() -> Result<()> {
         freehand: false,
     };
     assert_eq!(app.desk.skills.idle.as_ref(), Some(&plan));
-    let path = app.store.dir.clone();
-    drop(app);
-    let (store, desk) = Store::open(path)?;
-    assert_eq!(desk.skills.idle.as_ref(), Some(&plan));
-    let mut app = App::new(store, desk);
-    app.setup.next_poll = Instant::now() + Duration::from_secs(3600);
+    let mut app = restart(app)?;
+    assert_eq!(app.desk.skills.idle.as_ref(), Some(&plan));
     app.explorer.entry(0).or_default();
     app.open_macro(Codex);
-    press(&mut app, &ctx, "Sleep");
-    press(&mut app, &ctx, "Disable idle Sleep");
+    press(&mut app, &ctx, "Suggest rules");
+    press(&mut app, &ctx, "Turn off");
     assert!(app.desk.skills.idle.is_none() && app.desk.skills.last_run.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_yes_to_one_run_is_no_yes_to_daily_runs() -> Result<()> {
+    const DAILY: &str = "I allow daily sharing and usage for this project";
+    let (_dir, mut app, ctx) = fixture()?;
+    app.open_macro(Codex);
+    press(&mut app, &ctx, "Suggest rules");
+    press(&mut app, &ctx, "Select all");
+    press(&mut app, &ctx, CONSENT);
+    press(&mut app, &ctx, "When idle");
+    press(&mut app, &ctx, "Suggest when idle");
+    assert!(app.desk.skills.idle.is_none());
+    // And the other way around.
+    press(&mut app, &ctx, DAILY);
+    press(&mut app, &ctx, "Run once");
+    press(&mut app, &ctx, "Suggest now");
+    assert!(!app.learning.running() && app.desk.skills.last_run.is_none());
+    press(&mut app, &ctx, "When idle");
+    press(&mut app, &ctx, "Suggest when idle");
+    assert!(app.desk.skills.idle.is_none());
+    press(&mut app, &ctx, DAILY);
+    press(&mut app, &ctx, "Suggest when idle");
+    assert!(app.desk.skills.idle.is_some());
+    Ok(())
+}
+
+#[test]
+fn the_rules_close_when_another_chat_is_in_front() -> Result<()> {
+    let (_dir, mut app, ctx) = fixture()?;
+    // It has the same folders and the same model.
+    let s = app.desk.session();
+    let mut other = model::Session::new(s.folders.clone(), s.order.route);
+    other.order = s.order.clone();
+    app.desk.sessions.push(other);
+    app.dialog = Dialog::Learning;
+    for (line, page) in [
+        ("Rules", settings::Page::Rules),
+        ("Suggestions", settings::Page::Suggestions),
+    ] {
+        app.desk.active = 0;
+        press(&mut app, &ctx, line);
+        assert!(app.page == Some(page));
+        let time = ctx.input(|i| i.time);
+        render(&mut app, &ctx, [1100, 800], time + 1.);
+        assert!(app.page == Some(page));
+        app.desk.active = 1;
+        render(&mut app, &ctx, [1100, 800], time + 2.);
+        assert!(app.page.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn the_line_of_idle_runs_tells_folders_of_one_name_apart() -> Result<()> {
+    let (_dir, mut app, ctx) = fixture()?;
+    let path = allow_idle(&mut app)[0].display().to_string();
+    app.desk.session_mut().folders.clear();
+    app.dialog = Dialog::Learning;
+    let out = settled(&mut app, &ctx, [1100, 800], 0.);
+    label_pos(&out, &format!("{path} · Codex → Codex · {MODEL}"));
     Ok(())
 }
 
@@ -344,8 +445,30 @@ fn idle_needs_consent_new_turns_and_no_jobs_or_queue() -> Result<()> {
     app.desk.skills.last_run = Some(jiff::Timestamp::now().as_second() - 23 * 3600);
     app.poll_sleep_at(&ctx, after(100));
     assert!(!app.learning.running());
-    app.desk.skills.last_run = Some(jiff::Timestamp::now().as_second() - 86401);
+    let last = jiff::Timestamp::now().as_second() - 86401;
+    app.desk.skills.last_run = Some(last);
+    // Every reply was already there for the last run.
+    let sent: Vec<_> = app.desk.session().history.iter().map(|e| e.sent).collect();
+    for e in &mut app.desk.session_mut().history {
+        e.sent = Some(last - 60);
+    }
     app.poll_sleep_at(&ctx, after(102));
+    assert!(!app.learning.running());
+    for (e, sent) in app.desk.session_mut().history.iter_mut().zip(sent) {
+        e.sent = sent;
+    }
+    let shared = &mut app.desk.skills.project_mut(&folders).shared;
+    assert!(shared.propose("Awaiting review.".into(), "fixture", "evidence"));
+    app.poll_sleep_at(&ctx, after(104));
+    assert!(!app.learning.running());
+    app.desk.skills.project_mut(&folders).shared.pending = None;
+    app.setup.info[Codex as usize].signed_in = false;
+    app.poll_sleep_at(&ctx, after(106));
+    assert!(!app.learning.running());
+    app.setup.info[Codex as usize].signed_in = true;
+    // Nothing above counted as a run.
+    assert_eq!(app.desk.skills.last_run, Some(last));
+    app.poll_sleep_at(&ctx, after(108));
     assert!(app.learning.running() && !app.ready_to_exit() && app.provider_busy(Codex));
     wait(&mut app, &ctx);
     let pr = app.desk.skills.project(&folders).unwrap();
@@ -356,22 +479,56 @@ fn idle_needs_consent_new_turns_and_no_jobs_or_queue() -> Result<()> {
 
 #[test]
 fn late_sleep_cannot_overwrite_new_rules_or_use_cleared_turns() -> Result<()> {
-    for case in 0..5 {
-        let (_dir, mut app, ctx) = fixture()?;
+    let stopped = "Stopped. No changes were saved.";
+    for (case, reason) in [
+        ("stopped", stopped),
+        ("idle turned off", stopped),
+        ("work resumed", stopped),
+        (
+            "context cleared",
+            "Selected turns changed. Suggestion discarded.",
+        ),
+        (
+            "rules changed",
+            "Instructions changed. Suggestion discarded.",
+        ),
+        (
+            "command proposed",
+            "Invalid proposed instructions. Suggestion discarded.",
+        ),
+        ("CLI replaced", "CLI changed. Check Providers."),
+        ("CLI failed", "fixture CLI error"),
+    ] {
+        let (dir, mut app, ctx) = fixture()?;
         let folders = allow_idle(&mut app);
-        if case == 4 {
-            app.learning.analyze = |_, _| anyhow::bail!("fixture CLI error");
+        match case {
+            "command proposed" => {
+                app.learning.analyze = |_, _| {
+                    Ok(Proposal {
+                        learned: "/clear".into(),
+                        shared: String::new(),
+                        evidence: String::new(),
+                        calls: 5,
+                    })
+                }
+            }
+            "CLI replaced" => {
+                app.setup.info[Codex as usize].fingerprint = process::fingerprint(dir.path())
+            }
+            "CLI failed" => app.learning.analyze = |_, _| anyhow::bail!("fixture CLI error"),
+            _ => {}
         }
         app.poll_sleep_at(&ctx, Instant::now() + Duration::from_secs(31 * 60));
-        assert!(app.learning.running());
+        assert!(app.learning.running(), "{case}");
         match case {
-            0 => app.learning.stop(),
-            1 => app.desk.skills.idle = None,
-            2 => {
+            "stopped" => app.learning.stop(),
+            "idle turned off" => app.desk.skills.idle = None,
+            "work resumed" => app.desk.session_mut().background[0] = true,
+            "context cleared" => {
                 let s = app.desk.session_mut();
                 s.clear_context(&s.order.clone());
             }
-            3 => {
+            "rules changed" => {
                 let r = &mut app.desk.skills.project_mut(&folders).shared;
                 r.propose("Other convention.".into(), "fixture", "evidence");
                 r.accept();
@@ -379,22 +536,53 @@ fn late_sleep_cannot_overwrite_new_rules_or_use_cleared_turns() -> Result<()> {
             _ => {}
         }
         wait(&mut app, &ctx);
-        assert!(
-            app.desk
-                .skills
-                .project(&folders)
-                .is_none_or(|pr| !pr.pending(Codex, MODEL))
-        );
-        if case == 3 {
-            assert_eq!(
-                app.desk.skills.project(&folders).unwrap().shared.text,
-                "Other convention."
-            );
-        }
-        if case == 4 {
-            assert!(app.notice.contains("fixture CLI error"));
+        assert_eq!(app.notice, format!("Suggest rules · {reason}"), "{case}");
+        let project = app.desk.skills.project(&folders);
+        assert!(project.is_none_or(|pr| !pr.pending(Codex, MODEL)), "{case}");
+        if case == "rules changed" {
+            assert_eq!(project.unwrap().shared.text, "Other convention.");
         }
     }
+    Ok(())
+}
+
+#[test]
+fn chatting_during_sleep_keeps_the_result_for_the_selected_turns() -> Result<()> {
+    static REPLIED: AtomicBool = AtomicBool::new(false);
+    let (_dir, mut app, ctx) = fixture()?;
+    app.learning.analyze = |request, _| {
+        ensure!(request.turns.len() == 12);
+        while !REPLIED.load(Ordering::Acquire) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        Ok(Proposal {
+            learned: LEARNED.into(),
+            shared: String::new(),
+            evidence: "Two corrections.".into(),
+            calls: 5,
+        })
+    };
+    let s = app.desk.session_mut();
+    let last = s.history[s.history.len() - 2..].to_vec();
+    for _ in 0..8 {
+        s.history.extend(last.clone());
+    }
+    let folders = s.folders.clone();
+    app.open_macro(Codex);
+    press(&mut app, &ctx, "Suggest rules");
+    press(&mut app, &ctx, "Select all");
+    press(&mut app, &ctx, CONSENT);
+    press(&mut app, &ctx, "Suggest now");
+    assert!(app.learning.running());
+    app.desk.session_mut().history.extend(last);
+    REPLIED.store(true, Ordering::Release);
+    wait(&mut app, &ctx);
+    let pr = app.desk.skills.project(&folders);
+    assert!(
+        pr.is_some_and(|pr| pr.pending(Codex, MODEL)),
+        "{}",
+        app.notice
+    );
     Ok(())
 }
 
@@ -417,30 +605,20 @@ fn older_chat_saving_only_switches_preserves_newer_library_text() -> Result<()> 
 }
 
 #[test]
-fn composed_macro_only_reaches_the_lead_and_handles_long_handwriting() -> Result<()> {
-    let (dir, mut app, _ctx) = fixture()?;
-    let folders = app.desk.session().folders.clone();
-    std::fs::write(dir.path().join("cart.rs"), "example")?;
-    let shared = &mut app.desk.skills.project_mut(&folders).shared;
-    shared.propose(SHARED.into(), "fixture", "evidence");
-    shared.accept();
+fn project_rules_can_be_turned_off_and_a_macro_removed() -> Result<()> {
+    let (_dir, mut app, ctx) = fixture()?;
     let s = app.desk.session_mut();
-    s.order.profiles[1].steering = "x".repeat(4000);
-    for profile in &mut s.order.profiles {
-        profile.project_rules = folders.clone();
-    }
-    let s = app.desk.session();
-    let snapshot = app.desk.skills.order(s);
-    let plan = crate::workflow::Plan {
-        lead: Codex,
-        target: Claude,
-        paths: vec!["cart.rs".into()],
-        ..Default::default()
-    };
-    let flow = crate::workflow::Flow::with_profiles(s, plan, snapshot.profiles)?;
-    flow.check(&app.setup.info)?;
-    assert_eq!(flow.profiles[1].steering.matches(SHARED).count(), 1);
-    assert!(flow.profiles[0].steering.is_empty());
+    s.order.profiles[1].project_rules = s.folders.clone();
+    app.open_macro(Codex);
+    let rules = "Include approved model rules and the shared project skill";
+    press(&mut app, &ctx, rules);
+    press(&mut app, &ctx, "Save");
+    let profile = &app.desk.session().order.profiles[1];
+    assert!(profile.project_rules.is_empty() && profile.steering == WRITTEN);
+    app.open_macro(Codex);
+    press(&mut app, &ctx, "Remove macro");
+    assert!(app.desk.session().order.profiles[1].steering.is_empty());
+    assert!(saved(app)?.macros[1].is_empty());
     Ok(())
 }
 
@@ -482,17 +660,17 @@ case "$(wc -l < "$0.runs" | tr -d ' ')" in
     s.order.profiles[0].steering = WRITTEN.into();
     let folders = s.folders.clone();
     app.open_macro(Claude);
-    press(&mut app, &ctx, "Sleep");
+    press(&mut app, &ctx, "Suggest rules");
     let out = press(&mut app, &ctx, "Both");
     label_pos(
         &out,
         "Cross-provider sharing sends Codex transcript text to Claude.",
     );
     press(&mut app, &ctx, "Select all");
-    press(&mut app, &ctx, "Run Sleep now");
+    press(&mut app, &ctx, "Suggest now");
     assert!(!path.with_extension("runs").exists());
     press(&mut app, &ctx, CONSENT);
-    press(&mut app, &ctx, "Run Sleep now");
+    press(&mut app, &ctx, "Suggest now");
     wait(&mut app, &ctx);
     assert_eq!(
         fs::read_to_string(path.with_extension("runs"))?
@@ -538,27 +716,36 @@ fn learning_settings_require_opt_in_and_keep_existing_rules() -> Result<()> {
     );
     app.dialog = Dialog::Appearance;
     press(&mut app, &ctx, "Learning");
-    press(&mut app, &ctx, "Sleep");
+    press(&mut app, &ctx, "Suggest rules");
     assert!(!app.desk.skills.sleep_enabled);
-    press(&mut app, &ctx, "SkillOpt");
+    press(&mut app, &ctx, "Project rules");
     assert!(app.desk.skills.enabled && !app.desk.skills.allows_sleep());
     assert_eq!(
         app.desk.chat_order(app.desk.session()).profiles[1].steering,
         format!("{WRITTEN}\n\n{SHARED}")
     );
-    press(&mut app, &ctx, "Sleep");
+    press(&mut app, &ctx, "Suggest rules");
     assert!(app.desk.skills.allows_sleep() && app.desk.skills.idle.is_none());
-    press(&mut app, &ctx, "Configure Sleep");
-    assert!(matches!(app.dialog, Dialog::Macro(Codex, _)));
-    assert!(app.desk.skills.last_run.is_none());
-    app.dialog = Dialog::Learning;
+    press(&mut app, &ctx, "Suggestions");
+    assert!(app.page == Some(settings::Page::Suggestions));
+    let out = press(&mut app, &ctx, "When idle");
+    assert!(mentions(&out, "may incur charges"));
+    assert!(app.desk.skills.last_run.is_none() && app.desk.skills.idle.is_none());
+    app.leave_page(&ctx);
+    press(&mut app, &ctx, "Rules");
+    assert!(app.page == Some(settings::Page::Rules));
+    let out = press(&mut app, &ctx, "Shared project skill · v0");
+    label_pos(&out, SHARED);
+    app.leave_page(&ctx);
+    press(&mut app, &ctx, "How it works");
+    let out = press(&mut app, &ctx, "Turning them off");
+    label_pos(&out, "SkillOpt-Sleep");
+    app.leave_page(&ctx);
     allow_idle(&mut app);
-    press(&mut app, &ctx, "SkillOpt");
+    press(&mut app, &ctx, "Project rules");
     assert!(!app.desk.skills.enabled && !app.desk.skills.sleep_enabled);
     assert!(app.desk.skills.idle.is_none());
-    let path = app.store.dir.clone();
-    drop(app);
-    let (_store, desk) = Store::open(path)?;
+    let desk = saved(app)?;
     assert!(!desk.skills.enabled && !desk.skills.sleep_enabled && desk.skills.idle.is_none());
     assert_eq!(desk.skills.project(&folders).unwrap().shared.text, SHARED);
     assert_eq!(
@@ -578,10 +765,7 @@ fn legacy_idle_plan_does_not_authorize_sleep() -> Result<()> {
     }
     app.desk.skills = serde_json::from_value(legacy)?;
     assert!(app.save_now());
-    let path = app.store.dir.clone();
-    drop(app);
-    let (store, desk) = Store::open(path)?;
-    let app = App::new(store, desk);
+    let app = restart(app)?;
     assert!(!app.desk.skills.enabled && !app.desk.skills.sleep_enabled);
     assert!(app.desk.skills.idle.is_none());
     Ok(())
@@ -629,8 +813,82 @@ fn idle_plan_can_be_disabled_from_a_blank_chat() -> Result<()> {
     app.desk.new_session(false);
     app.explorer.entry(app.desk.active).or_default();
     app.dialog = Dialog::Learning;
-    press(&mut app, &ctx, "Disable idle Sleep");
+    press(&mut app, &ctx, "Turn off");
     assert!(app.desk.skills.idle.is_none());
     assert!(app.desk.skills.allows_sleep());
+    Ok(())
+}
+
+#[test]
+fn an_isolated_automation_leaves_the_project_rules_with_the_source() -> Result<()> {
+    let (_dir, mut app, _ctx) = fixture()?;
+    let folders = app.desk.session().folders.clone();
+    app.desk.skills.project_mut(&folders).shared.text = SHARED.into();
+    app.desk.session_mut().order.profiles[1].project_rules = folders.clone();
+    let s = app.desk.session();
+    let sent = |s| app.desk.chat_order(s).profiles[1].steering.clone();
+    assert_eq!(sent(s), format!("{WRITTEN}\n\n{SHARED}"));
+    let selection = automation::Selection {
+        folders: folders.clone(),
+        worktrees: folders,
+        ..Default::default()
+    };
+    let target = selection.target(s, &[]).unwrap();
+    assert_eq!(sent(&target), WRITTEN);
+    Ok(())
+}
+
+#[test]
+fn an_automation_can_leave_its_worktree_and_keeps_its_last_run() -> Result<()> {
+    for keep in [true, false] {
+        let (dir, mut app, ctx) = app()?;
+        let root = model::normalise(dir.path())?;
+        let [source, checkout, notes] =
+            ["shop", "shop-automation", "notes"].map(|name| root.join(name));
+        for folder in [&source, &checkout, &notes] {
+            std::fs::create_dir(folder)?;
+        }
+        app.desk.session_mut().folders = vec![checkout.clone(), notes.clone()];
+        // Rendering also checks the real clock. Stay clear of the current hour.
+        let hour = (Local::now().hour() + 12) % 24;
+        let mut schedule = schedule_for(app.desk.session(), &Local::now());
+        schedule.hour = hour as u32;
+        schedule.minute = 30;
+        let sunday = [false, false, false, false, false, false, true];
+        schedule.repeat = model::Repeat::from_days(sunday);
+        schedule.worktrees = vec![(source.clone(), checkout)];
+        app.desk.schedules = vec![schedule];
+        app.dialog = Dialog::Schedule;
+        app.schedule.saved = true;
+        press(&mut app, &ctx, &format!("{hour:02}:30 · Sun"));
+        // Edit the original folder from now on, or stop using it at all.
+        let folder = source.display().to_string();
+        press(&mut app, &ctx, if keep { "Use worktree" } else { &folder });
+        // Without a day it would never run again, so there is nothing to apply.
+        press(&mut app, &ctx, "Sun");
+        press(&mut app, &ctx, "Done");
+        assert!(!app.trees.busy && app.desk.sessions.len() == 1);
+        press(&mut app, &ctx, "Sun");
+        let size = [1100, 800];
+        let out = settled(&mut app, &ctx, size, ctx.input(|i| i.time) + 0.1);
+        let done = label_pos(&out, "Done");
+        tap(&mut app, &ctx, size, done, egui::PointerButton::Primary);
+        assert!(app.trees.busy);
+        // Its time came round while the change was prepared.
+        app.desk.schedules[0].last_day = Some(7);
+        app.desk.schedules[0].status = "Skipped".into();
+        wait_while(&mut app, &ctx, |app| app.trees.busy);
+        assert_eq!(app.schedule.error, "");
+        let a = &app.desk.schedules[0];
+        assert!(a.worktrees.is_empty());
+        assert_eq!((a.last_day, a.status.as_str()), (Some(7), "Skipped"));
+        let target = app.desk.sessions.iter().find(|s| s.id == a.session);
+        let expected = if keep {
+            vec![source, notes]
+        } else {
+            vec![notes]
+        };
+        assert_eq!(target.unwrap().folders, expected);
+    }
     Ok(())
 }

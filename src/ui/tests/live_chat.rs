@@ -10,20 +10,39 @@ fn rejected_login_affects_only_its_provider_and_can_be_refreshed() -> Result<()>
         info.signed_in = true;
     }
     let p = Provider::Claude;
-    let job = Job::replay(
-        Route::Single(p),
-        vec![(p, provider::Signal::SignInRequired)],
-        Duration::ZERO,
-        app.desk.session_mut(),
-        &ctx,
-    );
-    app.jobs.insert(0, job);
+    running(&mut app, &ctx, p, vec![Signal::SignInRequired], 0);
     app.dispatch(&ctx);
     assert!(!app.setup.info[p as usize].signed_in);
     assert!(app.setup.info[Provider::Codex as usize].signed_in);
     app.setup.info[p as usize].signed_in = true;
     app.dispatch(&ctx);
     assert!(app.setup.info[p as usize].signed_in);
+    Ok(())
+}
+
+#[test]
+fn two_silent_minutes_are_pointed_out_unless_a_command_is_running() -> Result<()> {
+    let command = Signal::Step(StepUpdate {
+        id: "1".into(),
+        doing: "Running the tests".into(),
+        ..Default::default()
+    });
+    for (said, busy, stalled) in [
+        (Signal::Activity("Thinking".into()), "Thinking", true),
+        (command, "Running the tests", false),
+    ] {
+        let (_dir, mut app, ctx) = app()?;
+        let p = app.desk.session().order.primary();
+        running(&mut app, &ctx, p, vec![said], 300);
+        let size = [790, 570];
+        let out = settled(&mut app, &ctx, size, 0.);
+        assert!(shows(&out, busy) && !shows(&out, "No recent activity"));
+        let live = &mut app.jobs.get_mut(&0).unwrap().sides[p as usize];
+        let heard = live.heard.as_mut().context("The provider was not heard")?;
+        *heard = heard.checked_sub(Duration::from_secs(120)).unwrap();
+        let out = render(&mut app, &ctx, size, 0.2);
+        assert_eq!(shows(&out, "No recent activity"), stalled, "{busy}");
+    }
     Ok(())
 }
 
@@ -39,7 +58,7 @@ fn signed_in_codex_chat() -> Result<()> {
     check(Provider::Codex)
 }
 
-fn setup(app: &mut App, p: Provider) -> Result<()> {
+pub(super) fn setup(app: &mut App, p: Provider) -> Result<()> {
     let info = provider::inspect(p, process::locate(p.cli()).context("CLI not found")?)?;
     ensure!(info.signed_in, "{} is not signed in", p.name());
     ensure!(
@@ -100,12 +119,7 @@ fn check(p: Provider) -> Result<()> {
     tile.save(&file)?;
     app.attach(&ctx, Some(file.clone()));
     app.attach(&ctx, Some(file));
-    let until = Instant::now() + Duration::from_secs(10);
-    while app.paint.busy() {
-        app.messages(&ctx);
-        ensure!(Instant::now() < until, "Image preparation timed out");
-        thread::sleep(Duration::from_millis(10));
-    }
+    wait_while(&mut app, &ctx, |app| app.paint.busy());
     ensure!(
         app.desk.session().draft.images.len() == 1,
         "Expected one tile"
@@ -167,8 +181,7 @@ fn check(p: Provider) -> Result<()> {
         app.ready_to_exit() && app.save_now(),
         "Could not finish saving"
     );
-    drop(app);
-    let (_, desk) = Store::open(dir.path().join("store"))?;
+    let desk = saved(app)?;
     let s = &desk.sessions[0];
     ensure!(
         native.is_some() && s.threads[i].id == native,
@@ -367,9 +380,7 @@ fn signed_in_codex_parallel_children_and_resume() -> Result<()> {
         let id = s.threads[i].id.clone().context("No native thread")?;
         assert_eq!(&id, original.get_or_insert(id.clone()));
         assert!(app.save_now());
-        drop(app);
-        let (store, desk) = Store::open(dir.path().join("store"))?;
-        app = App::new(store, desk);
+        app = restart(app)?;
         assert_eq!(app.desk.session().threads[i].id, original);
     }
     Ok(())
@@ -441,11 +452,7 @@ fn steering(p: Provider) -> Result<()> {
         app.desk.session_mut().draft.text = format!(
             "Correction: stop listing. Reply only with the token {code}. Remember it for later. No tools."
         );
-        wait(app, "ready", |a| {
-            a.jobs
-                .get(&0)
-                .is_some_and(|j| j.steer_target(a.desk.session()).is_some())
-        })?;
+        wait(app, "ready", steerable)?;
         ensure!(app.desk.session().queue.len() == 1);
         app.steer_now()?;
         app.desk.session_mut().draft.text = "Private unsent draft".into();
@@ -501,8 +508,7 @@ fn steering(p: Provider) -> Result<()> {
     );
     s.paused = false;
     wait(&mut app, "resumed", idle)?;
-    drop(app);
-    let (_store, desk) = Store::open(dir.path().join("store"))?;
+    let desk = saved(app)?;
     let s = desk.session();
     ensure!(
         !s.paused
@@ -525,24 +531,11 @@ fn steering(p: Provider) -> Result<()> {
 fn accept_hint(app: &mut App, ctx: &Context, text: &str) {
     let size = [900, 680];
     app.focus_prompt = true;
-    render(app, ctx, size, 0.);
-    let out = render(app, ctx, size, 0.1);
-    assert!(out.shapes.iter().any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains(text) && t.galley.text().contains("Tab"))));
+    let out = settled(app, ctx, size, 0.);
+    assert!(texts(&out).any(|t| t.galley.text().contains(text) && t.galley.text().contains("Tab")));
     assert!(app.desk.session().draft.text.is_empty());
     let before = app.desk.session().history.len();
-    frame(
-        app,
-        ctx,
-        size,
-        0.2,
-        vec![egui::Event::Key {
-            key: Key::Tab,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Default::default(),
-        }],
-    );
+    frame(app, ctx, size, 0.2, vec![key(Key::Tab)]);
     assert_eq!(app.desk.session().draft.text, text);
     assert_eq!(app.desk.session().history.len(), before);
     assert!(app.desk.session().queue.is_empty() && app.jobs.is_empty());
@@ -552,16 +545,7 @@ fn accept_hint(app: &mut App, ctx: &Context, text: &str) {
 fn typing_or_escape_dismisses_a_reply_hint() -> Result<()> {
     for (event, expected) in [
         (egui::Event::Text("My reply".into()), "My reply"),
-        (
-            egui::Event::Key {
-                key: Key::Escape,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: Default::default(),
-            },
-            "",
-        ),
+        (key(Key::Escape), ""),
     ] {
         let (dir, mut app, ctx) = app()?;
         app.desk.appearance.reply_suggestions = true;
@@ -573,7 +557,8 @@ fn typing_or_escape_dismisses_a_reply_hint() -> Result<()> {
             std::sync::Arc::new(std::sync::OnceLock::from("Suggested reply".to_owned())),
         ));
         assert!(!serde_json::to_string(s)?.contains("Suggested reply"));
-        render(&mut app, &ctx, [900, 680], 0.);
+        let out = render(&mut app, &ctx, [900, 680], 0.);
+        assert!(mentions(&out, "Suggested reply"));
         frame(&mut app, &ctx, [900, 680], 0.1, vec![event]);
         assert!(
             app.desk.session().suggestion.is_none(),
@@ -643,6 +628,216 @@ fn signed_in_reply_hint() -> Result<()> {
             "No suggestion offered"
         );
         thread::sleep(Duration::from_millis(30));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Uses both signed-in accounts for three short group chat turns"]
+fn signed_in_group_chat() -> Result<()> {
+    ensure!(
+        std::env::var("INITD_LIVE_CHAT").as_deref() == Ok("group"),
+        "Set INITD_LIVE_CHAT=group to use both accounts"
+    );
+    let (dir, mut app, ctx) = app()?;
+    let root = model::normalise(dir.path())?.join("group-test");
+    fs::create_dir(&root)?;
+    app.desk.session_mut().folders = vec![root.clone()];
+    for p in BOTH {
+        setup(&mut app, p)?;
+    }
+    let case = uuid::Uuid::new_v4().simple().to_string()[..8].to_owned();
+    let mut first = None;
+    for (p,question) in [
+        (Provider::Claude,format!("The reference is {case}. A €55 cart has a €10 coupon. Shipping is free at €50 after discounts. Include the reference and the final subtotal in one sentence. No tools.")),
+        (Provider::Codex,"Verify Claude’s subtotal and whether shipping is free. Include the reference and the subtotal in one sentence. No tools.".into()),
+        (Provider::Claude,"What did Codex conclude? Include the reference and subtotal in one sentence. No tools.".into())
+    ] {
+        let s=app.desk.session_mut();
+        s.draft.text=format!("@{} {question}",p.name());
+        app.submit(&ctx,false)?;
+        ensure!(app.desk.session().queue.front().unwrap().order.primary()==p);
+        app.dispatch(&ctx);
+        let start=Instant::now();
+        loop{
+            app.messages(&ctx);
+            app.dispatch(&ctx);
+            if let Some(job)=app.jobs.get_mut(&0) && (!job.sides[p as usize].requests.is_empty() || start.elapsed()>Duration::from_secs(90)){
+                job.stop();
+                bail!("Unexpected tool or timeout");
+            }
+            if app.jobs.is_empty() && app.background_jobs.is_empty() && app.desk.session().queue.is_empty(){break;}
+            ensure!(start.elapsed()<Duration::from_secs(100),"Queue stalled");
+            thread::sleep(Duration::from_millis(30));
+        }
+        let s=app.desk.session();
+        let reply=s.history.last().context("missing reply")?;
+        println!("{} {}",reply.author,reply.body);
+        ensure!(reply.author==p.name() && !reply.failed && reply.body.contains(&case) && reply.body.contains("45"));
+        if p==Provider::Claude{
+            let current=s.threads[p as usize].id.clone().context("Missing Claude conversation")?;
+            if let Some(old)=first{ensure!(old==current);}
+            first=Some(current);
+        }
+    }
+    ensure!(fs::read_dir(root)?.next().is_none());
+    ensure!(app.save_now());
+    let desk = saved(app)?;
+    let names = desk
+        .session()
+        .history
+        .iter()
+        .filter(|e| !e.input)
+        .map(|e| e.author.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["Claude", "Codex", "Claude"]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "Uses both signed-in accounts to test chat retrieval and waiting in each direction"]
+fn signed_in_coordination() -> Result<()> {
+    ensure!(std::env::var("INITD_LIVE_CHAT").as_deref() == Ok("coordination"));
+    ensure!(
+        std::env::var_os("INITD_TEST_MCP_EXE").is_some(),
+        "Build the initd binary for the MCP subprocess"
+    );
+    for primary in BOTH {
+        let (dir, mut app, ctx) = app()?;
+        let root = model::normalise(dir.path())?.join("chat");
+        fs::create_dir(&root)?;
+        for p in BOTH {
+            setup(&mut app, p)?;
+        }
+        let guest = model::other(primary);
+        let key = uuid::Uuid::new_v4().simple().to_string()[..10].to_string();
+        let s = app.desk.session_mut();
+        s.folders = vec![root.clone()];
+        s.order.route = Route::Single(primary);
+        s.history.push(Entry::output(
+            "Claude",
+            format!("Case code {key}. Starting price €84."),
+        ));
+        s.history
+            .push(Entry::output("Codex", "Coupon marker SILVER. Discount €9."));
+        for i in 0..200 {
+            s.history.push(Entry::output(
+                "Claude",
+                format!("Unrelated example number {i}."),
+            ));
+        }
+        s.draft.text = format!(
+            "Assess the discounted price using the SILVER coupon and the case code and price from the chat message just before that coupon. Include your calculation and case code, then let @{} evaluate your answer and repeat the code and subtotal. Both replies should be one sentence. Use only this chat, no files or shell.",
+            guest.name()
+        );
+        app.submit(&ctx, false)?;
+        let task = &app.desk.session().queue[0];
+        ensure!(
+            !task.for_provider(primary).text.contains(&key)
+                && !task
+                    .guest()
+                    .unwrap()
+                    .for_provider(guest)
+                    .text
+                    .contains(&key)
+        );
+        let start = Instant::now();
+        let mut waited = false;
+        while start.elapsed() < Duration::from_secs(110) {
+            app.messages(&ctx);
+            app.dispatch(&ctx);
+            for job in app.all_jobs() {
+                let p = job.route.provider();
+                if p == guest && job.waiting_on_peer() && !waited {
+                    waited = true;
+                    println!(
+                        "{} waiting for {} after {:?}",
+                        p.name(),
+                        primary.name(),
+                        start.elapsed()
+                    );
+                }
+                if let Some(q) = job.sides[p as usize].requests.front() {
+                    bail!("Unexpected approval {} {}", p.name(), q.detail);
+                }
+            }
+            if app.all_jobs().next().is_none() && app.desk.session().queue.is_empty() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let s = app.desk.session();
+        for e in s.history.iter().skip(203) {
+            println!(
+                "{} {} {:?}",
+                e.author,
+                e.body,
+                e.work.as_ref().map(|w| &w.steps)
+            );
+            if let Some(w) = &e.work {
+                for d in &w.details {
+                    println!("tool {}", d.output.chars().take(180).collect::<String>());
+                }
+            }
+        }
+        if !waited {
+            println!("Checking whether the peer answer was already ready.");
+        }
+        ensure!(
+            s.history
+                .get(204)
+                .and_then(|e| e.work.as_ref())
+                .is_some_and(|w| w
+                    .steps
+                    .iter()
+                    .any(|(fail, title)| !fail && title.contains("chat_wait"))
+                    && w.details
+                        .iter()
+                        .any(|d| d.output.contains("quoted_reply") && d.output.contains(&key))),
+            "Missing real peer delivery"
+        );
+        ensure!(s.history.len() == 205 && !s.paused && !s.interrupted);
+        for (e, p) in s.history[203..].iter().zip([primary, guest]) {
+            ensure!(
+                !e.failed && e.author == p.name() && e.body.contains(&key) && e.body.contains("75"),
+                "Missing verified reply from {}",
+                p.name()
+            );
+        }
+        if primary == Provider::Codex {
+            app.desk.session_mut().draft.text="Independently answer 12 plus 5. @Claude independently answer 7 plus 6. Both reply only with your own number. No tools needed.".into();
+            app.submit(&ctx, false)?;
+            let start = Instant::now();
+            loop {
+                app.messages(&ctx);
+                app.dispatch(&ctx);
+                ensure!(
+                    app.all_jobs().all(|job| !job.waiting_on_peer()),
+                    "Independent task waited"
+                );
+                if app.all_jobs().next().is_none() && app.desk.session().queue.is_empty() {
+                    break;
+                }
+                ensure!(start.elapsed() < Duration::from_secs(75));
+                thread::sleep(Duration::from_millis(20));
+            }
+            let s = app.desk.session();
+            ensure!(s.history.len() == 208 && !s.paused && !s.interrupted);
+            for e in &s.history[206..] {
+                println!("Independent {} {}", e.author, e.body);
+            }
+            for (p, n) in [("Claude", "13"), ("Codex", "17")] {
+                ensure!(
+                    s.history[206..]
+                        .iter()
+                        .any(|e| e.author == p && !e.failed && e.body.contains(n))
+                );
+            }
+        }
+        ensure!(fs::read_dir(root)?.next().is_none());
+        ensure!(app.save_now());
+        let desk = saved(app)?;
+        ensure!(desk.session().history[204].body.contains(&key));
     }
     Ok(())
 }

@@ -1,16 +1,17 @@
 //! Formatted replies. Parse once per version of a message, independently of
 //! the available width. Only explicit clicks leave the transcript.
 use super::*;
+use editor::markdown::{Style, link_at, options};
 use egui::{
     Align, Align2, FontId, Layout,
     text::{LayoutJob, TextFormat},
     vec2,
 };
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd, TextMergeStream};
+use pulldown_cmark::{Event, Parser, Tag, TagEnd, TextMergeStream};
 use std::{ops::Range, sync::Arc};
 
-#[derive(Clone, Debug)]
-enum Target {
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::ui) enum Target {
     #[cfg(any(windows, target_os = "macos"))]
     Web(String),
     Line(Location),
@@ -45,7 +46,7 @@ fn looks_like_file(path: &str) -> bool {
     }
     let ext = ext.to_ascii_lowercase();
     language_tile(&ext).is_some()
-        || "txt json jsonl csv toml lock yaml yml xml html css scss tsx jsx swift java sql sh ps1 bat ini log pdf png jpg jpeg webp svg zip docx xlsx pptx"
+        || "txt json jsonl csv toml lock yaml yml xml html htm css scss tsx jsx swift java sql sh ps1 bat ini log pdf png jpg jpeg webp svg zip docx xlsx pptx"
             .split_ascii_whitespace().any(|e| e == ext)
 }
 
@@ -72,10 +73,57 @@ fn tokens(mut text: &str, mono: bool) -> impl Iterator<Item = &str> {
     })
 }
 
+/// The files and addresses in plain text, with the bytes that name them. The
+/// punctuation around them belongs to the sentence.
+pub(in crate::ui) fn links(text: &str, mono: bool) -> impl Iterator<Item = (Range<usize>, Target)> {
+    let mut scanned = 0;
+    tokens(text, mono).filter_map(move |token| {
+        let start = scanned;
+        scanned += token.len();
+        // Inline code may be a path containing spaces, but a code sample
+        // containing a URL should not turn into a browser action.
+        if mono && token.contains("://") && !token.starts_with("file:///") {
+            return None;
+        }
+        let trimmed = token.trim_start_matches(['(', '[', '\'', '"']);
+        let mut word = trimmed
+            .trim_end()
+            .trim_end_matches(['\'', '"', ',', ';', '.', ':']);
+        // Balanced parentheses in paths and IPv6 host brackets belong to the URL.
+        for (open, close) in [('(', ')'), ('[', ']')] {
+            if word.ends_with(close) {
+                let suffix = word
+                    .matches(close)
+                    .count()
+                    .saturating_sub(word.matches(open).count());
+                let trailing = word.len() - word.trim_end_matches(close).len();
+                word = &word[..word.len() - suffix.min(trailing)];
+            }
+        }
+        if !word.contains([':', '#', '.', '/', '\\']) && !looks_like_file(word) {
+            return None;
+        }
+        let begin = start + token.len() - trimmed.len();
+        Some((begin..begin + word.len(), Target::parse(word, false)?))
+    })
+}
+
 impl Target {
     fn parse(value: &str, explicit: bool) -> Option<Self> {
         if value.is_empty() || value.len() > 4096 || value.chars().any(char::is_control) {
             return None;
+        }
+        // Providers sometimes offer a local HTML URL for the user to paste.
+        // Resolve it as a session file. Never pass file: URLs to a webview.
+        #[cfg(any(windows, target_os = "macos"))]
+        if value.starts_with("file:///") {
+            let url = url::Url::parse(value).ok()?;
+            if url.host().is_some() {
+                return None;
+            }
+            let path = url.to_file_path().ok()?;
+            return (path.is_absolute() && editor::kind(&path) == "HTML")
+                .then_some(Self::File(path));
         }
         if value.contains("://") {
             #[cfg(any(windows, target_os = "macos"))]
@@ -115,7 +163,7 @@ impl Target {
         }
     }
 
-    fn hint(&self) -> String {
+    pub(in crate::ui) fn hint(&self) -> String {
         match self {
             #[cfg(any(windows, target_os = "macos"))]
             Self::Web(url) => url.clone(),
@@ -196,13 +244,14 @@ impl Line {
         job.wrap.max_width = ui.available_width().max(1.);
         let galley = ui.fonts_mut(|f| f.layout_job(job));
         self.backgrounds(ui, &galley);
-        let response = ui.add(egui::Label::new(galley.clone()).selectable(true));
+        let text = caret::selectable(ui, galley.clone());
+        let response = ui.add(egui::Label::new(text).selectable(true));
         if self.links.is_empty() {
             return;
         }
         let hovered = response
             .hover_pos()
-            .and_then(|pos| self.target_at(&galley, (pos - response.rect.min).to_pos2()));
+            .and_then(|pos| link_at(&self.links, &galley, (pos - response.rect.min).to_pos2()));
         if let Some(target) = hovered {
             if response.clicked() {
                 *action = Some(target.action());
@@ -227,44 +276,26 @@ impl Line {
             && let Some(target) = ui.data(|d| d.get_temp::<Target>(id))
             && let Some(path) = target.file()
         {
-            response.context_menu(|ui| {
-                if ui.button("Open in initd").clicked() {
-                    *action = Some(target.action());
-                    ui.close();
-                }
-                #[cfg(windows)]
-                if ui.button("Open with…").clicked() {
-                    *action = Some(Action::OpenWith(path.to_owned()));
-                    ui.close();
-                }
-                if ui.button("Copy path").clicked() {
-                    ui.ctx().copy_text(path.display().to_string());
-                    ui.close();
-                }
-            });
+            egui::Popup::context_menu(&response)
+                .frame(chrome::menu_frame(ui.ctx()))
+                .show(|ui| {
+                    ui.set_width(180.);
+                    ui.spacing_mut().item_spacing.y = 0.;
+                    if chrome::menu_row(ui, Icon::File, "Open in initd", None, false).clicked() {
+                        *action = Some(target.action());
+                        ui.close();
+                    }
+                    #[cfg(windows)]
+                    if chrome::menu_row(ui, Icon::Folder, "Open with…", None, false).clicked() {
+                        *action = Some(Action::OpenWith(path.to_owned()));
+                        ui.close();
+                    }
+                    if chrome::menu_row(ui, Icon::Copy, "Copy path", None, false).clicked() {
+                        ui.ctx().copy_text(path.display().to_string());
+                        ui.close();
+                    }
+                });
         }
-    }
-
-    fn target_at(&self, galley: &egui::Galley, point: egui::Pos2) -> Option<&Target> {
-        // Selectable labels remain one galley across links. Hit-test glyphs
-        // to keep a wrapped line's trailing whitespace non-interactive.
-        let mut offset = 0;
-        for row in &galley.rows {
-            if row.rect().contains(point) {
-                let i = row
-                    .glyphs
-                    .partition_point(|g| g.max_x() < point.x - row.pos.x);
-                if i < row.glyphs.len()
-                    && let Some((byte, _)) = galley.text().char_indices().nth(offset + i)
-                    && let Some((_, target)) = self.links.iter().find(|(r, _)| r.contains(&byte))
-                {
-                    return Some(target);
-                }
-                break;
-            }
-            offset += row.glyphs.len() + usize::from(row.ends_with_newline);
-        }
-        None
     }
 }
 
@@ -284,9 +315,11 @@ struct Block {
 }
 
 #[derive(Default)]
-struct Reply {
+pub(super) struct Reply {
     blocks: Vec<Block>,
-    locations: Vec<Location>,
+    pub(super) locations: Vec<Location>,
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(super) pages: Vec<PathBuf>,
 }
 
 #[derive(Default)]
@@ -295,16 +328,9 @@ struct Builder {
     body: f32,
     code: f32,
     line: Line,
-    heading: usize,
-    lists: Vec<Option<u64>>,
-    marker: String,
-    quote: usize,
-    strong: usize,
-    italic: usize,
-    strike: usize,
+    style: Style,
     link: Option<(usize, Option<Target>)>,
     image: usize,
-    fence: Option<String>,
     table: Vec<Vec<Line>>,
 }
 
@@ -316,23 +342,23 @@ impl Builder {
         let size = if !self.table.is_empty() {
             self.body - 1.
         } else {
-            self.body + [0., 5., 3., 1., 0., 0., 0.][self.heading]
+            self.body + [0., 5., 3., 1., 0., 0., 0.][self.style.heading]
         };
         let font = if mono {
             FontId::monospace(self.code)
-        } else if self.heading > 0 || self.strong > 0 || self.table.len() == 1 {
+        } else if self.style.heading > 0 || self.style.strong > 0 || self.table.len() == 1 {
             FontId::new(size, bold())
         } else {
             FontId::proportional(size)
         };
         let ink = if linked {
-            colors().blue
-        } else if self.quote > 0 {
+            colors().accent
+        } else if self.style.quote > 0 {
             colors().muted
         } else {
             colors().fg
         };
-        let height = (size * if self.heading > 0 { 1.35 } else { 1.6 }).round();
+        let height = (size * if self.style.heading > 0 { 1.35 } else { 1.6 }).round();
         let start = self.line.chars;
         self.line.chars += text.chars().count();
         let next_to_chip = self.line.chips.last().is_some_and(|r| r.end == start);
@@ -358,8 +384,14 @@ impl Builder {
                 }),
                 font_id: font,
                 color: ink,
-                italics: self.italic > 0,
-                strikethrough: if self.strike > 0 {
+                // Links must remain identifiable without a colored accent.
+                underline: if linked {
+                    Stroke::new(0.75_f32, colors().muted)
+                } else {
+                    Stroke::NONE
+                },
+                italics: self.style.italic > 0,
+                strikethrough: if self.style.strike > 0 {
                     Stroke::new(1_f32, ink)
                 } else {
                     Stroke::NONE
@@ -377,6 +409,13 @@ impl Builder {
         {
             self.reply.locations.push(loc.clone());
         }
+        #[cfg(any(windows, target_os = "macos"))]
+        if let Target::File(path) = &target
+            && editor::kind(path) == "HTML"
+            && !self.reply.pages.contains(path)
+        {
+            self.reply.pages.push(path.clone());
+        }
         self.line
             .links
             .push((start..self.line.job.text.len(), target));
@@ -392,41 +431,13 @@ impl Builder {
             return;
         }
         let mut offset = 0;
-        let mut scanned = 0;
-        // Inline code may be a path containing spaces, but a code sample
-        // containing a URL should not turn into a browser action.
-        for token in tokens(text, mono) {
-            let start = scanned;
-            scanned += token.len();
-            if mono && token.contains("://") {
-                continue;
-            }
-            let trimmed = token.trim_start_matches(['(', '[', '\'', '"']);
-            let mut word = trimmed
-                .trim_end()
-                .trim_end_matches(['\'', '"', ',', ';', '.', ':']);
-            // Punctuation around a URL belongs to the sentence. Balanced
-            // parentheses in paths and IPv6 host brackets belong to the URL.
-            for (open, close) in [('(', ')'), ('[', ']')] {
-                if word.ends_with(close) {
-                    let suffix = word
-                        .matches(close)
-                        .count()
-                        .saturating_sub(word.matches(open).count());
-                    let trailing = word.len() - word.trim_end_matches(close).len();
-                    word = &word[..word.len() - suffix.min(trailing)];
-                }
-            }
-            if (word.contains([':', '#', '.', '/', '\\']) || looks_like_file(word))
-                && let Some(target) = Target::parse(word, false)
-            {
-                let begin = start + token.len() - trimmed.len();
-                self.append(&text[offset..begin], mono, false);
-                let index = self.line.job.text.len();
-                self.append(word, mono || matches!(target, Target::Line(_)), true);
-                self.link(index, target);
-                offset = begin + word.len();
-            }
+        for (range, target) in links(text, mono) {
+            self.append(&text[offset..range.start], mono, false);
+            offset = range.end;
+            let index = self.line.job.text.len();
+            let mono = mono || matches!(target, Target::Line(_));
+            self.append(&text[range], mono, true);
+            self.link(index, target);
         }
         self.append(&text[offset..], mono, false);
     }
@@ -434,66 +445,28 @@ impl Builder {
     fn push(&mut self, content: Content) {
         self.reply.blocks.push(Block {
             content,
-            heading: std::mem::take(&mut self.heading) != 0,
-            marker: std::mem::take(&mut self.marker),
-            list_depth: self.lists.len(),
-            quote: self.quote,
+            heading: self.style.heading != 0,
+            marker: std::mem::take(&mut self.style.marker),
+            list_depth: self.style.lists.len(),
+            quote: self.style.quote,
         });
     }
 
     fn flush(&mut self) {
         let line = std::mem::take(&mut self.line);
-        if let Some(language) = self.fence.take() {
+        if let Some(language) = self.style.code.take() {
             self.push(Content::Code(language, line.job.text));
         } else if !line.job.text.is_empty() {
             self.push(Content::Prose(line));
         }
-        self.heading = 0;
     }
 
     fn event(&mut self, event: Event<'_>) {
+        if Style::ends_block(&event) {
+            self.flush();
+        }
+        self.style.event(&event);
         match event {
-            Event::Start(Tag::Heading { level, .. }) => self.heading = level as usize,
-            Event::Start(Tag::BlockQuote(_)) => {
-                self.flush();
-                self.quote += 1;
-            }
-            Event::End(TagEnd::BlockQuote(_)) => {
-                self.flush();
-                self.quote -= 1;
-            }
-            Event::Start(Tag::List(start)) => {
-                self.flush();
-                self.lists.push(start);
-            }
-            Event::End(TagEnd::List(_)) => {
-                self.lists.pop();
-            }
-            Event::Start(Tag::Item) => {
-                self.marker = if let Some(Some(n)) = self.lists.last_mut() {
-                    let marker = format!("{n}.");
-                    *n += 1;
-                    marker
-                } else {
-                    "•".into()
-                };
-            }
-            Event::TaskListMarker(done) => self.marker = if done { "☑" } else { "☐" }.into(),
-            Event::Start(Tag::Strong) => self.strong += 1,
-            Event::End(TagEnd::Strong) => self.strong -= 1,
-            Event::Start(Tag::Emphasis) => self.italic += 1,
-            Event::End(TagEnd::Emphasis) => self.italic -= 1,
-            Event::Start(Tag::Strikethrough) => self.strike += 1,
-            Event::End(TagEnd::Strikethrough) => self.strike -= 1,
-            Event::Start(Tag::CodeBlock(kind)) => {
-                self.flush();
-                self.fence = Some(match kind {
-                    CodeBlockKind::Fenced(info) => {
-                        chrome::short(info.split_whitespace().next().unwrap_or("Code"), 24)
-                    }
-                    CodeBlockKind::Indented => "Code".to_owned(),
-                });
-            }
             Event::Start(Tag::Link { dest_url, .. }) if self.image == 0 => {
                 self.link = Some((self.line.job.text.len(), Target::parse(&dest_url, true)));
             }
@@ -507,7 +480,6 @@ impl Builder {
                 self.append("Image · ", false, false);
             }
             Event::End(TagEnd::Image) => self.image -= 1,
-            Event::Start(Tag::Table(_)) => self.flush(),
             Event::Start(Tag::TableHead | Tag::TableRow) => self.table.push(Vec::new()),
             Event::End(TagEnd::TableCell) => {
                 if let Some(row) = self.table.last_mut() {
@@ -518,22 +490,12 @@ impl Builder {
                 let rows = std::mem::take(&mut self.table);
                 self.push(Content::Table(rows));
             }
-            Event::Text(text) if self.fence.is_some() => self.line.job.text.push_str(&text),
+            Event::Text(text) if self.style.code.is_some() => self.line.job.text.push_str(&text),
             Event::Text(text) => self.text(&text, false),
             Event::Code(text) => self.text(&text, true),
             Event::Html(text) | Event::InlineHtml(text) => self.append(&text, true, false),
             Event::HardBreak | Event::SoftBreak => self.append("\n", false, false),
-            Event::Rule => {
-                self.flush();
-                self.push(Content::Rule);
-            }
-            Event::End(
-                TagEnd::Paragraph
-                | TagEnd::Heading(_)
-                | TagEnd::Item
-                | TagEnd::CodeBlock
-                | TagEnd::HtmlBlock,
-            ) => self.flush(),
+            Event::Rule => self.push(Content::Rule),
             _ => {}
         }
     }
@@ -559,9 +521,7 @@ impl Builder {
         if text.len() > 512 * 1024 {
             return literal();
         }
-        let options =
-            Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
-        for (i, event) in TextMergeStream::new(Parser::new_ext(text, options)).enumerate() {
+        for (i, event) in TextMergeStream::new(Parser::new_ext(text, options())).enumerate() {
             if i >= 32_768 {
                 return literal();
             }
@@ -583,6 +543,7 @@ impl egui::cache::ComputerMut<(&str, u8, u8, bool, Color32), Arc<Reply>> for Mar
 
 fn language(tag: &str) -> &str {
     match tag.to_ascii_lowercase().as_str() {
+        "html" | "htm" => "HTML",
         "rust" | "rs" => "Rust",
         "python" | "py" => "Python",
         "bash" | "zsh" | "sh" | "shell" | "powershell" | "pwsh" => "Shell",
@@ -598,7 +559,13 @@ fn language(tag: &str) -> &str {
     }
 }
 
-fn code_block(ui: &mut Ui, tag: &str, code: &str, size: u8) {
+fn code_block(ui: &mut Ui, tag: &str, code: &str, size: u8, _action: &mut Option<Action>) {
+    #[cfg(any(windows, target_os = "macos"))]
+    if (tag.eq_ignore_ascii_case("html") || tag.eq_ignore_ascii_case("htm"))
+        && html::snippet(ui, code, _action)
+    {
+        return;
+    }
     let lang = language(tag);
     // The newline before a closing fence belongs to the Markdown block.
     // Don't paste it into a terminal along with the command.
@@ -610,7 +577,7 @@ fn code_block(ui: &mut Ui, tag: &str, code: &str, size: u8) {
         .fill(mix(colors().code_bg, colors().fg, 0.02))
         .stroke(Stroke::new(1_f32, edge))
         .inner_margin(egui::Margin::symmetric(10, 5))
-        .corner_radius(10)
+        .corner_radius(7)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             // Measure actual glyphs once. Offer line wrapping only when a
@@ -639,17 +606,15 @@ fn code_block(ui: &mut Ui, tag: &str, code: &str, size: u8) {
                     super::copy_code(ui, text);
                     if overflow
                         && ui
-                            .add(Button::selectable(wrap, label("Wrap")))
-                            .on_hover_text(if wrap {
+                            .add(theme::choice_button(wrap, label("Wrap")))
+                            .tip(if wrap {
                                 "Disable line wrap"
                             } else {
                                 "Wrap long lines"
                             })
                             .clicked()
                     {
-                        scroll::keep_place(ui);
-                        ui.data_mut(|d| d.insert_temp(id, !wrap));
-                        ui.ctx().request_repaint();
+                        scroll::flip(ui, id, wrap);
                     }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.add(egui::Label::new(label(lang)).truncate().selectable(false));
@@ -664,6 +629,7 @@ fn code_block(ui: &mut Ui, tag: &str, code: &str, size: u8) {
                 Stroke::new(1_f32, edge),
             );
             ui.add_space(10.);
+            let galley = caret::selectable(ui, galley);
             if wrap {
                 ui.add(egui::Label::new(galley).selectable(true));
             } else {
@@ -744,7 +710,7 @@ impl Block {
             })
             .show(ui, |ui| match &self.content {
                 Content::Prose(line) => line.show(ui, action),
-                Content::Code(tag, text) => code_block(ui, tag, text, code),
+                Content::Code(tag, text) => code_block(ui, tag, text, code, action),
                 Content::Table(rows) => table(ui, rows, action),
                 Content::Rule => {
                     ui.separator();
@@ -804,13 +770,13 @@ pub(super) fn answer(
     action: &mut Option<Action>,
     streaming: bool,
     reduce_motion: bool,
-) -> Vec<Location> {
+) -> Arc<Reply> {
     let body = egui::TextStyle::Body.resolve(ui.style()).size as u8;
     let code = egui::TextStyle::Monospace.resolve(ui.style()).size as u8;
     let reply = ui.memory_mut(|m| {
         m.caches
             .cache::<egui::cache::FrameCache<Arc<Reply>, Markdown>>()
-            .get((text, body, code, colors().light, colors().blue))
+            .get((text, body, code, colors().light, colors().accent))
     });
     let now = ui.input(|i| i.time);
     let reveal = if streaming && !reduce_motion {
@@ -839,7 +805,11 @@ pub(super) fn answer(
             });
         }
     });
-    reply.locations.clone()
+    #[cfg(any(windows, target_os = "macos"))]
+    for path in &reply.pages {
+        html::file(ui, path, action);
+    }
+    reply
 }
 
 #[cfg(test)]
@@ -958,7 +928,8 @@ mod tests {
 
     #[test]
     fn addresses_and_versions_are_plain_text_even_next_to_real_file_links() {
-        let text = "`127.0.0.1:3000` example.com:8080 `v1.2.3:9` [source](src/a%20b.rs#L12-L14)";
+        let text = "`127.0.0.1:3000` example.com:8080 example.com/docs/index.html `v1.2.3:9` \
+                    [source](src/a%20b.rs#L12-L14)";
         let reply = Builder::parse(text, 15, 13);
         let line = prose(&reply.blocks[0]);
         assert_eq!(line.links.len(), 1);
@@ -1003,7 +974,7 @@ mod tests {
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         let width = ui.available_width();
-                        let locations = answer(ui, source, &mut None, true, true);
+                        let locations = &answer(ui, source, &mut None, true, true).locations;
                         assert_eq!(locations.len(), 1);
                         assert_eq!(locations[0].line, 9);
                         assert!(ui.min_rect().width() <= width + 1.);
@@ -1053,10 +1024,20 @@ mod tests {
 
     #[test]
     fn very_large_responses_remain_selectable_without_unbounded_widget_counts() {
-        let huge = "€ **raw text**\n".repeat(34_000);
-        let reply = Builder::parse(&huge, 15, 13);
-        assert_eq!(reply.blocks.len(), 1);
-        assert_eq!(prose(&reply.blocks[0]).job.text, huge);
+        // Too much text, although it parses into few events.
+        let long = format!("€ **raw text** {}", "word ".repeat(110_000));
+        // Little text, although the rows leave out thousands of cells.
+        let sparse = format!(
+            "{0}\n{1}\n{2}",
+            "|a".repeat(300),
+            "|-".repeat(300),
+            "|1\n".repeat(200)
+        );
+        for source in [long, sparse] {
+            let reply = Builder::parse(&source, 15, 13);
+            assert_eq!(reply.blocks.len(), 1);
+            assert_eq!(prose(&reply.blocks[0]).job.text, source);
+        }
     }
 
     #[test]
@@ -1153,5 +1134,26 @@ mod tests {
         click(find(&out, "Wrap").0);
         let (out, _) = frame(vec![]);
         assert!(find(&out, snippet).1.rows.len() > 1);
+    }
+
+    #[test]
+    fn blocks_in_a_list_item_start_on_their_own_line() {
+        let source = "- text\n  # Head\n- page\n  <div>x</div>\n-\n\nAfter";
+        let reply = Builder::parse(source, 15, 13);
+        let blocks = reply.blocks.iter().map(|b| {
+            let text = prose(b).job.text.trim();
+            (b.marker.as_str(), text, b.heading)
+        });
+        assert_eq!(
+            blocks.collect::<Vec<_>>(),
+            [
+                ("•", "text", false),
+                ("", "Head", true),
+                ("•", "page", false),
+                ("", "<div>x</div>", false),
+                // The marker of an empty item must not move to the next paragraph.
+                ("", "After", false),
+            ]
+        );
     }
 }

@@ -62,6 +62,9 @@ fn public_summaries_and_full_results_survive_restart() -> Result<()> {
             Provider::Claude => {
                 let mut stream = claude::Stream::default();
                 for frame in [
+                    json!({"type":"stream_event","event":{"type":"message_start","message":{"id":"lost"}}}),
+                    json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"abandoned"}}}),
+                    json!({"type":"system","subtype":"api_retry"}),
                     json!({"type":"stream_event","event":{"type":"message_start","message":{"id":"m"}}}),
                     json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"draft"}}}),
                     json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"excluded"}}}),
@@ -73,6 +76,7 @@ fn public_summaries_and_full_results_survive_restart() -> Result<()> {
                         {"type":"tool_use","id":"step","name":"Bash","input":{"command":"cargo test"}}]}}),
                     json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"step","is_error":true,
                         "content":[{"type":"text","text":expected},{"type":"image","data":"excluded"}]}]}}),
+                    json!({"type":"assistant","uuid":"two","message":{"id":"n","content":[{"type":"text","text":"Answer"}]}}),
                     json!({"type":"assistant","uuid":"two","message":{"id":"n","content":[{"type":"text","text":"Answer"}]}}),
                 ] {
                     stream.receive(&frame, &events)?;
@@ -154,47 +158,150 @@ fn retries_remove_provisional_summaries_and_mcp_results_keep_text() -> Result<()
 
 #[test]
 fn late_terminal_output_stays_with_its_background_report() -> Result<()> {
-    let events = RefCell::new(Vec::new());
-    let record = |event| events.borrow_mut().push((Provider::Codex, event));
-    let cancel = AtomicBool::new(false);
-    let sink = Events::new(&record, &cancel);
-    let mut stream = codex::Stream::default();
-    stream.root = "root".into();
-    let mut queue = Requests::default();
-    let mut emit = |method: &str, mut params: Value| {
-        params["threadId"] = json!("root");
-        params["turnId"] = json!("one");
-        stream.receive(method, &params, &sink, &mut queue)
+    for (status, code) in [("completed", 0), ("failed", 2)] {
+        let events = RefCell::new(Vec::new());
+        let record = |event| events.borrow_mut().push((Provider::Codex, event));
+        let cancel = AtomicBool::new(false);
+        let sink = Events::new(&record, &cancel);
+        let mut stream = codex::Stream::default();
+        stream.root = "root".into();
+        let mut queue = Requests::default();
+        let mut emit = |method: &str, mut params: Value| {
+            params["threadId"] = json!("root");
+            params["turnId"] = json!("one");
+            stream.receive(method, &params, &sink, &mut queue)
+        };
+        emit("turn/started", json!({}))?;
+        emit(
+            "item/started",
+            json!({"item":{"type":"commandExecution","id":"cmd","command":"test"}}),
+        )?;
+        emit("turn/completed", json!({"turn":{"status":"completed"}}))?;
+        emit(
+            "item/completed",
+            json!({"item":{"type":"commandExecution","id":"cmd","command":"test","aggregatedOutput":"late output","exitCode":code,"status":status}}),
+        )?;
+        let ctx = eframe::egui::Context::default();
+        let mut desk = crate::store::Desk::default();
+        let job = Job::replay(
+            Route::Single(Provider::Codex),
+            events.into_inner(),
+            Duration::ZERO,
+            desk.session_mut(),
+            &ctx,
+        );
+        let entry = desk.session().history.last().unwrap();
+        let work = entry.work.as_ref().unwrap();
+        assert_eq!(work.details[0].output, "late output");
+        assert_eq!(entry.body, format!("Background terminal {status}."));
+        assert_eq!((entry.failed, work.steps[0].0), (code != 0, code != 0));
+        assert!(
+            job.sides[Provider::Codex as usize].steps[0]
+                .output
+                .is_empty()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unfinished_claude_turn_keeps_the_context_meter() -> Result<()> {
+    let known = crate::model::Usage {
+        used: Some(60_000),
+        limit: Some(200_000),
     };
-    emit("turn/started", json!({}))?;
-    emit(
-        "item/started",
-        json!({"item":{"type":"commandExecution","id":"cmd","command":"test"}}),
+    // Every turn starts a new process. Only its result names the window. A
+    // refused request and Claude Code's own messages measure nothing.
+    for (frame, used) in [
+        (
+            json!({"type":"assistant","local_command_source":"Not enough messages to compact.",
+                "message":{"id":"local","model":"<synthetic>","content":[{"type":"text",
+                "text":"Not enough messages to compact."}],"usage":{"input_tokens":0,
+                "cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0}}}),
+            60_000,
+        ),
+        (
+            json!({"type":"assistant","message":{"id":"m","model":"claude","content":[],
+                "usage":{"input_tokens":2,"cache_read_input_tokens":60_998}}}),
+            61_000,
+        ),
+        (
+            json!({"type":"system","subtype":"compact_boundary",
+                "compact_metadata":{"pre_tokens":60_000,"post_tokens":9_000}}),
+            9_000,
+        ),
+        (
+            json!({"type":"result","subtype":"success","is_error":true,"api_error_status":429,
+                "terminal_reason":"api_error","usage":{"input_tokens":0},"modelUsage":{}}),
+            60_000,
+        ),
+    ] {
+        let signals = RefCell::new(vec![]);
+        let record = |signal| signals.borrow_mut().push((Provider::Claude, signal));
+        let cancel = AtomicBool::new(false);
+        let events = Events::new(&record, &cancel);
+        let _ = claude::Stream::default().receive(&frame, &events);
+        let route = Route::Single(Provider::Claude);
+        let mut s = crate::model::Session::new(vec![], route);
+        s.threads[0].usage = known.clone();
+        let ctx = eframe::egui::Context::default();
+        Job::replay(route, signals.take(), Duration::ZERO, &mut s, &ctx);
+        let usage = &s.threads[0].usage;
+        assert_eq!((usage.used, usage.limit), (Some(used), known.limit));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_command_orphaned_by_an_earlier_process_keeps_its_name() -> Result<()> {
+    let signals = RefCell::new(vec![]);
+    let record = |signal| signals.borrow_mut().push((Provider::Claude, signal));
+    let cancel = AtomicBool::new(false);
+    // Claude Code reports it on the next resume, without the description.
+    claude::Stream::default().receive(
+        &json!({"type":"system","subtype":"task_notification","task_id":"b6hcbdfjd",
+            "tool_use_id":"toolu_1","status":"stopped","output_file":"",
+            "summary":"Orphaned by a previous Claude Code process exit and reported in an aggregate summary."}),
+        &Events::new(&record, &cancel),
     )?;
-    emit("turn/completed", json!({"turn":{"status":"completed"}}))?;
-    emit(
-        "item/completed",
-        json!({"item":{"type":"commandExecution","id":"cmd","command":"test","aggregatedOutput":"late output","exitCode":0,"status":"completed"}}),
-    )?;
+    let route = Route::Single(Provider::Claude);
+    let mut s = crate::model::Session::new(vec![], route);
+    s.subsessions.push_back(crate::model::Subsession {
+        provider: Provider::Claude,
+        id: "b6hcbdfjd".into(),
+        description: "Run dev server".into(),
+        status: "disconnected".into(),
+    });
     let ctx = eframe::egui::Context::default();
-    let mut desk = crate::store::Desk::default();
-    let job = Job::replay(
-        Route::Single(Provider::Codex),
-        events.into_inner(),
-        Duration::ZERO,
-        desk.session_mut(),
-        &ctx,
-    );
-    let entry = desk.session().history.last().unwrap();
-    assert_eq!(
-        entry.work.as_ref().unwrap().details[0].output,
-        "late output"
-    );
-    assert!(!entry.body.contains("late output"));
-    assert!(
-        job.sides[Provider::Codex as usize].steps[0]
-            .output
-            .is_empty()
-    );
+    let mut job = Job::replay(route, signals.take(), Duration::ZERO, &mut s, &ctx);
+    assert!(job.end(Provider::Claude, &mut s, &ctx));
+    assert_eq!(s.subsessions.len(), 1);
+    assert_eq!(s.subsessions[0].status, "stopped");
+    assert_eq!(s.subsessions[0].description, "Run dev server");
+    Ok(())
+}
+
+#[test]
+fn a_claude_command_without_a_reply_shows_what_it_said() -> Result<()> {
+    let signals = RefCell::new(vec![]);
+    let record = |signal| signals.borrow_mut().push((Provider::Claude, signal));
+    let cancel = AtomicBool::new(false);
+    let events = Events::new(&record, &cancel);
+    let mut stream = claude::Stream::default();
+    for frame in [
+        json!({"type":"system","subtype":"status","status":"working"}),
+        json!({"type":"system","subtype":"local_command_output","content":"3 files changed"}),
+        // The result of a local command is an empty success.
+        json!({"type":"result","subtype":"success","is_error":false,"num_turns":0,"result":"",
+            "local_command":"cost"}),
+    ] {
+        stream.receive(&frame, &events)?;
+    }
+    let route = Route::Single(Provider::Claude);
+    let mut s = crate::model::Session::new(vec![], route);
+    let ctx = eframe::egui::Context::default();
+    let mut job = Job::replay(route, signals.take(), Duration::ZERO, &mut s, &ctx);
+    assert!(job.end(Provider::Claude, &mut s, &ctx));
+    assert_eq!(s.history[0].body, "3 files changed");
     Ok(())
 }

@@ -85,7 +85,7 @@ mod tests {
         assert!(state.due(100000));
         state.checked = Some(100000);
         let saved: AppUpdates = serde_json::from_slice(&serde_json::to_vec(&state)?)?;
-        assert!(!saved.due(186399));
+        assert!(!saved.due(100000) && !saved.due(186399));
         assert!(saved.due(186400));
         assert!(saved.due(99999));
         Ok(())

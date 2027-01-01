@@ -1,7 +1,7 @@
 //! Optional local document conversion. Only an explicit composer action starts
 //! a reader. Send the bytes on stdin so a path can never be treated as a URL.
 use crate::{
-    model::{Draft, normalise},
+    model::{Draft, code_path, normalise},
     process,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -18,12 +18,12 @@ const PACKAGE: &str = "markitdown[docx,pdf,pptx,xls,xlsx]==0.1.10";
 const SOURCE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_TEXT: usize = 128 * 1024;
 
-fn extension(path: &Path) -> Option<String> {
+pub(crate) fn extension(path: &Path) -> Option<String> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     EXTENSIONS.contains(&ext.as_str()).then_some(ext)
 }
 
-fn fence_length(text: &str) -> usize {
+pub(crate) fn fence_length(text: &str) -> usize {
     let ticks = text
         .split(|c| c != '`')
         .map(str::len)
@@ -35,27 +35,15 @@ fn fence_length(text: &str) -> usize {
 impl Draft {
     pub fn documents(&self) -> Vec<PathBuf> {
         let mut paths = Vec::new();
-        for (reference, path) in &self.references {
+        for (reference, path) in self.active_references() {
             if extension(path).is_none()
                 || paths.contains(path)
-                || reference.ends_with("/\x60")
+                || reference.trim_end_matches(['`', ' ']).ends_with('/')
                 || reference == "\x60.\x60"
             {
                 continue;
             }
-            // Editing @report.pdf to @report.pdf.bak must detach the PDF.
-            if self.text.match_indices(reference).any(|(i, _)| {
-                if !reference.starts_with('@') {
-                    return true;
-                }
-                let before = self.text[..i].chars().next_back();
-                let after = self.text[i + reference.len()..]
-                    .trim_start_matches(['.', ',', ':', ';', '!', '?', ')', ']']);
-                before.is_none_or(char::is_whitespace)
-                    && after.chars().next().is_none_or(char::is_whitespace)
-            }) {
-                paths.push(path.clone());
-            }
+            paths.push(path.clone());
         }
         paths
     }
@@ -74,7 +62,7 @@ impl Draft {
         }
         // Only the explicit document picker can insert an external path. Show
         // the full reference in the editable draft, even with conversion off.
-        let reference = format!("\x60{}\x60", file.display());
+        let reference = code_path(&file.to_string_lossy());
         self.add_reference(reference, file);
         Ok(())
     }
@@ -258,7 +246,7 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Order, Pending, Provider, Route};
+    use crate::model::{Order, Pending, Provider, Route, at_reference};
 
     #[test]
     fn only_active_document_references_are_converted() -> Result<()> {
@@ -301,6 +289,75 @@ mod tests {
         }
         item.draft.text.push_str(".tmp");
         assert_eq!(item.for_provider(Provider::Claude).text, "@report.XLSX.tmp");
+        assert!(item.draft.inputs().is_empty());
+        item.draft.text = "Review @report.XLSX, please.".into();
+        assert_eq!(item.draft.inputs(), [root.join("report.XLSX")]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_removed_document_is_not_sent_for_one_with_a_longer_name() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = normalise(dir.path())?;
+        let roots = std::slice::from_ref(&root);
+        let short = root.join("report.pdf");
+        let sent = |d: &Draft| {
+            let draft = d.clone();
+            let order = Order::new(Route::Single(Provider::Claude));
+            Pending { draft, order }.for_provider(Provider::Claude).text
+        };
+        for name in [
+            "report.pdf[1].pdf",
+            "report.pdf(1)(2)-signed.docx",
+            "report.pdf（最终）.pdf",
+            "report.pdf#2.pdf",
+            // Only the names that the draft knows tell these from a sentence.
+            "report.pdf,v2.pdf",
+            "report.pdf's.pdf",
+            "report.pdf+notes",
+            "report.pdf的.pdf",
+        ] {
+            let long = root.join(name);
+            let files = [&short, &long].map(|file| (at_reference(file, roots).unwrap(), file));
+            let mut d = Draft {
+                text: format!("Compare {} with {}.", files[1].0, files[0].0),
+                ..Draft::default()
+            };
+            for (reference, file) in &files {
+                d.track_reference(reference.clone(), file.to_path_buf());
+                d.markdown
+                    .push((file.to_path_buf(), format!("Text of {reference}")));
+            }
+            let long = extension(&long).map(|_| long.clone());
+            let both: Vec<_> = [short.clone()].into_iter().chain(long.clone()).collect();
+            assert_eq!(d.documents(), both, "{name}");
+            let left = [vec![short.clone()], long.into_iter().collect()];
+            for (n, left) in left.into_iter().enumerate() {
+                d.text = format!("Read {}.", files[n].0);
+                assert_eq!((d.inputs().len(), &d.documents()), (1, &left), "{name}");
+                let prompt = sent(&d);
+                for (file, (reference, path)) in files.iter().enumerate() {
+                    let text = format!("\nText of {reference}\n");
+                    let kept = file == n && left.contains(path);
+                    assert_eq!(prompt.contains(&text), kept, "{prompt}");
+                }
+            }
+        }
+        // Nor is it for a name that was typed or changed by hand.
+        let mut d = Draft::default();
+        d.track_reference("@report.pdf".into(), short.clone());
+        for (text, counts) in [
+            ("@report.pdf[1].pdf", false),
+            ("@report.pdf(signed).odt", false),
+            ("@report.pdf[1].", true),
+            ("@report.pdf(p. 3)", true),
+            ("@report.pdf#page=3", true),
+        ] {
+            d.text = text.into();
+            d.markdown = vec![(short.clone(), "Total 50".into())];
+            assert_eq!(d.documents().len(), usize::from(counts), "{text}");
+            assert_eq!(sent(&d).contains("Total 50"), counts, "{text}");
+        }
         Ok(())
     }
 
@@ -313,8 +370,49 @@ mod tests {
         let reader = Reader::Cli(root.join("does-not-exist"));
         let result = reader.convert(std::slice::from_ref(&file), &AtomicBool::new(false));
         assert!(result.unwrap_err().to_string().contains("32 MiB"));
+        File::create(&file)?.set_len(SOURCE_BYTES)?;
+        let result = reader.convert(std::slice::from_ref(&file), &AtomicBool::new(false));
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("Could not convert")
+        );
         let result = reader.convert(&[file], &AtomicBool::new(true));
         assert_eq!(result.unwrap_err().to_string(), "Cancelled");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_attached_file_is_read_and_its_text_fits_the_message() -> Result<()> {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir()?;
+        let root = normalise(dir.path())?;
+        // Stands in for MarkItDown and returns whatever it is given.
+        let cli = root.join("reader");
+        fs::write(
+            &cli,
+            "#!/bin/sh\n[ \"$*\" = '--extension csv' ] && exec cat",
+        )?;
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700))?;
+        let reader = Reader::Cli(cli);
+        let files = ["a".repeat(200), "b".into()].map(|name| root.join(name + ".csv"));
+        let convert = |files: &[PathBuf]| reader.convert(files, &AtomicBool::new(false));
+        let refused = |files: &[PathBuf]| convert(files).unwrap_err().to_string();
+        for file in &files {
+            fs::write(file, format!("City\n{}\n", "x".repeat(MAX_TEXT / 2)))?;
+        }
+        let text = &convert(&files[..1])?[0].1;
+        assert!(text.starts_with("City\nx") && text.ends_with('x'));
+        assert!(refused(&files).contains("exceeds 128 KiB"));
+        // The name and the fences are sent too.
+        fs::write(&files[0], "x".repeat(MAX_TEXT - 100))?;
+        assert!(refused(&files[..1]).contains("exceeds 128 KiB"));
+        // The path now leads to a file the user did not attach.
+        fs::remove_file(&files[0])?;
+        symlink(&files[1], &files[0])?;
+        assert!(refused(&files[..1]).contains("Attach it again"));
         Ok(())
     }
 

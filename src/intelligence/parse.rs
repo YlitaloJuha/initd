@@ -6,9 +6,9 @@ use tree_sitter::{Node, ParseOptions, Parser};
 pub(super) fn language(path: &Path) -> Option<tree_sitter::Language> {
     Some(match path.extension()?.to_str()? {
         "rs" => tree_sitter_rust::LANGUAGE.into(),
-        "js" | "jsx" | "mjs" | "cjs" => tree_sitter_javascript::LANGUAGE.into(),
         "ts" | "mts" | "cts" => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-        "tsx" => tree_sitter_typescript::LANGUAGE_TSX.into(),
+        // The TSX grammar also reads JavaScript, so one large table serves both.
+        "tsx" | "js" | "jsx" | "mjs" | "cjs" => tree_sitter_typescript::LANGUAGE_TSX.into(),
         "py" | "pyi" => tree_sitter_python::LANGUAGE.into(),
         "go" => tree_sitter_go::LANGUAGE.into(),
         _ => return None,
@@ -93,11 +93,20 @@ fn test_file(path: &Path) -> bool {
 
 fn test_decl(node: Node<'_>, source: &[u8], name: &str) -> bool {
     name.starts_with("test_")
-        || name.starts_with("Test")
+        // TestCart, but not Testimonial.
+        || name
+            .strip_prefix("Test")
+            .is_some_and(|rest| !rest.starts_with(char::is_lowercase))
         || (node.kind() == "mod_item" && name == "tests")
-        || node.prev_named_sibling().is_some_and(|s| {
-            s.kind() == "attribute_item" && s.utf8_text(source).is_ok_and(|t| t.contains("test"))
-        })
+        || std::iter::successors(node.prev_named_sibling(), |s| s.prev_named_sibling())
+            .take(16)
+            .take_while(|s| matches!(s.kind(), "attribute_item" | "line_comment"))
+            .any(|s| {
+                s.kind() == "attribute_item"
+                    && s.utf8_text(source).is_ok_and(|t| {
+                        t.contains("test") && !t.contains("not(test") && !t.contains("cfg_attr(")
+                    })
+            })
 }
 
 struct Walk<'a> {

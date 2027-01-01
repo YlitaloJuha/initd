@@ -113,6 +113,9 @@ pub struct Window {
     /// Length of the window in minutes, when the provider names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minutes: Option<i64>,
+    /// Used up, so that work waits for the reset. Says nothing after a restart.
+    #[serde(skip)]
+    pub spent: bool,
 }
 
 /// How spending compares with the share of the window that has passed.
@@ -167,10 +170,9 @@ impl Window {
     /// The label without a leading provider name, which the heading already shows.
     pub fn title(&self, p: Provider) -> &str {
         self.label
-            .strip_prefix(p.name())
-            .and_then(|rest| rest.strip_prefix(" · "))
-            .filter(|rest| !rest.is_empty())
-            .unwrap_or(&self.label)
+            .split_once(" · ")
+            .filter(|(name, rest)| name.eq_ignore_ascii_case(p.name()) && !rest.is_empty())
+            .map_or(&self.label, |(_, rest)| rest)
     }
 }
 
@@ -193,6 +195,8 @@ pub fn codex_windows(snapshot: &Value, now: i64) -> Vec<Window> {
         .as_str()
         .or_else(|| snapshot["limitId"].as_str())
         .unwrap_or("Codex");
+    // Other limits belong to a model, which need not be the one in use.
+    let general = matches!(snapshot["limitId"].as_str(), None | Some("codex"));
     ["primary", "secondary"]
         .into_iter()
         .filter_map(|key| {
@@ -215,39 +219,67 @@ pub fn codex_windows(snapshot: &Value, now: i64) -> Vec<Window> {
                 seen: now,
                 state: String::new(),
                 minutes,
+                spent: general && used >= 100.,
             })
         })
         .collect()
 }
 pub fn claude_windows(v: &Value, now: i64) -> Vec<Window> {
-    let mut windows = vec![];
-    if let Some(kind) = v["rateLimitType"].as_str() {
-        let label = match kind {
-            "five_hour" => "5 h".into(),
-            "seven_day" => "Weekly".into(),
-            _ => kind.replace('_', " "),
-        };
-        // The window's kind names its length; other kinds have no clock.
-        let minutes = if kind == "five_hour" {
-            Some(300)
-        } else if kind.starts_with("seven_day") {
-            Some(10080)
-        } else {
-            None
-        };
-        windows.push(Window {
-            label,
-            used: v["utilization"]
-                .as_f64()
-                .map(|n| 100. * n)
-                .filter(|n| n.is_finite() && *n >= 0.),
-            state: v["status"].as_str().unwrap_or("").replace('_', " "),
-            reset: v["resetsAt"].as_i64(),
-            seen: now,
-            minutes,
-        });
-    }
-    windows
+    let Some(kind) = v["rateLimitType"].as_str() else {
+        return vec![];
+    };
+    // The window's kind names its length; other kinds have no clock.
+    let (label, minutes) = match kind {
+        "five_hour" => ("5 h".into(), Some(300)),
+        "seven_day" => ("Weekly".into(), Some(10080)),
+        _ => (
+            kind.replace('_', " "),
+            kind.starts_with("seven_day").then_some(10080),
+        ),
+    };
+    // Extra usage lets work go on past the limit.
+    let extra = v["isUsingOverage"] == true
+        || matches!(
+            v["overageStatus"].as_str(),
+            Some("allowed" | "allowed_warning")
+        );
+    vec![Window {
+        label,
+        used: v["utilization"]
+            .as_f64()
+            .map(|n| 100. * n)
+            .filter(|n| n.is_finite() && *n >= 0.),
+        state: v["status"].as_str().unwrap_or("").replace('_', " "),
+        reset: v["resetsAt"].as_i64(),
+        seen: now,
+        minutes,
+        spent: v["status"] == "rejected" && minutes.is_some() && !extra,
+    }]
+}
+
+/// The limit that stopped a turn, in words, and when work can go on. `None`
+/// when the provider did not report one.
+pub fn limit_reached(p: Provider, limits: &[Window], now: i64) -> Option<(String, Option<i64>)> {
+    let spent = limits.iter().filter(|w| w.spent);
+    // The last one to reset is the one to wait for.
+    let last = spent
+        .filter(|w| w.reset.is_none_or(|at| at > now))
+        .max_by_key(|w| w.reset.unwrap_or(i64::MAX))?;
+    let title = last.label.rsplit(" · ").next().unwrap_or_default();
+    let name = match title.rsplit_once(' ') {
+        Some((n, "h")) => format!("{n}-hour"),
+        Some((n, "days")) => format!("{n}-day"),
+        Some(("seven day", model)) => format!("weekly {}", crate::model::effort_name(model)),
+        Some(("seven day overage", _)) => "weekly model".into(),
+        _ => title.to_lowercase(),
+    };
+    let text = format!("{} reached its {name} limit.", p.name());
+    // To the next full minute, so that work never goes on before the time shown.
+    let at = last.reset.map(|at| at.saturating_add(59) / 60 * 60);
+    Some(match at.and_then(crate::model::at_time) {
+        Some(time) => (format!("{text} It resets {time}."), at),
+        None => (format!("{text} Check Usage before retrying."), None),
+    })
 }
 
 pub fn merge_windows(dest: &mut Vec<Window>, incoming: impl IntoIterator<Item = Window>) {
@@ -455,17 +487,18 @@ mod tests {
             tokens: Some(tokens(n)),
             usd: None,
         };
-        // A ledger saved by an earlier release has only regular totals.
-        let mut ledger: Ledger = serde_json::from_value(json!({
-            "codex_total": tokens(100), "claude_totals": [charge(100)], "limits": [[], []]
-        }))
-        .unwrap();
-        for (freehand, resumed, total, delta) in [
-            (true, false, 500, 500),
-            (false, true, 110, 10),
-            (true, true, 522, 22),
-        ] {
-            for p in [Provider::Claude, Provider::Codex] {
+        // Most sessions use one provider, so each has to be saved without the other.
+        for p in crate::model::BOTH {
+            // A ledger saved by an earlier release has only regular totals.
+            let mut ledger: Ledger = serde_json::from_value(json!({
+                "codex_total": tokens(100), "claude_totals": [charge(100)], "limits": [[], []]
+            }))
+            .unwrap();
+            for (freehand, resumed, total, delta) in [
+                (true, false, 500, 500),
+                (false, true, 110, 10),
+                (true, true, 522, 22),
+            ] {
                 let mut m = Meter {
                     freehand,
                     resumed,
@@ -491,8 +524,8 @@ mod tests {
                     serde_json::from_value::<Record>(saved).unwrap().freehand,
                     freehand
                 );
+                ledger = serde_json::from_value(serde_json::to_value(&ledger).unwrap()).unwrap();
             }
-            ledger = serde_json::from_value(serde_json::to_value(&ledger).unwrap()).unwrap();
         }
     }
 
@@ -591,6 +624,89 @@ mod tests {
         assert_eq!(old[0].tokens.unwrap().input, 300);
     }
     #[test]
+    fn a_resumed_claude_turn_is_charged_by_model_or_from_its_own_counters() {
+        let input = |input| Tokens {
+            input,
+            ..Default::default()
+        };
+        let row = |model: &str, n: Option<u64>, usd| Charge {
+            model: model.into(),
+            tokens: n.map(input),
+            usd,
+        };
+        let mut saved = Baseline::default();
+        let mut turn = |totals: Vec<Charge>, usd| {
+            let report = ClaudeReport {
+                restored: true,
+                totals,
+                turn: Some(input(4)),
+                usd: Some(usd),
+            };
+            let charges = report.charges(&mut saved, "main");
+            charges
+                .into_iter()
+                .map(|c| (c.model, c.tokens.unwrap().input, c.usd))
+                .collect::<Vec<_>>()
+        };
+        let main = |n, usd| ("main".to_owned(), n, usd);
+        let own_counters = [main(4, None)];
+        let idle = || row("idle", Some(20), None);
+        let first = vec![row("main", Some(100), Some(1.)), idle()];
+        assert_eq!(turn(first, 1.), own_counters);
+        // A model that did nothing adds no charge, and a new one is not lost.
+        let helper = || row("helper", Some(5), Some(0.25));
+        let next = vec![row("main", Some(130), Some(1.5)), idle(), helper()];
+        assert_eq!(
+            turn(next, 1.75),
+            [main(30, Some(0.5)), ("helper".into(), 5, Some(0.25))]
+        );
+        // The CLI's own total can start over. That is unknown, never a refund.
+        let cheaper = vec![row("main", Some(140), Some(0.1)), idle(), helper()];
+        assert_eq!(turn(cheaper, 0.35), [main(10, None)]);
+        // A model gone from the totals means they no longer continue the old ones.
+        let only_main = |n| row("main", Some(n), None);
+        assert_eq!(turn(vec![only_main(150)], 2.), own_counters);
+        // With one model, the session total is that model's cost.
+        assert_eq!(turn(vec![only_main(160)], 2.25), [main(10, Some(0.25))]);
+        let uncounted = vec![only_main(170), row("helper", None, Some(0.25))];
+        assert_eq!(turn(uncounted, 2.5), own_counters);
+    }
+    #[test]
+    fn an_unseen_interruption_only_breaks_its_own_providers_totals() {
+        let mut ledger = Ledger::default();
+        let claude = |ledger: &mut Ledger, total| {
+            let input = |input| {
+                Some(Tokens {
+                    input,
+                    ..Default::default()
+                })
+            };
+            let mut meter = Meter {
+                claude: Some(ClaudeReport {
+                    restored: true,
+                    totals: vec![Charge {
+                        model: "main".into(),
+                        tokens: input(total),
+                        usd: None,
+                    }],
+                    turn: input(4),
+                    usd: None,
+                }),
+                ..Default::default()
+            };
+            meter.finish(Provider::Claude, ledger, 1, false);
+            ledger.records.last().unwrap().charges[0]
+                .tokens
+                .unwrap()
+                .input
+        };
+        claude(&mut ledger, 100);
+        Meter::default().finish(Provider::Codex, &mut ledger, 1, true);
+        assert_eq!(claude(&mut ledger, 110), 10);
+        Meter::default().finish(Provider::Claude, &mut ledger, 1, true);
+        assert_eq!(claude(&mut ledger, 200), 4);
+    }
+    #[test]
     fn rate_limit_units_and_stale_snapshots() {
         let mut windows = codex_windows(
             &json!({"primary":{"usedPercent":35,"resetsAt":111,"windowDurationMins":300},"secondary":{"usedPercent":40,"windowDurationMins":10080}}),
@@ -603,12 +719,79 @@ mod tests {
         merge_windows(&mut windows, old);
         assert_eq!(windows.len(), 2);
         assert_eq!(windows[0].used, Some(35.));
+        let newer = codex_windows(
+            &json!({"primary":{"usedPercent":60,"windowDurationMins":300}}),
+            51,
+        );
+        merge_windows(&mut windows, newer);
+        let used = windows.iter().map(|w| w.used.unwrap()).collect::<Vec<_>>();
+        assert_eq!(used, [60., 40.]);
         let claude = claude_windows(
             &json!({"utilization":0.45,"rateLimitType":"five_hour","resetsAt":90}),
             80,
         );
         assert_eq!(claude[0].used, Some(45.));
         assert_eq!(claude[0].reset, Some(90));
+    }
+    #[test]
+    fn a_limit_is_named_only_from_what_the_provider_said_about_it() {
+        let now = jiff::Timestamp::now().as_second() / 60 * 60;
+        let (soon, later) = (now + 90, now + 6 * 86400);
+        let claude = |reports: &[Value]| {
+            let mut limits = vec![];
+            for report in reports {
+                merge_windows(&mut limits, claude_windows(report, now));
+            }
+            limit_reached(Provider::Claude, &limits, now)
+        };
+        let codex = |snapshot| {
+            let limits = codex_windows(&snapshot, now);
+            limit_reached(Provider::Codex, &limits, now)
+        };
+        let hit = |kind, at: Value| json!({"status":"rejected","rateLimitType":kind,"resetsAt":at});
+        let known = |name: &str, at: i64| {
+            let when = crate::model::at_time(at).unwrap();
+            Some((format!("{name} limit. It resets {when}."), Some(at)))
+        };
+        let unknown = |name: &str| {
+            let text = format!("Claude reached its {name} limit. Check Usage before retrying.");
+            Some((text, None))
+        };
+        assert!(crate::model::at_time(now).unwrap().starts_with("at "));
+        assert!(crate::model::at_time(later).unwrap().starts_with("on "));
+        // The clock shows whole minutes, so the next one is the first that is right.
+        let five = hit("five_hour", json!(soon));
+        let hour = known("Claude reached its 5-hour", now + 120);
+        assert_eq!(claude(std::slice::from_ref(&five)), hour);
+        let week = hit("seven_day_opus", json!(later));
+        let opus = known("Claude reached its weekly Opus", later);
+        assert_eq!(claude(&[week.clone(), five.clone()]), opus);
+        for at in [Value::Null, json!(now * 1000)] {
+            let said = claude(&[hit("seven_day", at), five.clone()]);
+            assert_eq!(said, unknown("weekly"));
+        }
+        let [mut paid, mut using] = [five.clone(), five.clone()];
+        paid["overageStatus"] = json!("allowed");
+        using["isUsingOverage"] = json!(true);
+        let ok = json!({"status":"allowed","rateLimitType":"five_hour","resetsAt":soon});
+        let past = hit("five_hour", json!(now));
+        let overage = hit("overage", json!(later));
+        for quiet in [paid, using, past, overage, ok.clone(), json!({})] {
+            assert_eq!(claude(&[quiet]), None);
+        }
+        assert_eq!(claude(&[five, ok]), None);
+
+        let window =
+            |used, mins, at| json!({"usedPercent":used,"windowDurationMins":mins,"resetsAt":at});
+        let snapshot = |first, second| json!({"limitId":"codex","primary":window(first, 300, soon),"secondary":window(second, 10080, later)});
+        let both = known("Codex reached its weekly", later);
+        assert_eq!(codex(snapshot(100, 100)), both);
+        let hour = known("Codex reached its 5-hour", now + 120);
+        assert_eq!(codex(snapshot(100, 99)), hour);
+        assert_eq!(codex(snapshot(99, 99)), None);
+        let mut other = snapshot(100, 100);
+        other["limitId"] = json!("codex_other");
+        assert_eq!(codex(other), None);
     }
     #[test]
     fn window_lengths_come_from_the_provider_report() {
@@ -711,6 +894,9 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(named("Codex · Weekly").title(Provider::Codex), "Weekly");
+        // The CLI names its main limit only by ID.
+        let main = json!({"limitId":"codex","limitName":null,"primary":{"usedPercent":13,"windowDurationMins":300}});
+        assert_eq!(codex_windows(&main, 0)[0].title(Provider::Codex), "5 h");
         assert_eq!(named("Weekly").title(Provider::Claude), "Weekly");
         assert_eq!(
             named("GPT-Spark · 5 h").title(Provider::Codex),

@@ -21,7 +21,12 @@ if [[ -o interactive ]]; then
   }
   function _initd_after {
     local rc=$?
+    emulate -L zsh
     builtin printf '\033]1337;initd;__TAG__;end;%s\a' "$rc"
+    local dir=${PWD//\%/%25}
+    if [[ "$dir" != *[[:cntrl:]]* ]]; then
+      builtin printf '\033]1337;initd;__TAG__;folder;%s\a' "${dir//;/%3B}"
+    fi
   }
   preexec_functions+=(_initd_before)
   precmd_functions=(_initd_after "${precmd_functions[@]}")

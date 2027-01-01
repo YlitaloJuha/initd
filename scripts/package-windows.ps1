@@ -51,7 +51,9 @@ try {
     if ($version -notmatch '^\d+\.\d+\.\d+$' -or ($version.Split('.') | Where-Object { [int]$_ -gt 65535 })) {
         throw "Expected a numeric major.minor.patch version with 16-bit components, got $version."
     }
-    cargo build --locked --release --target $target --message-format=json-render-diagnostics |
+    # Panic messages name source files. Keep the account name out of their paths.
+    $paths = "target.$target.rustflags=['--remap-path-prefix=$HOME=~']"
+    cargo build --config $paths --locked --release --target $target --message-format=json-render-diagnostics |
         ForEach-Object {
             $item = $_ | ConvertFrom-Json
             if ($item.package_id -eq $package.id) {

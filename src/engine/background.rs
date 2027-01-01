@@ -15,6 +15,7 @@ pub(super) enum Phase {
 #[derive(PartialEq, Eq)]
 pub(super) struct Binding {
     exe: PathBuf,
+    guidance: String,
     #[cfg(any(windows, target_os = "macos"))]
     browser: Option<crate::browser_tools::Grant>,
     #[cfg(any(windows, target_os = "macos"))]
@@ -36,6 +37,7 @@ impl Binding {
         profile.project_rules.clear();
         Some(Self {
             exe: turn.exe.clone(),
+            guidance: turn.guidance.clone(),
             #[cfg(any(windows, target_os = "macos"))]
             browser: plan.browser.clone(),
             #[cfg(any(windows, target_os = "macos"))]
@@ -52,13 +54,18 @@ impl Binding {
 impl Live {
     fn checkpoint(&self, session: &mut Session, provider: Provider) {
         for (id, (name, status)) in &self.agents {
-            session
-                .subsessions
-                .retain(|a| a.id != *id || a.provider != provider);
+            let mut description: String = name.chars().take(180).collect();
+            session.subsessions.retain_mut(|a| {
+                let same = a.id == *id && a.provider == provider;
+                if same && description.is_empty() {
+                    description = std::mem::take(&mut a.description);
+                }
+                !same
+            });
             session.subsessions.push_front(model::Subsession {
                 provider,
                 id: id.clone(),
-                description: name.chars().take(180).collect(),
+                description,
                 status: status.clone(),
             });
         }
@@ -104,6 +111,7 @@ impl Live {
                 done: String::new(),
                 detail: String::new(),
                 output: String::new(),
+                reads: false,
                 failed: false,
                 shown: false,
                 started: Instant::now(),
@@ -117,6 +125,7 @@ impl Live {
         if !update.doing.is_empty() {
             step.doing = update.doing;
             step.done = update.done;
+            step.reads = update.reads;
         }
         if !update.detail.is_empty() {
             step.detail = update.detail;
@@ -138,7 +147,10 @@ impl Live {
         let first = self.steps.first().map(|step| step.started.elapsed());
         let secs = worked
             .or(first)
-            .or_else(|| (!self.summary.is_empty()).then_some(Duration::ZERO))?
+            .or_else(|| {
+                let more = !self.summary.is_empty() || !self.todos.is_empty();
+                more.then_some(Duration::ZERO)
+            })?
             .as_secs();
         let (steps, details) = self
             .steps
@@ -148,8 +160,8 @@ impl Live {
                 let detail = model::StepDetail {
                     input: step.detail,
                     output: step.output,
-                    output_file: None,
                     secs: step.took.map(|t| t.as_secs()),
+                    ..Default::default()
                 };
                 (title, detail)
             })
@@ -159,6 +171,7 @@ impl Live {
             steps,
             details,
             summary: std::mem::take(&mut self.summary),
+            todos: std::mem::take(&mut self.todos),
         })
     }
 
@@ -189,14 +202,21 @@ impl Live {
         line
     }
 
+    // Name the limit behind an error and say when it resets, where that is known.
+    fn explain(&mut self, p: Provider, error: Option<String>) -> (Option<String>, Option<i64>) {
+        let now = jiff::Timestamp::now().as_second();
+        let limited = std::mem::take(&mut self.limited) && error.is_some();
+        match crate::usage::limit_reached(p, &self.limits, now).filter(|_| limited) {
+            Some((text, reset)) => (Some(text), reset),
+            None => (error, None),
+        }
+    }
+
     fn begin_meter(&mut self) {
-        let fast = self.meter.fast;
-        let freehand = self.meter.freehand;
-        let model = std::mem::take(&mut self.meter.model);
-        self.meter = Default::default();
-        self.meter.model = model;
-        self.meter.fast = fast;
-        self.meter.freehand = freehand;
+        let last = std::mem::take(&mut self.meter);
+        self.meter.model = last.model;
+        self.meter.fast = last.fast;
+        self.meter.freehand = last.freehand;
         self.meter.resumed = true;
     }
 }
@@ -220,14 +240,23 @@ impl Job {
 
     pub fn follow_up(&mut self, plan: Prepared, pending: &Pending) -> Result<()> {
         ensure!(self.compatible(&plan), "Wait for background work to finish");
-        let turn = plan.turn;
+        self.beside.clear();
+        let rows = plan.seen;
         let stamp = plan.installation.context("Missing CLI version")?;
-        self.controls
-            .try_send(Control::Submit(Box::new(turn), stamp))
-            .map_err(|_| {
+        let submit = Control::Submit(Box::new(plan.turn), stamp);
+        let controls = self.controls.clone();
+        let start = move || {
+            controls.try_send(submit).map_err(|_| {
                 anyhow::anyhow!("The provider disconnected before receiving this prompt.")
-            })?;
-        self.phase = Phase::Resuming(Box::new(pending.clone()));
+            })
+        };
+        let prompt = Box::new(pending.clone());
+        self.phase = Phase::Resuming(prompt.clone());
+        self.held = Some(Held {
+            rows,
+            start: Box::new(start),
+            prompt: Some(prompt),
+        });
         Ok(())
     }
 
@@ -258,6 +287,7 @@ impl Job {
         let failed = error.is_some() || self.stopping();
         let worked = self.started.elapsed();
         let live = &mut self.sides[p as usize];
+        let (error, reset) = live.explain(p, error);
         live.meter
             .finish(p, &mut s.ledger, worked.as_millis() as u64, failed);
         live.finished = !keep;
@@ -273,11 +303,34 @@ impl Job {
         }
         live.checkpoint(s, p);
         let mut line = live.take_output(p.name().into(), error, failed, Some(worked));
+        let root = s.folders.first().cloned().unwrap_or_default();
+        s.touched
+            .extend(line.files.iter().map(|file| root.join(file)));
+        line.changes = live.changes.take().map(|(mut changes, paths)| {
+            let listed = |file: &PathBuf| paths.contains(&root.join(file));
+            changes.others = line.files.iter().filter(|f| !listed(f)).cloned().collect();
+            changes.beside = std::mem::take(&mut self.beside);
+            s.touched.extend(paths);
+            changes
+        });
         if line.body.trim().is_empty() {
             line.body = if failed { "Stopped." } else { "Turn complete." }.into();
         }
         s.history.push(line);
+        // Everything but a command brought the old text of a moved chat along.
+        let asked = s.history.iter().rev();
+        let asked = asked
+            .filter(|e| e.input)
+            .find(|e| e.author.starts_with("You  ·  "));
+        let told = asked.is_some_and(|e| !model::is_command(&e.body));
+        let free = self.sides[p as usize].freehand();
+        let thread = s.thread_mut(p, free);
+        // Without an ID it never got that far.
+        if told && thread.id.is_some() {
+            thread.before = 0;
+        }
         s.finish(!failed);
+        s.reset = s.reset.max(reset);
     }
 
     pub(super) fn finish_background(
@@ -287,11 +340,13 @@ impl Job {
         error: Option<String>,
     ) {
         let stopped = self.stopping();
+        s.armed &= !stopped;
         self.restore_unsent(
             s,
             &format!("{} stopped before receiving the prompt.", p.name()),
         );
         let live = &mut self.sides[p as usize];
+        let (error, reset) = live.explain(p, error);
         live.finished = true;
         live.settle_agents(if stopped {
             "stopped"
@@ -325,13 +380,15 @@ impl Job {
                     .front()
                     .is_some_and(|next| next.order.route.provider() == p)
             {
-                s.paused = true;
+                s.hold();
+                s.reset = s.reset.max(reset);
             }
         }
     }
 
     pub(super) fn finish_wake(&mut self, s: &mut Session, p: Provider, error: Option<String>) {
         let live = &mut self.sides[p as usize];
+        let (error, _) = live.explain(p, error);
         let failed = error.is_some();
         if live.meter.measured() {
             // A notification turn has no user-visible start time. Do not
@@ -370,19 +427,21 @@ impl Job {
         } else {
             &report.name
         };
-        let mut entry = Entry::output(format!("{} · {name}", p.name()), report.text);
-        entry.freehand = freehand;
+        let author = format!("{} · {name}", p.name());
+        let mut live = Live {
+            answer: report.text,
+            files: report.files,
+            locations: report.locations,
+            ..Default::default()
+        };
+        live.meter.freehand = freehand;
+        let task = report.step.as_ref().map(|step| step.id.clone());
         if let Some(step) = report.step {
-            let mut background = Live::default();
-            background.step(*step);
-            entry.work = background.take_work(None);
+            live.step(*step);
         }
-        entry.files = report.files;
-        entry.failed = report.failed;
-        for location in report.locations {
-            if !entry.locations.contains(&location) {
-                entry.locations.push(location);
-            }
+        let mut entry = live.take_output(author, None, report.failed, None);
+        if let Some(detail) = entry.work.as_mut().and_then(|w| w.details.first_mut()) {
+            detail.task_id = task.filter(|id| !id.is_empty());
         }
         push_report(s, entry);
     }

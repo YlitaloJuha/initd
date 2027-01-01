@@ -16,9 +16,20 @@ for feature in "$@"; do
     esac
 done
 
+python3 scripts/check-secrets.py
+python3 scripts/test-secrets.py
+python3 scripts/test-blocklist.py
+python3 scripts/test-prove-test.py
+if command -v zsh >/dev/null; then
+    python3 scripts/test-fixture.py
+fi
+if [ "$(uname -s)" = Darwin ]; then
+    python3 scripts/test-notices.py
+fi
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+sh scripts/run-ignored.sh workspace::loose::tests::many_small_files_move_quickly
 
 for feature in "$@"; do
     case "$feature" in
@@ -26,22 +37,32 @@ for feature in "$@"; do
             cargo clippy --locked --all-targets --target aarch64-pc-windows-msvc -- -D warnings
             ;;
         --previews)
-            cargo test --locked --lib previews -- --ignored --nocapture
+            sh scripts/run-ignored.sh ui::tests::previews
             ;;
         --t3)
-            cargo test --locked --lib provider::recordings -- --ignored --nocapture
+            sh scripts/run-ignored.sh provider::recordings::claude_recordings \
+                provider::recordings::codex_recordings
+            if rustc --print cfg | grep -qx unix; then
+                sh scripts/run-ignored.sh provider::recordings::claude_background_recordings \
+                    provider::recordings::codex_children_with_an_earlier_parent_completion
+            fi
             ;;
         --benchmark)
-            cargo test --release --locked --lib long_session -- --ignored --nocapture
+            sh scripts/run-ignored.sh --release ui::tests::long_session
             ;;
         --providers)
             # Never borrow the developer's sign-in or model preferences.
             mkdir -p build
             home="$(mktemp -d "$PWD/build/cli-smoke-XXXXXX")"
             mkdir "$home/claude" "$home/codex"
-            CLAUDE_CONFIG_DIR="$home/claude" CODEX_HOME="$home/codex" \
-              CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
-              cargo test --locked --lib installed_ -- --ignored --nocapture
+            (
+                export CLAUDE_CONFIG_DIR="$home/claude" CODEX_HOME="$home/codex"
+                export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+                sh scripts/run-ignored.sh provider::tests::installed_catalogues
+                if rustc --print cfg | grep -qx unix; then
+                    sh scripts/run-ignored.sh plugins::tests::installed_clis_list_their_plugins
+                fi
+            )
             ;;
         --feeds)
             # Only the public release metadata, on request. No CLI update.
@@ -55,7 +76,7 @@ for feature in "$@"; do
             fetch_public codex-notes.xml https://developers.openai.com/codex/changelog/rss.xml
             fetch_public claude-tags.json 'https://registry.npmjs.org/-/package/@anthropic-ai%2fclaude-code/dist-tags'
             fetch_public codex-tags.json 'https://registry.npmjs.org/-/package/@openai%2fcodex/dist-tags'
-            cargo test --locked --lib public_samples -- --ignored --nocapture
+            sh scripts/run-ignored.sh news::tests::public_samples
             ;;
     esac
 done

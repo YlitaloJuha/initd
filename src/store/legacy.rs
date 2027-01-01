@@ -1,4 +1,4 @@
-//! Convert saved two-provider work before it can reach the single-provider dispatcher.
+//! Upgrade saved session data before deserializing the current format.
 use super::{Desk, Snapshot};
 use crate::model::{BOTH, Pending, Provider, Route, Session};
 use anyhow::{Context, Result};
@@ -38,6 +38,11 @@ fn recover_note(task: &mut Value) {
 
 pub(super) fn read(reader: impl Read) -> Result<Snapshot<Desk>> {
     let mut raw: Value = serde_json::from_reader(reader)?;
+    // The previous 110% size is now the baseline. New saves use
+    // interface_scale so a new selection of 110% survives future restarts.
+    if raw["appearance"]["scale"] == 110 {
+        raw["appearance"]["scale"] = Value::from(100);
+    }
     if raw["default_route"] == "Duet" {
         raw["default_route"] = Value::Null;
     }
@@ -46,6 +51,15 @@ pub(super) fn read(reader: impl Read) -> Result<Snapshot<Desk>> {
     if let Some(sessions) = raw.get_mut("sessions").and_then(Value::as_array_mut) {
         for (index, s) in sessions.iter_mut().enumerate() {
             restore_provider(s.get_mut("order").context("Missing session order")?)?;
+            // Earlier temporary chats kept only the old path. Their links
+            // resolved against the first folder, if the chat still had one.
+            if s["moved"].is_string() {
+                let old = s["moved"].take();
+                s["moved"] = match s["folders"].as_array().and_then(|dirs| dirs.first()) {
+                    Some(current) => Value::Array(vec![old, current.clone()]),
+                    None => Value::Null,
+                };
+            }
             if let Some(note) = s["decision"].as_str().filter(|n| !n.trim().is_empty()) {
                 notes.push((index, note.to_owned()));
             }
@@ -103,6 +117,62 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn a_chat_saved_before_the_destination_was_stored_still_opens() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = crate::model::normalise(dir.path())?;
+        let profile = root.join("profile");
+        let old = profile.join("initd-scratch/0123456789ab/temporary");
+        let current = root.join("shop");
+        let other = root.join("other");
+        fs::create_dir(&current)?;
+        fs::create_dir(&other)?;
+        let (mut store, mut desk) = Store::open(profile.clone())?;
+        desk.session_mut().folders = vec![current.clone(), other.clone()];
+        desk.session_mut().draft.text = "unsent draft".into();
+        store.save(&mut desk)?;
+        drop(store);
+
+        let index = profile.join("sessions.json");
+        let mut raw: Value = serde_json::from_slice(&fs::read(&index)?)?;
+        raw["sessions"][0]["moved"] = json!(old);
+        fs::write(&index, serde_json::to_vec(&raw)?)?;
+        let (mut store, mut desk) = Store::open(profile.clone())?;
+        assert_eq!(desk.session().current(&old.join("a")), current.join("a"));
+        // After migration, changing the first folder must not retarget a link.
+        desk.session_mut().folders.swap(0, 1);
+        store.save(&mut desk)?;
+        drop(store);
+        let (_store, desk) = Store::open(profile)?;
+        assert_eq!(desk.session().draft.text, "unsent draft");
+        assert_eq!(desk.session().folders[0], other);
+        assert_eq!(desk.session().current(&old.join("a")), current.join("a"));
+        Ok(())
+    }
+
+    #[test]
+    fn previous_interface_scale_is_rebased_only_once() -> Result<()> {
+        for (old, expected) in [(90, 90), (100, 100), (110, 100), (125, 125)] {
+            let mut raw = serde_json::to_value(Desk::default())?;
+            raw["appearance"]
+                .as_object_mut()
+                .unwrap()
+                .remove("interface_scale");
+            raw["appearance"]["scale"] = json!(old);
+            let mut saved = read(serde_json::to_vec(&raw)?.as_slice())?;
+            assert_eq!(saved.desk.appearance.scale, expected);
+            saved.desk.appearance.scale = 110;
+            assert_eq!(
+                read(serde_json::to_vec(&saved)?.as_slice())?
+                    .desk
+                    .appearance
+                    .scale,
+                110
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn incomplete_saved_profiles_return_an_error() {
         let mut order = json!({"route":"Duet", "profiles":[]});
         assert!(restore_provider(&mut order).is_err());
@@ -152,11 +222,14 @@ mod tests {
             assert_eq!(s.history.len(), 1);
             assert_eq!(desk.sessions.len(), 3);
             let note = &desk.sessions[2];
+            assert_eq!(note.title, "Recovered note · Checkout");
             assert_eq!(note.draft.text, "Private note");
             assert!(note.queue.is_empty() && note.history.is_empty());
             let recovered = &desk.sessions[1];
+            assert_eq!(recovered.title, "Recovered draft · Checkout");
             assert_eq!(recovered.folders, s.folders);
             assert_eq!(recovered.order.primary(), Provider::Codex);
+            assert_eq!(recovered.order.profiles[1].mode, "untrusted");
             assert_eq!(
                 recovered.draft.text,
                 "Session note\nKeep the threshold.\n\nRequest\nCompare edits"
@@ -164,7 +237,7 @@ mod tests {
             assert_eq!(recovered.draft.images[0].to_str(), Some("test.png"));
             assert!(recovered.queue.is_empty());
             let schedule = &desk.schedules[0];
-            assert!(!schedule.enabled);
+            assert!(!schedule.enabled && schedule.status.starts_with("Paused after upgrade"));
             assert_eq!(schedule.task.order.primary(), Provider::Claude);
             assert_eq!(schedule.task.draft.text, "Weekly changes");
             store.save(&mut desk)?;

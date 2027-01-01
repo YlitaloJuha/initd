@@ -49,13 +49,7 @@ fn keyboard_dialog_dismissal_returns_to_message() -> Result<()> {
     let mut press = |key, modifiers| {
         for pressed in [true, false] {
             time += 0.04;
-            let event = egui::Event::Key {
-                key,
-                physical_key: None,
-                pressed,
-                repeat: false,
-                modifiers,
-            };
+            let event = key_with(key, pressed, modifiers);
             frame_at_scale(&mut app, &ctx, size, time, vec![event], 1., modifiers);
         }
         time += 0.04;
@@ -75,7 +69,10 @@ fn keyboard_dialog_dismissal_returns_to_message() -> Result<()> {
     );
     assert_eq!(
         press(Key::K, command()),
-        (Role::TextInput, "Search files, sessions and actions".into())
+        (
+            Role::TextInput,
+            "Search files, sessions, messages and actions".into()
+        )
     );
     assert_eq!(
         press(Key::Tab, egui::Modifiers::NONE),
@@ -83,7 +80,10 @@ fn keyboard_dialog_dismissal_returns_to_message() -> Result<()> {
     );
     assert_eq!(
         press(Key::Tab, egui::Modifiers::SHIFT),
-        (Role::TextInput, "Search files, sessions and actions".into())
+        (
+            Role::TextInput,
+            "Search files, sessions, messages and actions".into()
+        )
     );
     assert_eq!(
         press(Key::Escape, egui::Modifiers::NONE),
@@ -103,8 +103,7 @@ fn appearance_controls_have_accessible_names() -> Result<()> {
     ctx.enable_accesskit();
     app.dialog = Dialog::Appearance;
     let size = [1240, 880];
-    render(&mut app, &ctx, size, 0.);
-    let update = render(&mut app, &ctx, size, 0.1)
+    let update = settled(&mut app, &ctx, size, 0.)
         .platform_output
         .accesskit_update
         .unwrap();
@@ -165,13 +164,7 @@ fn keyboard_focus_and_unicode_paste_survive_dpi_and_zoom_changes() -> Result<()>
         frame(vec![]);
         frame(vec![]);
         for pressed in [true, false] {
-            frame(vec![egui::Event::Key {
-                key: Key::L,
-                physical_key: None,
-                pressed,
-                repeat: false,
-                modifiers: command(),
-            }]);
+            frame(vec![key_with(Key::L, pressed, command())]);
         }
         let text = "Ää Ω 日本語 🦊\n";
         expected.push_str(text);
@@ -182,15 +175,21 @@ fn keyboard_focus_and_unicode_paste_survive_dpi_and_zoom_changes() -> Result<()>
                 .iter()
                 .any(|(id, node)| *id == tree.focus && node.label() == Some("Message"))
         );
-        assert!((out.pixels_per_point - scale * f32::from(zoom) / 100.).abs() < 0.01);
+        assert!((out.pixels_per_point - scale * 1.1 * f32::from(zoom) / 100.).abs() < 0.01);
         assert_eq!(app.desk.session().draft.text, expected);
         assert!(app.jobs.is_empty());
+        // Letting go of the key after a text paste does not also attach the
+        // clipboard's picture.
+        time += 0.1;
+        let release = vec![key_with(Key::V, false, command())];
+        frame_at_scale(&mut app, &ctx, [1240, 800], time, release, scale, command());
+        assert!(!app.paint.saving(0));
     }
     Ok(())
 }
 
 #[test]
-fn white_button_text_keeps_contrast_on_saturated_custom_accents() -> Result<()> {
+fn action_text_keeps_contrast_on_saturated_custom_themes() -> Result<()> {
     let (_dir, mut app, ctx) = app()?;
     let mut custom = theme::theme_at(0, &[]);
     app.desk.appearance.theme = theme::PRESETS.len();
@@ -205,9 +204,16 @@ fn white_button_text_keeps_contrast_on_saturated_custom_accents() -> Result<()> 
             [0, 255, 255],
         ] {
             custom.accent = rgb;
-            theme::apply(&ctx, &app.desk.appearance, std::slice::from_ref(&custom));
-            let c = egui::Rgba::from(theme::colors().accent);
-            let contrast = 1.05 / (0.05 + 0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b());
+            app.desk.themes = vec![custom.clone()];
+            theme::apply(&ctx, &app.desk.appearance, &app.desk.themes);
+            let _ = ctx.run(Default::default(), |ctx| theme::frame_glow(ctx, &app.desk));
+            let luminance = |color| {
+                let c = egui::Rgba::from(color);
+                0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b()
+            };
+            let bg = luminance(colors().accent);
+            let fg = luminance(colors().on_accent);
+            let contrast = (bg.max(fg) + 0.05) / (bg.min(fg) + 0.05);
             assert!(contrast >= 4.5, "{rgb:?} contrast {contrast}");
         }
     }
@@ -236,6 +242,7 @@ fn worktree_completion_does_not_restore_the_previous_tabs_composer() -> Result<(
                 folders: app.desk.session().folders.clone(),
                 ..Default::default()
             },
+            vec![],
         ))))
         .unwrap();
     for time in [0.3, 0.4] {

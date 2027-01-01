@@ -1,6 +1,6 @@
 # Sleep engine
 
-Sleep proposes one short addition to the selected model’s learned text or the
+The engine behind **Suggest rules** in **Settings → Learning**. Sleep proposes one short addition to the selected model’s learned text or the
 shared project skill. A person reviews the change before use. The engine never
 edits a handwritten macro, changes model weights, enables a schedule or adopts
 a proposal.

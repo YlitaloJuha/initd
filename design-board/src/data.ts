@@ -1,30 +1,40 @@
-export type Status = 'working' | 'waiting' | 'done' | 'idle'
+type Status = 'working' | 'waiting' | 'done' | 'idle'
 
-export const areas = [
+type Area = { name: string; repos: { name: string; status: Status }[] }
+type Session = {
+  title: string
+  repo: string
+  branch: string
+  status: Status
+  summary: string
+  progress: number
+}
+
+export const areas: Area[] = [
   {
     name: 'Platform',
     repos: [
-      { name: 'api-gateway', status: 'waiting' as Status },
-      { name: 'billing-core', status: 'working' as Status },
-      { name: 'infra', status: 'idle' as Status },
+      { name: 'api-gateway', status: 'waiting' },
+      { name: 'billing-core', status: 'working' },
+      { name: 'infra', status: 'idle' },
     ],
   },
   {
     name: 'Product',
     repos: [
-      { name: 'web-app', status: 'working' as Status },
-      { name: 'mobile', status: 'idle' as Status },
-      { name: 'design-system', status: 'working' as Status },
+      { name: 'web-app', status: 'working' },
+      { name: 'mobile', status: 'idle' },
+      { name: 'design-system', status: 'working' },
     ],
   },
 ]
 
-export const sessions = [
+export const sessions: Session[] = [
   {
     title: 'Migrate billing webhooks to v2',
     repo: 'billing-core',
     branch: 'feat/webhooks-v2',
-    status: 'working' as Status,
+    status: 'working',
     summary: 'Rewrote 3 of 4 handlers. Tests green so far.',
     progress: 0.75,
   },
@@ -32,7 +42,7 @@ export const sessions = [
     title: 'Upgrade web-app to React 19',
     repo: 'web-app',
     branch: 'chore/react-19',
-    status: 'working' as Status,
+    status: 'working',
     summary: 'Replacing forwardRef in 41 components.',
     progress: 0.4,
   },
@@ -40,7 +50,7 @@ export const sessions = [
     title: 'Sync colour tokens',
     repo: 'design-system',
     branch: 'chore/tokens',
-    status: 'working' as Status,
+    status: 'working',
     summary: 'Generating tokens from the Figma export.',
     progress: 0.2,
   },
@@ -48,7 +58,7 @@ export const sessions = [
     title: 'Fix flaky auth test',
     repo: 'api-gateway',
     branch: 'fix/auth-flake',
-    status: 'waiting' as Status,
+    status: 'waiting',
     summary: 'Needs a decision: mock the clock, or retry?',
     progress: 0.9,
   },

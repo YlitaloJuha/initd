@@ -83,7 +83,7 @@ impl Environment {
             "Could not download the {} installer. Check your connection and try again.",
             p.name()
         );
-        let expected = installer::digest(p, cfg!(windows));
+        let expected = installer::digest(p);
         #[cfg(test)]
         let fixture_hash;
         #[cfg(test)]
@@ -129,23 +129,24 @@ impl Environment {
         let exe = match self.locate(p) {
             Some(path) => path,
             None if allow_install => self.install(p, dir.path(), cancel, &report)?,
-            None => bail!("The CLI is missing. Choose Check again in Providers before installing."),
+            None => bail!("The CLI is missing. Choose Check now in Providers before installing."),
         };
         report(Event::Progress(Step::Checking));
         let mut info = probe(p, exe, dir.path(), cancel)?;
-        report(Event::Installed(info.clone()));
-        let unchanged = || {
+        let unchanged = |info: &Installation| {
             ensure!(
-                info.fingerprint == process::fingerprint(&info.exe),
+                info.unchanged(),
                 "The CLI changed during setup. Check again in Providers."
             );
             ensure!(!cancel.load(Ordering::Acquire), "Cancelled");
             Ok::<_, anyhow::Error>(())
         };
+        unchanged(&info)?;
+        report(Event::Installed(info.clone()));
         // Codex can clear an existing login when starting OAuth. Proceed
         // only on a definite signed-out response, including after install.
         if !signed_in(p, &info.exe, dir.path(), cancel)? {
-            unchanged()?;
+            unchanged(&info)?;
             report(Event::Progress(Step::SignIn(None)));
             let mut login = cli(&info.exe);
             login.current_dir(dir.path());
@@ -166,20 +167,20 @@ impl Environment {
                 "Sign-in did not finish. Retry and complete the browser prompts, or sign in from your terminal."
             );
             report(Event::Progress(Step::Verifying));
-            unchanged()?;
+            unchanged(&info)?;
             ensure!(
                 signed_in(p, &info.exe, dir.path(), cancel)?,
                 "{} still reports that you’re signed out. Retry sign-in.",
                 p.name()
             );
         }
-        unchanged()?;
+        unchanged(&info)?;
         report(Event::Progress(Step::Models));
         info.models = discover(p, &info.exe, &mut info.commands, || {
             cancel.load(Ordering::Acquire)
         })
         .context("Signed in, but the model list could not be loaded. Retry to refresh it.")?;
-        unchanged()?;
+        unchanged(&info)?;
         info.signed_in = true;
         Ok(info)
     }
@@ -258,6 +259,7 @@ fn sign_in_link(p: Provider, line: &str) -> Option<&str> {
             "https://claude.ai/oauth/authorize?",
             "https://claude.com/cai/oauth/authorize?",
             "https://console.anthropic.com/oauth/authorize?",
+            "https://platform.claude.com/oauth/authorize?",
         ],
         Provider::Codex => &["https://auth.openai.com/oauth/authorize?"],
     };
@@ -284,6 +286,12 @@ mod link_tests {
         assert_eq!(
             sign_in_link(Provider::Codex, &format!("\x1b[34m{link}\x1b[0m\r\n")),
             Some(link)
+        );
+        // Settings can require a Console account. That page moved here.
+        let console = "https://platform.claude.com/oauth/authorize?code=true&state=123";
+        assert_eq!(
+            sign_in_link(Provider::Claude, &format!("visit: {console}\n")),
+            Some(console)
         );
         for other in [
             "http://localhost:1455",

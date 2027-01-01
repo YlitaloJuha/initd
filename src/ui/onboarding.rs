@@ -83,9 +83,13 @@ impl Setup {
 }
 
 impl App {
-    fn begin_setup(&mut self, p: Provider, ctx: &Context) {
+    pub(super) fn begin_setup(&mut self, p: Provider, ctx: &Context) {
         let i = p as usize;
-        if self.setup.checking[i] || self.setup.updating[i] || self.provider_busy(p) {
+        if self.setup.checking[i]
+            || self.setup.updating[i]
+            || self.provider_busy(p)
+            || self.plugins.changes(p)
+        {
             return;
         }
         let allow_install = self.setup.info[i].exe.as_os_str().is_empty();
@@ -169,33 +173,35 @@ impl App {
                 "codex login",
             ),
         };
-        let busy = self.provider_busy(p);
+        let busy = self.provider_busy(p) || self.plugins.changes(p);
         let ready = self.setup.ready(p);
         let needs_models = self.setup.needs_models(p);
         let connection = &mut self.setup.connections[i];
-        let loading = connection
-            .active
-            .as_ref()
-            .is_some_and(|a| matches!(a.step, Step::Models));
         ui.add_space(5.);
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let completed = if ready {
-                3
-            } else if needs_models || loading {
-                2
-            } else {
-                usize::from(installed)
+            let completed = match connection.active.as_ref().map(|a| &a.step) {
+                Some(Step::Downloading | Step::Installing) => 0,
+                Some(Step::SignIn(_) | Step::Verifying) => 1,
+                Some(Step::Models) => 2,
+                _ if ready => 3,
+                _ if needs_models => 2,
+                _ => usize::from(installed),
             };
             stages(ui, completed);
-            ui.add_space(8.);
+            ui.separator();
             if installed {
-                ui.label(label(format!("Installed · {}", info.version))).on_hover_text(info.exe.display().to_string());
+                let caption = if info.version.is_empty() {
+                    "Installed".to_owned()
+                } else {
+                    format!("Installed · {}", info.version)
+                };
+                ui.label(label(caption)).on_hover_text(info.exe.display().to_string());
             }
             if let Some(attempt) = &mut connection.active {
                 attempt.show(ui, ctx, p);
             } else if self.setup.checking[i] || self.setup.updating[i] {
-                ui.label("Checking the CLI…");
+                dots::line(ui, Sign::Load, "Checking the CLI…");
             } else if ready {
                 ui.colored_label(colors().good, format!("Ready · {} available", model::count(info.models.len(), "model")));
                 ui.label(label(if self.desk.session().folders.is_empty() {
@@ -210,7 +216,11 @@ impl App {
                 }
                 if !installed {
                     ui.label(format!("initd will download and run {vendor}’s official installer for your user account."));
-                    ui.label(label(format!("Source · {} · SHA-256 checked before running",crate::provider::setup::installer_source(p,cfg!(windows)))));
+                    inset().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(label("Official installer · SHA-256 checked before running"));
+                        ui.add(egui::Label::new(RichText::new(crate::provider::setup::installer_source(p,cfg!(windows))).monospace().size(12.)).wrap().selectable(true));
+                    });
                     if cfg!(target_os = "macos") && p == Provider::Claude {
                         ui.label(label("Claude Code requires macOS 13 or later."));
                     }
@@ -268,14 +278,9 @@ impl App {
         ui.collapsing("Set up manually", |ui| {
             ui.hyperlink_to("Installation instructions", manual);
             ui.label(label(
-                "Run this in your terminal, then choose Check again in Providers.",
+                "Run this in your terminal, then choose Check now in Providers.",
             ));
-            ui.horizontal_wrapped(|ui| {
-                ui.monospace(login);
-                if ui.button("Copy").clicked() {
-                    ctx.copy_text(login.into());
-                }
-            });
+            dialogs::copy(ui, ctx, login);
         });
         if start {
             self.begin_setup(p, ctx);
@@ -284,36 +289,42 @@ impl App {
 }
 
 fn stages(ui: &mut Ui, completed: usize) {
+    let c = colors();
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.;
         for (n, stage) in ["Install", "Sign in", "Load models"]
             .into_iter()
             .enumerate()
         {
             if n > 0 {
-                ui.add_space(12.);
+                let (_, rule) = ui.allocate_space(egui::vec2(24., 16.));
+                ui.painter().hline(
+                    rule.x_range(),
+                    rule.center().y,
+                    Stroke::new(1_f32, c.border),
+                );
             }
-            let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(16.), egui::Sense::hover());
-            let color = if n < completed {
-                Icon::Check.draw(ui.painter(), rect.center(), 15., colors().good);
-                colors().good
+            let (_, rect) = ui.allocate_space(egui::Vec2::splat(18.));
+            if n < completed {
+                Icon::Check.draw(ui.painter(), rect.center(), 16., c.good);
             } else {
-                let ink = if n == completed {
-                    colors().fg
-                } else {
-                    colors().muted
-                };
-                ui.painter()
-                    .circle_stroke(rect.center(), 7., Stroke::new(1_f32, ink));
+                let active = n == completed;
+                let fill = if active { c.accent } else { c.surface };
+                let ink = if active { c.on_accent } else { c.muted };
+                ui.painter().circle_filled(rect.center(), 9., fill);
                 ui.painter().text(
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
                     n + 1,
-                    egui::FontId::proportional(10.),
+                    egui::FontId::proportional(11.),
                     ink,
                 );
-                ink
-            };
-            ui.colored_label(color, stage);
+            }
+            ui.label(RichText::new(stage).size(13.).color(if n <= completed {
+                c.fg
+            } else {
+                c.muted
+            }));
         }
     });
 }
@@ -325,20 +336,21 @@ fn code_field(p: Provider) -> egui::Id {
 impl Attempt {
     fn show(&mut self, ui: &mut Ui, ctx: &Context, p: Provider) {
         let stopping = self.stop.load(Ordering::Acquire);
-        let status = if stopping {
-            "Cancelling setup…"
+        let (sign, status) = if stopping {
+            (None, "Cancelling setup…")
         } else {
             match self.step {
-                Step::Checking => "Checking the CLI and your account…",
-                Step::Downloading => "Downloading the installer…",
-                Step::Installing => "Installing the CLI…",
-                Step::SignIn(_) => "Continue in your browser",
-                Step::Verifying => "Verifying sign-in…",
-                Step::Models => "Loading models…",
+                Step::Checking => (Some(Sign::Load), "Checking the CLI and your account…"),
+                Step::Downloading => (Some(Sign::Work), "Downloading the installer…"),
+                Step::Installing => (Some(Sign::Work), "Installing the CLI…"),
+                // Waits for the person.
+                Step::SignIn(_) => (None, "Continue in your browser"),
+                Step::Verifying => (Some(Sign::Load), "Verifying sign-in…"),
+                Step::Models => (Some(Sign::Load), "Loading models…"),
             }
         };
         ui.horizontal(|ui| {
-            ui.spinner();
+            dots::show(ui, sign);
             ui.label(status);
         });
         if stopping {
@@ -346,7 +358,7 @@ impl Attempt {
         }
         if let Step::SignIn(link) = &self.step {
             ui.label(label(
-                "Return here when you’re done. Setup will continue automatically.",
+                "The CLI keeps your credentials. Return here when you’re done. Setup continues automatically.",
             ));
             if let Some(link) = link
                 && ui.button("Open sign-in page").clicked()

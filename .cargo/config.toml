@@ -1,0 +1,4 @@
+# Describe Rust stack frames in Apple's compact unwind table alone. A second,
+# DWARF copy filled over 1 MB. Panics unwind as before.
+[target.aarch64-apple-darwin]
+rustflags = ["-Cforce-unwind-tables=no", "-Cllvm-args=-emit-compact-unwind-non-canonical"]

@@ -100,7 +100,7 @@ impl Rail {
                         _ => 0.,
                     };
                     let ink = if i == active {
-                        c.muted
+                        c.accent
                     } else if distance == 0 {
                         mix(c.canvas, c.muted, 0.68)
                     } else {
@@ -116,7 +116,14 @@ impl Rail {
             let end = prompts.get(i + 1).copied().unwrap_or(history.len());
             let turn = &history[prompts[i]..end];
             let live = job.filter(|_| i + 1 == prompts.len());
-            preview(viewport, pos2(self.rect.right() + 4., y), turn, live);
+            preview(
+                viewport,
+                pos2(self.rect.right() + 4., y),
+                turn,
+                live,
+                i + 1,
+                prompts.len(),
+            );
         }
         jump
     }
@@ -161,7 +168,14 @@ fn excerpt(turn: &[Entry], live: Option<&Job>) -> String {
     plain.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn preview(ui: &Ui, at: egui::Pos2, turn: &[Entry], live: Option<&Job>) {
+fn preview(
+    ui: &Ui,
+    at: egui::Pos2,
+    turn: &[Entry],
+    live: Option<&Job>,
+    number: usize,
+    total: usize,
+) {
     let bounds = ui.clip_rect().shrink(6.);
     let width = (bounds.right() - at.x).min(350.);
     if width < 100. {
@@ -181,7 +195,10 @@ fn preview(ui: &Ui, at: egui::Pos2, turn: &[Entry], live: Option<&Job>) {
     let p = ui.painter();
     let c = colors();
     let body = excerpt(turn, live);
-    let rows = ((bounds.height() - 52.) / 21.).floor().clamp(0., 3.) as usize;
+    let header = if bounds.height() >= 66. { 19. } else { 0. };
+    let rows = ((bounds.height() - 52. - header) / 21.)
+        .floor()
+        .clamp(0., 3.) as usize;
     let text = if !body.is_empty() && rows > 0 {
         let mut layout =
             egui::text::LayoutJob::simple(body, FontId::proportional(15.), c.muted, width - 28.);
@@ -191,26 +208,36 @@ fn preview(ui: &Ui, at: egui::Pos2, turn: &[Entry], live: Option<&Job>) {
     } else {
         None
     };
-    let height = 46. + text.as_ref().map_or(0., |t| t.size().y + 6.);
+    let height = 46. + header + text.as_ref().map_or(0., |t| t.size().y + 6.);
     let top = (at.y - height * 0.5)
         .min(bounds.bottom() - height)
         .max(bounds.top());
     let rect = Rect::from_min_size(pos2(at.x, top), vec2(width, height));
     let shadow = egui::epaint::Shadow {
-        offset: [0, 7],
-        blur: 20,
+        offset: [0, 4],
+        blur: 14,
         spread: 0,
         color: Color32::from_black_alpha(58),
     };
-    p.add(shadow.as_shape(rect, 13));
+    p.add(shadow.as_shape(rect, 8));
     p.rect(
         rect,
-        13.,
+        8.,
         c.bar,
-        Stroke::new(1_f32, mix(c.bar, c.border, 0.65)),
+        Stroke::new(1_f32, c.edge),
         egui::StrokeKind::Inside,
     );
-    let inner = rect.shrink(14.);
+    let mut inner = rect.shrink(14.);
+    if header > 0. {
+        chrome::line(
+            p,
+            inner.with_max_y(inner.top() + 15.),
+            &format!("Turn {number} of {total}"),
+            FontId::new(12., bold()),
+            c.accent,
+        );
+        inner.min.y += header;
+    }
     chrome::line(
         p,
         inner.with_max_y(inner.top() + 18.),

@@ -27,13 +27,16 @@ pub struct Item {
     #[serde(default)]
     pub note: String,
 }
+fn names_desktop(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    ["desktop", "codex app", "chatgpt app"]
+        .iter()
+        .any(|name| text.contains(name))
+}
 impl Item {
     pub fn desktop(&self) -> bool {
-        let title = self.title.to_ascii_lowercase();
         self.desktop_mention
-            || title.contains("desktop")
-            || title.contains("codex app")
-            || title.contains("chatgpt app")
+            || names_desktop(&self.title)
             || self.url.contains("-desktop")
             || self.summary.to_ascii_lowercase().contains("desktop")
     }
@@ -160,7 +163,7 @@ impl News {
                     if !extra.is_empty() {
                         notes.push(format!("{} added {}", m.name, extra.join(", ")));
                     }
-                } else {
+                } else if !last.models.iter().any(|old| old.name == m.name) {
                     notes.push(format!("New model · {}", m.name));
                 }
             }
@@ -321,12 +324,7 @@ fn parse(p: Provider, feed: &str) -> Result<Vec<Item>> {
         // Desktop feed entries often all have the same title. Only retain a
         // short plain-text excerpt. Never render remote markup or fetch its media.
         let body = field(item, "content:encoded").filter(|s| s.starts_with('#'));
-        let desktop_mention = body.is_some_and(|s| {
-            let content = s.to_ascii_lowercase();
-            content.contains("desktop")
-                || content.contains("codex app")
-                || content.contains("chatgpt app")
-        });
+        let desktop_mention = body.is_some_and(names_desktop);
         let summary = body
             .map(|s| {
                 s.lines()
@@ -398,8 +396,28 @@ mod tests {
         model.fast = Some("priority".into());
         assert!(news.record(Provider::Codex, "v2", &[model.clone()]));
         assert!(!news.record(Provider::Codex, "v2", &[model]));
-        assert_eq!(news.changes.len(), 1);
-        assert!(news.changes[0].contains("Extra high, Persistent, Fast"));
+        assert_eq!(
+            news.changes,
+            ["Codex   ·   v1 → v2   ·   Model added Extra high, Persistent, Fast"]
+        );
+    }
+    #[test]
+    fn only_models_with_a_new_name_are_announced_as_new() {
+        let model = |id: &str, name: &str| Model {
+            id: id.into(),
+            name: name.into(),
+            ..Default::default()
+        };
+        let mut news = News::default();
+        let mut models = vec![model("large", "Large"), model("small", "Small")];
+        news.record(Provider::Codex, "v1", &models);
+        // The CLI can offer a known model under a second ID.
+        models.push(model("large-latest", "Large"));
+        assert!(news.record(Provider::Codex, "v1", &models));
+        assert!(news.changes.is_empty());
+        models.push(model("tiny", "Tiny"));
+        news.record(Provider::Codex, "v1", &models);
+        assert_eq!(news.changes, ["Codex   ·   New model · Tiny"]);
     }
     #[test]
     fn claude_alias_version_change_is_visible_even_with_the_same_cli() {
@@ -412,7 +430,7 @@ mod tests {
         assert!(news.record(Provider::Claude, "v1", &[model.clone()]));
         model.name = "Opus 5.6".into();
         assert!(news.record(Provider::Claude, "v1", &[model]));
-        assert!(news.changes[0].contains("Opus 5.5 → Opus 5.6"));
+        assert_eq!(news.changes, ["Claude   ·   Opus 5.5 → Opus 5.6"]);
     }
     #[test]
     fn desktop_filter_includes_mentions_past_the_excerpt() -> Result<()> {
@@ -443,6 +461,49 @@ mod tests {
         );
         n.items[0].pinned = false;
         assert!(n.shortlist().is_empty());
+    }
+    #[test]
+    fn older_releases_make_way_unless_they_are_on_the_shortlist() -> Result<()> {
+        let release = |n: i64| {
+            serde_json::from_value::<Item>(serde_json::json!({
+                "provider":"Codex","title":n.to_string(),"url":format!("https://openai.com/{n}"),
+                "date":"","published":n,"pinned":false,"unread":true
+            }))
+        };
+        let mut news = News::default();
+        news.merge((0..3).map(release).collect::<Result<_, _>>()?);
+        news.items.last_mut().unwrap().pinned = true;
+        news.merge((3..60).map(release).collect::<Result<_, _>>()?);
+        let kept: Vec<_> = news.items.iter().map(|i| i.published).collect();
+        assert_eq!(kept, (10..60).rev().chain([0]).collect::<Vec<_>>());
+        Ok(())
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_tag_kept_from_an_earlier_run_does_not_hide_the_versions() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "INITD_TEST_RELEASE_TAG";
+        if std::env::var_os(CHILD).is_none() {
+            let bin = tempfile::tempdir()?;
+            let curl = bin.path().join("curl");
+            // Like the registry, send nothing to a caller who already has this tag.
+            std::fs::write(
+                &curl,
+                "#!/bin/sh\ncase \"$*\" in *--etag-compare*) ;; *) echo '{\"latest\":\"2.0.0\"}' ;; esac\n",
+            )?;
+            std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755))?;
+            return crate::test_support::check(
+                crate::test_support::this_test()?
+                    .env(CHILD, "1")
+                    .env("PATH", bin.path()),
+            );
+        }
+        let cache = tempfile::tempdir()?;
+        for held in [false, false, true] {
+            let sent = versions(Provider::Codex, cache.path(), held)?;
+            assert_eq!(sent.map(|c| c.latest), (!held).then(|| "2.0.0".into()));
+        }
+        Ok(())
     }
     #[test]
     #[ignore = "Read pre-downloaded RSS samples in build/"]

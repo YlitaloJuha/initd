@@ -3,27 +3,21 @@
 use super::*;
 use std::{path::Path, sync::Arc};
 
+pub(super) fn toggle(ui: &mut Ui, id: egui::Id, open: bool, caption: &str) {
+    let icon = if open { Icon::Down } else { Icon::Right };
+    let font = egui::FontId::proportional(12.);
+    if chrome::control(ui, Some(icon), caption, colors().muted, false, font).clicked() {
+        scroll::flip(ui, id, open);
+    }
+}
+
 pub(super) fn summary(ui: &mut Ui, text: &str, action: &mut Option<Action>) {
     if text.trim().is_empty() {
         return;
     }
     let id = ui.id().with("reasoning summary");
     let open = ui.data(|d| d.get_temp::<bool>(id).unwrap_or_default());
-    let icon = if open { Icon::Down } else { Icon::Right };
-    if chrome::control(
-        ui,
-        Some(icon),
-        "Reasoning summary",
-        colors().muted,
-        false,
-        egui::FontId::proportional(12.),
-    )
-    .clicked()
-    {
-        scroll::keep_place(ui);
-        ui.data_mut(|d| d.insert_temp(id, !open));
-        ui.ctx().request_repaint();
-    }
+    toggle(ui, id, open, "Reasoning summary");
     if open {
         ui.push_id("summary", |ui| {
             Frame::new()
@@ -32,12 +26,7 @@ pub(super) fn summary(ui: &mut Ui, text: &str, action: &mut Option<Action>) {
                 .inner_margin(8)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ScrollArea::vertical()
-                        .id_salt("summary text")
-                        .max_height(240.)
-                        .show(ui, |ui| {
-                            markdown::answer(ui, text, action, false, true);
-                        });
+                    markdown::answer(ui, text, action, false, true);
                 });
         });
     }
@@ -63,15 +52,29 @@ pub(super) fn saved(ui: &mut Ui, mark: Mark, name: &str, detail: &model::StepDet
         .filter(|s| *s > 0)
         .map(model::span)
         .unwrap_or_default();
-    if step_row(ui, mark, name, &elapsed, Some(open)).clicked() {
-        scroll::keep_place(ui);
-        ui.data_mut(|d| d.insert_temp(id, !open));
-        ui.ctx().request_repaint();
+    if step_row(ui, mark, name, &elapsed, Some(open), None).clicked() {
+        scroll::flip(ui, id, open);
     }
     if !open {
         return;
     }
-    let loaded = detail.output_file.as_deref().map(|key| {
+    with_output(ui, detail, dir, |ui, text| {
+        result(ui, &detail.input, text, mark == Mark::Failed, false)
+    });
+    if detail.secs.is_none() {
+        ui.label(label("Stopped before the result arrived."));
+    }
+}
+
+pub(super) fn with_output(
+    ui: &mut Ui,
+    detail: &model::StepDetail,
+    dir: &Path,
+    show: impl FnOnce(&mut Ui, &str),
+) {
+    // A result stays in memory until its file is on disk.
+    let file = detail.output_file.as_deref();
+    let loaded = file.filter(|_| detail.output.is_empty()).map(|key| {
         ui.memory_mut(|m| {
             m.caches
                 .cache::<egui::cache::FrameCache<Loaded, OutputReader>>()
@@ -92,10 +95,7 @@ pub(super) fn saved(ui: &mut Ui, mark: Mark, name: &str, detail: &model::StepDet
         }
         None => &detail.output,
     };
-    result(ui, &detail.input, text, mark == Mark::Failed, false);
-    if detail.secs.is_none() {
-        ui.label(label("Stopped before the result arrived."));
-    }
+    show(ui, text);
 }
 
 // Bound the amount of text laid out at once, even for one huge line. Adjacent
@@ -136,10 +136,7 @@ pub(super) fn result(ui: &mut Ui, input: &str, output: &str, failed: bool, runni
             if !output.is_empty() {
                 ui.horizontal_wrapped(|ui| {
                     if inline && !input.is_empty() {
-                        ui.add(
-                            egui::Label::new(RichText::new(input).monospace().color(colors().fg))
-                                .selectable(true),
-                        );
+                        caret::wrapped(ui, RichText::new(input).monospace().color(colors().fg));
                     }
                     if pages > 1 {
                         if ui.add_enabled(page > 0, Button::new("Previous")).clicked() {
@@ -159,32 +156,24 @@ pub(super) fn result(ui: &mut Ui, input: &str, output: &str, failed: bool, runni
                     }
                 });
             }
-            ScrollArea::vertical()
-                .id_salt(("result", page))
-                .min_scrolled_height(190.)
-                .max_height(190.)
-                .show(ui, |ui| {
-                    let mono = |text: &str, ink| RichText::new(text).monospace().color(ink);
-                    if !inline && !input.is_empty() {
-                        ui.add(
-                            egui::Label::new(mono(input, colors().fg))
-                                .wrap()
-                                .selectable(true),
-                        );
-                    }
-                    if !output.is_empty() {
-                        let ink = if failed {
-                            colors().warn
-                        } else {
-                            colors().muted
-                        };
-                        let text = &output
-                            [boundary(output, page * PAGE)..boundary(output, (page + 1) * PAGE)];
-                        ui.add(egui::Label::new(mono(text, ink)).wrap().selectable(true));
-                    } else if !running {
-                        ui.label(label("No output."));
-                    }
-                });
+            ui.push_id(("result", page), |ui| {
+                let mono = |text: &str, ink| RichText::new(text).monospace().color(ink);
+                if !inline && !input.is_empty() {
+                    caret::wrapped(ui, mono(input, colors().fg));
+                }
+                if !output.is_empty() {
+                    let ink = if failed {
+                        colors().warn
+                    } else {
+                        colors().muted
+                    };
+                    let text =
+                        &output[boundary(output, page * PAGE)..boundary(output, (page + 1) * PAGE)];
+                    caret::wrapped(ui, mono(text, ink));
+                } else if !running {
+                    ui.label(label("No output."));
+                }
+            });
         });
 }
 
@@ -195,4 +184,28 @@ fn pages_never_split_or_drop_unicode() {
         .map(|n| &text[boundary(&text, n * PAGE)..boundary(&text, (n + 1) * PAGE)])
         .collect::<String>();
     assert_eq!(pages, text);
+}
+
+#[test]
+fn a_large_result_shows_from_memory_until_its_file_is_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let shown = |detail: &model::StepDetail| {
+        let mut shown = None;
+        let _ = Context::default().run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                with_output(ui, detail, dir.path(), |_, text| {
+                    shown = Some(text.to_owned())
+                });
+            });
+        });
+        shown
+    };
+    let mut detail = model::StepDetail {
+        output: "tests passed".into(),
+        output_file: Some(uuid::Uuid::new_v4().to_string()),
+        ..Default::default()
+    };
+    assert_eq!(shown(&detail).as_deref(), Some("tests passed"));
+    detail.output.clear();
+    assert_eq!(shown(&detail), None, "the file is missing");
 }

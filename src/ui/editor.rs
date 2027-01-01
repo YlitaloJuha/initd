@@ -2,268 +2,114 @@ use super::*;
 use egui::{
     Align2, FontId,
     text::{LayoutJob, TextFormat},
+    text_selection::text_cursor_state::byte_index_from_char_index as byte,
     vec2,
 };
 use std::borrow::Cow;
-mod markdown;
+mod controls;
+pub(super) mod files;
+mod find;
+mod gutter;
+mod highlight;
+pub(super) mod markdown;
+mod pages;
+use pages::PAGE_BYTES;
+mod tabs;
+mod trail;
+pub(super) use find::{Find, select};
+pub(super) use highlight::{kind, syntax};
+pub(super) use markdown::Images;
+pub(super) use pages::Pages;
+pub(super) use trail::Trail;
 
-pub(super) fn kind(path: &Path) -> &'static str {
-    match path
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or_default()
-    {
-        "rs" => "Rust",
-        "ts" | "tsx" => "TypeScript",
-        "js" | "jsx" | "mjs" => "JavaScript",
-        "swift" => "Swift",
-        "go" => "Go",
-        "py" => "Python",
-        "java" => "Java",
-        "c" | "h" => "C",
-        "cpp" | "hpp" | "cc" => "C++",
-        "cs" => "C#",
-        "html" => "HTML",
-        "css" | "scss" => "CSS",
-        ext if ["md", "mdx", "markdown"]
-            .iter()
-            .any(|e| ext.eq_ignore_ascii_case(e)) =>
-        {
-            "Markdown"
-        }
-        "toml" => "TOML",
-        "json" => "JSON",
-        "yml" | "yaml" => "YAML",
-        "sh" | "zsh" => "Shell",
-        "sql" => "SQL",
-        ext => language_tile(ext).map_or("Plain text", |(_, _, name)| name),
-    }
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum View {
+    #[default]
+    Preview,
+    Write,
+    Source,
 }
 
-// Lightweight lexical colours. This never runs project tools or a compiler.
-const KEYWORD: Color32 = Color32::from_rgb(0xcf, 0x8e, 0x6d);
-const NUMBER: Color32 = Color32::from_rgb(0x2a, 0xac, 0xb8);
-const STRING: Color32 = Color32::from_rgb(0x6a, 0xab, 0x73);
-const COMMENT: Color32 = Color32::from_rgb(0x7a, 0x7e, 0x85);
-const FUNCTION: Color32 = Color32::from_rgb(0x56, 0xa8, 0xf5);
-const TYPE: Color32 = Color32::from_rgb(0x16, 0xba, 0xac);
-
-fn token(input: &str, lang: &str) -> (usize, Color32) {
-    let c = input.chars().next().unwrap();
-    if input.starts_with("//")
-        || (c == '#' && matches!(lang, "Python" | "TOML" | "Shell" | "YAML"))
-        || (lang == "SQL" && input.starts_with("--"))
-    {
-        return (input.find('\n').unwrap_or(input.len()), COMMENT);
-    }
-    if let Some(body) = input.strip_prefix("/*") {
-        return (body.find("*/").map_or(input.len(), |i| i + 4), COMMENT);
-    }
-    if matches!(c, '"' | '\'' | '\x60') {
-        let mut escape = false;
-        for (i, ch) in input.char_indices().skip(1) {
-            if ch == '\n' {
-                break;
-            }
-            if !escape && ch == c {
-                return (i + 1, STRING);
-            }
-            escape = !escape && ch == '\\';
-        }
-        return (1, colors().fg);
-    }
-    if c.is_ascii_digit() {
-        return (
-            input
-                .bytes()
-                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_'))
-                .count(),
-            NUMBER,
-        );
-    }
-    if c.is_alphabetic() || c == '_' {
-        let n = input
-            .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-            .unwrap_or(input.len());
-        let word = &input[..n];
-        let color = match word {
-            "use" | "impl" | "pub" | "fn" | "const" | "let" | "var" | "mut" | "if" | "else"
-            | "as" | "return" | "true" | "false" | "static" | "class" | "struct" | "enum"
-            | "switch" | "case" | "type" | "function" | "func" | "def" | "export" | "import"
-            | "while" | "loop" | "for" | "in" | "from" | "match" | "async" | "await"
-            | "package" | "public" | "private" | "mod" | "trait" | "self" | "super" | "break"
-            | "continue" | "null" | "nil" | "new" | "try" | "catch" | "throws" | "throw"
-            | "yield" | "interface" | "where" | "ref" | "move" => KEYWORD,
-            "bool" | "number" | "string" | "boolean" | "int" | "void" | "float" | "double"
-            | "str" | "char" | "usize" | "i32" | "f32" | "f64" | "u8" | "u32" | "u64" | "i64" => {
-                TYPE
-            }
-            _ if input[n..].starts_with(['(', '!']) => FUNCTION,
-            _ if c.is_uppercase() && word.chars().any(|c| c.is_lowercase()) => TYPE,
-            _ => colors().fg,
-        };
-        return (n, color);
-    }
-    (c.len_utf8(), colors().fg)
+/// A pane that draws only inside `rect`.
+fn pane(ui: &mut Ui, rect: egui::Rect) -> Ui {
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    child.set_clip_rect(rect.intersect(ui.clip_rect()));
+    child
 }
 
-#[derive(Default)]
-struct Syntax;
+const QUOTE_BYTES: usize = 16 * 1024;
 
-/// Share the editor's token colours and frame cache with fenced chat snippets.
-pub(super) fn syntax(ui: &Ui, text: &str, lang: &str, size: u8) -> LayoutJob {
-    ui.memory_mut(|m| {
-        m.caches
-            .cache::<egui::cache::FrameCache<LayoutJob, Syntax>>()
-            .get((text, lang, size, colors().light))
-    })
+/// What a prompt calls a file, so that a click on it always opens this one. The first folder needs
+/// no more. Elsewhere, and for names such as [id].ts, only the full path does.
+pub(super) fn linked_name(path: &Path, roots: &[PathBuf]) -> Result<String> {
+    let mut name = model::name_in(path, roots)?;
+    let base = roots.first().map(PathBuf::as_path);
+    let link = crate::locations::find(&format!("`{name}#L1`"), base).pop();
+    if link.is_none_or(|l| l.path != path) {
+        name = path.display().to_string();
+    }
+    Ok(name)
 }
 
-impl egui::cache::ComputerMut<(&str, &str, u8, bool), LayoutJob> for Syntax {
-    fn compute(&mut self, (text, lang, size, light): (&str, &str, u8, bool)) -> LayoutJob {
-        let mut job = LayoutJob::default();
-        let fmt = |color| TextFormat {
-            font_id: FontId::monospace(size as f32),
-            line_height: Some((size as f32 * 1.5).round()),
-            color: if light && color != colors().fg {
-                mix(color, Color32::BLACK, 0.38)
-            } else {
-                color
-            },
-            ..Default::default()
-        };
-        if text.is_empty() || text.len() > 256 * 1024 || matches!(lang, "Plain text" | "Markdown") {
-            job.append(text, 0., fmt(colors().fg));
-            return job;
-        }
-        let mut start = 0;
-        let mut i = 0;
-        let mut last = colors().fg;
-        while i < text.len() {
-            let (n, ink) = token(&text[i..], lang);
-            if ink != last {
-                if start < i {
-                    job.append(&text[start..i], 0., fmt(last));
-                }
-                last = ink;
-                start = i;
-            }
-            i += n;
-        }
-        job.append(&text[start..], 0., fmt(last));
-        job
+/// A link to the selected lines and their text, for the draft. The range is in
+/// characters on the page.
+fn quote(
+    doc: &Document,
+    pages: &Pages,
+    range: &std::ops::Range<usize>,
+    roots: &[PathBuf],
+) -> Result<String> {
+    let name = linked_name(&doc.path, roots)?;
+    let start = pages.range().start;
+    let page = &doc.text()[pages.range()];
+    let [from, to] = [range.start, range.end].map(|n| byte(page, n));
+    // The line after a last line break only holds the caret.
+    let text = page[from..to].strip_suffix('\n').unwrap_or(&page[from..to]);
+    let first = doc.text()[..start + from].matches('\n').count() + 1;
+    let last = first + text.matches('\n').count();
+    let mut location = format!("{name}#L{first}");
+    if last > first {
+        location.push_str(&format!("-L{last}"));
     }
-}
-
-/// TextEdit lays out its whole buffer, including off-screen glyphs. Bound
-/// the size of that buffer for generated files and long minified lines.
-#[derive(Default)]
-pub(super) struct Pages {
-    editing: bool,
-    edges: Vec<usize>,
-    breaks: usize,
-    index: usize,
-    line: usize,
-    column: usize,
-}
-const PAGE_BYTES: usize = 32 * 1024;
-impl Pages {
-    fn prepare(&mut self, text: &str) {
-        if self.edges.last() == Some(&text.len()) {
-            return;
-        }
-        self.edges.clear();
-        self.edges.push(0);
-        self.breaks = text.matches('\n').count();
-        let mut start = 0;
-        while text.len() - start > PAGE_BYTES * 2 {
-            let mut end = start + PAGE_BYTES;
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            if let Some(n) = text[start..end].rfind('\n')
-                && n >= PAGE_BYTES / 2
-            {
-                end = start + n + 1;
-            }
-            self.edges.push(end);
-            start = end;
-        }
-        self.edges.push(text.len());
-        self.select(text, self.index.min(self.edges.len() - 2));
+    let mut quote = model::code_path(&location);
+    if doc.dirty() {
+        quote.push_str(" (unsaved edits, the saved file differs)");
     }
-    fn select(&mut self, text: &str, index: usize) {
-        self.index = index;
-        let before = &text[..self.edges[index]];
-        self.line = before.matches('\n').count() + 1;
-        self.column = before.rsplit('\n').next().unwrap_or("").chars().count();
+    if text.len() <= QUOTE_BYTES {
+        let fence = "`".repeat(crate::markitdown::fence_length(text));
+        let lang = doc
+            .path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .filter(|ext| !ext.contains(['`', '\r', '\n']))
+            .unwrap_or_default();
+        quote.push_str(&format!("\n{fence}{lang}\n{text}\n{fence}"));
     }
-    fn jump(&mut self, text: &str, cursor: usize) -> usize {
-        self.editing = true;
-        let byte = text
-            .char_indices()
-            .nth(cursor)
-            .map_or(text.len(), |(i, _)| i);
-        let index = self
-            .edges
-            .partition_point(|&i| i <= byte)
-            .saturating_sub(1)
-            .min(self.edges.len() - 2);
-        self.select(text, index);
-        text[self.edges[index]..byte].chars().count()
-    }
-    fn range(&self) -> std::ops::Range<usize> {
-        self.edges[self.index]..self.edges[self.index + 1]
-    }
-    fn lines(&self, text: &str) -> usize {
-        (self.breaks + usize::from(!text.ends_with('\n'))).max(1)
-    }
-    fn replace(&mut self, text: &mut String, body: &str) {
-        let range = self.range();
-        let old = range.len();
-        self.breaks -= text[range.clone()].matches('\n').count();
-        self.breaks += body.matches('\n').count();
-        text.replace_range(range, body);
-        for offset in &mut self.edges[self.index + 1..] {
-            *offset = *offset - old + body.len();
-        }
-        if body.len() > PAGE_BYTES * 2 {
-            let start = self.edges[self.index];
-            self.edges.clear();
-            self.prepare(text);
-            let index = self
-                .edges
-                .partition_point(|&i| i <= start)
-                .saturating_sub(1)
-                .min(self.edges.len() - 2);
-            self.select(text, index);
-        }
-    }
-    fn controls(&mut self, ui: &mut Ui, text: &str) {
-        let count = self.edges.len() - 1;
-        if count <= 1 {
-            return;
-        }
-        ui.horizontal_wrapped(|ui| {
-            ui.add_space(6.);
-            let mut page = self.index + 1;
-            if ui.add_enabled(page > 1, Button::new("Previous")).clicked() {
-                page -= 1;
-            }
-            ui.label(label("Page"));
-            ui.add(egui::DragValue::new(&mut page).range(1..=count));
-            ui.label(label(format!("of {count}")));
-            if ui.add_enabled(page < count, Button::new("Next")).clicked() {
-                page += 1;
-            }
-            if page != self.index + 1 {
-                self.select(text, page - 1);
-            }
-        });
-    }
+    quote.push('\n');
+    Ok(quote)
 }
 
 impl App {
+    pub(super) fn writing_markdown(&self, ctx: &Context) -> bool {
+        let session = self.desk.active;
+        let Some(ex) = self.explorer.get(&session) else {
+            return false;
+        };
+        let Some(doc) = ex.active.and_then(|i| ex.docs.get(i)) else {
+            return false;
+        };
+        !self.hide_editor
+            && ex.pages.get(&doc.path).is_some_and(|pages| {
+                pages.view == View::Write
+                    && ctx.memory(|m| m.has_focus(pages.edit_id(session, &doc.path)))
+            })
+    }
+
+    pub(super) fn find_in_file(&mut self) {
+        let ex = self.explorer.get_mut(&self.desk.active).unwrap();
+        ex.find.get_or_insert_default().focus = true;
+    }
+
     // Load only the active tracked file. Never invoke Git from a paint
     // callback or wait for a diff before opening an editor.
     fn request_lines(&mut self, ctx: &Context) {
@@ -278,12 +124,7 @@ impl App {
         let Some(repo) = ex.workspace.repo_for(&doc.path) else {
             return;
         };
-        let status = doc
-            .path
-            .strip_prefix(&repo.root)
-            .ok()
-            .and_then(|path| repo.changes.status(path));
-        if status.is_none_or(|s| s == "??") {
+        if repo.status(&doc.path).is_none_or(|s| s == "??") {
             return;
         }
         let root = repo.root.clone();
@@ -296,87 +137,133 @@ impl App {
         });
     }
 
-    pub(super) fn editor(&mut self, ui: &mut Ui, keys: bool) {
+    pub(super) fn editor(&mut self, ui: &mut Ui, keys: bool, mut close: bool) {
         self.request_lines(ui.ctx());
+        let free = self.free(ui.ctx());
+        #[cfg(any(windows, target_os = "macos"))]
+        let side = self.dock.open;
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let side = false;
         let ex = self.explorer.get_mut(&self.desk.active).unwrap();
-        let mut close = false;
-        let mut ask = false;
-        let mut explore = false;
+        let action = tabs::show(ui, ex, self.desk.active, side);
+        close |= action == Some(tabs::Action::Close);
+        let ask = action == Some(tabs::Action::Ask);
         let mut lookup = None;
-        let supported = ex
-            .active
-            .and_then(|i| ex.docs.get(i))
-            .is_some_and(|doc| crate::intelligence::supported(&doc.path));
-        ui.spacing_mut().item_spacing.y = 0.;
-        chrome::strip(ui, |ui| {
-            ui.spacing_mut().interact_size.y = 32.;
-            let room = ui.available_width();
-            ScrollArea::horizontal()
-                .id_salt("doc tabs")
-                .max_width((room - if supported { 182. } else { 120. }).max(72.))
-                .auto_shrink([true, true])
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        for (n, d) in ex.docs.iter().enumerate() {
-                            let name = format!(
-                                "{}{}",
-                                chrome::short(&file_name(&d.path), 22),
-                                if d.dirty() { " •" } else { "" }
-                            );
-                            let active = ex.active == Some(n);
-                            // Closing acts on the active file, so only its tab has the mark.
-                            let id = ui.id().with(("doc tab", &d.path));
-                            let (tab, x) = chrome::tab(
-                                ui,
-                                id,
-                                Some(Icon::File),
-                                &name,
-                                active,
-                                250.,
-                                active.then_some("Close file"),
-                            );
-                            if tab.on_hover_text(d.path.display().to_string()).clicked() {
-                                ex.active = Some(n);
-                                ex.close_dirty = None;
-                            }
-                            if x.is_some_and(|x| x.clicked()) {
-                                close = true;
-                            }
-                        }
-                    });
-                });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(6.);
-                ask = chrome::control(
-                    ui,
-                    None,
-                    "Ask in Chat",
-                    colors().muted,
-                    false,
-                    FontId::proportional(12.),
-                )
-                .on_hover_text("Insert this file in the draft")
-                .clicked();
-                if supported {
-                    explore = chrome::control(
-                        ui,
-                        None,
-                        "Explore",
-                        colors().blue,
-                        false,
-                        FontId::proportional(12.),
-                    )
-                    .on_hover_text("Explore the symbol at the cursor")
-                    .clicked();
-                }
-            });
-        });
         let Some(i) = ex.active else {
             return;
         };
         let doc = &mut ex.docs[i];
+        let supported = crate::intelligence::supported(&doc.path);
         let saving = ex.saving.contains(&doc.path);
-        if ask {
+        let moving = self.keeping.as_ref().is_some_and(|m| m.affects(&doc.path));
+        #[cfg(any(windows, target_os = "macos"))]
+        if action == Some(tabs::Action::Preview) {
+            if let Err(e) = self.dock.preview_html(doc.text()) {
+                self.notice = format!("Could not preview HTML · {e}");
+            }
+            ui.ctx().request_repaint();
+        }
+        if ex.stale.contains(&doc.path) {
+            ui.colored_label(
+                colors().warn,
+                "File changed on disk. Copy unsaved edits before reloading.",
+            );
+        }
+        let mut save = keys && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::S));
+        let pages = ex.pages.entry(doc.path.clone()).or_default();
+        pages.prepare(doc.text());
+        let lang = kind(&doc.path);
+        let markdown = lang == "Markdown";
+        let mut jump = ex.jump.take().map(|loc| {
+            let at = pages.jump(doc.text(), loc.offset(doc.text()));
+            at..at
+        });
+        if jump.is_none() {
+            jump = pages.inline_caret.take();
+        } else {
+            pages.inline_caret = None;
+        }
+        let count = pages.lines(doc.text());
+        let marks = ex.git_lines.get(&doc.path).filter(|m| {
+            (m.added > 0 || m.removed > 0) && !doc.dirty() && !ex.stale.contains(&doc.path)
+        });
+        let status = ex
+            .workspace
+            .repo_for(&doc.path)
+            .and_then(|r| r.status(&doc.path));
+        let bar = controls::Bar {
+            doc,
+            roots: &self.desk.session().folders,
+            markdown,
+            count,
+            marks,
+            status,
+            saving,
+            moving,
+        };
+        let wide = ui.available_width() >= controls::SPLIT_AT;
+        let controls::Actions {
+            mut focus_edit,
+            mut paste_image,
+            save: pressed,
+            review,
+            mut wrap,
+        } = bar.show(ui, pages, &mut ex.wrap);
+        save |= pressed;
+        let unsaved = doc.dirty() || pages.paste.is_some();
+        if saving || save {
+            ex.close_dirty = None;
+            close = false;
+        } else if close && unsaved {
+            ex.close_dirty = Some(i);
+        } else if ex.close_dirty == Some(i) && !unsaved {
+            // The edit was undone, so there is nothing left to ask about.
+            ex.close_dirty = None;
+        }
+        let mut discard = false;
+        if ex.close_dirty == Some(i) {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(colors().warn, "Unsaved changes");
+                discard = ui.add(danger("Discard")).clicked();
+                if ui.button("Keep editing").clicked() {
+                    ex.close_dirty = None;
+                }
+            });
+        }
+        let mut reveal = false;
+        if let Some(find) = &mut ex.find {
+            let closed;
+            (closed, reveal) = find.show(ui, self.desk.active, doc, pages, &mut ex.trail);
+            if closed {
+                ex.find = None;
+                focus_edit = true;
+            }
+        }
+        let mut preview_jump = None;
+        let (mut document, selected) =
+            if markdown && pages.table.is_none() && controls::show_outline(ui, pages, doc.text()) {
+                markdown::outline(ui, (self.desk.active, &doc.path), doc.text())
+            } else {
+                (None, None)
+            };
+        if let Some(byte) = selected {
+            let offset = pages.select_byte(doc.text(), byte);
+            if pages.view == View::Preview {
+                preview_jump = Some(byte - pages.range().start);
+            } else {
+                jump = Some(offset..offset);
+            }
+        }
+        let ui = document.as_mut().unwrap_or(ui);
+        if pages.table.is_none() {
+            pages.controls(ui, doc.text());
+        }
+        let edit_id = pages.edit_id(self.desk.active, &doc.path);
+        // Only what is highlighted, and that takes the focus.
+        let selected = Some(find::selected(ui.ctx(), edit_id))
+            .filter(|r| !r.is_empty() && ui.memory(|m| m.has_focus(edit_id)));
+        let mut add = ask && selected.is_some();
+        if ask && !add {
             let session = self.desk.session_mut();
             if let Err(e) = session.draft.mention(&doc.path, &session.folders) {
                 self.notice = e.to_string();
@@ -387,304 +274,307 @@ impl App {
                 ui.ctx().request_repaint();
             }
         }
-        if ex.stale.contains(&doc.path) {
-            ui.colored_label(
-                colors().warn,
-                "File changed on disk. Copy unsaved edits before reloading.",
-            );
+        let roots = &self.desk.session().folders;
+        let split = markdown && wide && pages.split && pages.view != View::Preview;
+        if markdown && (split || pages.view == View::Preview) {
+            self.markdown_images
+                .scope(&doc.path, roots, edit_id, ui.ctx());
         }
-        let mut save = keys && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::S));
-        let path = self
-            .desk
-            .session()
-            .folders
-            .iter()
-            .filter(|d| doc.path.starts_with(d))
-            .find_map(|r| r.parent().and_then(|p| doc.path.strip_prefix(p).ok()))
-            .unwrap_or(&doc.path);
-        let parts = path.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>();
-        let pages = ex.pages.entry(doc.path.clone()).or_default();
-        pages.prepare(doc.text());
-        let lang = kind(&doc.path);
-        let markdown = lang == "Markdown";
-        let jump = ex
-            .jump
-            .take()
-            .map(|loc| pages.jump(doc.text(), loc.offset(doc.text())));
-        let mut focus_edit = false;
-        let count = pages.lines(doc.text());
-        let marks = ex.git_lines.get(&doc.path).filter(|m| {
-            (m.added > 0 || m.removed > 0) && !doc.dirty() && !ex.stale.contains(&doc.path)
-        });
-        // Keep code legible in a narrow split. The first manual choice
-        // takes precedence across later resizes in this session.
-        let mut wrap = ex.wrap.unwrap_or(ui.available_width() < 440.);
-        let status = ex
-            .workspace
-            .repo_for(&doc.path)
-            .and_then(|r| r.changes.status(doc.path.strip_prefix(&r.root).ok()?));
-        ui.horizontal(|ui| {
-            ui.set_height(25.);
-            ui.add_space(8.);
-            if markdown {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.;
-                    ui.spacing_mut().button_padding = vec2(7., 2.);
-                    ui.selectable_value(
-                        &mut pages.editing,
-                        false,
-                        RichText::new("Formatted").size(12.),
-                    )
-                    .on_hover_text("Preview the current text, including unsaved edits");
-                    focus_edit = ui
-                        .selectable_value(&mut pages.editing, true, RichText::new("Edit").size(12.))
-                        .on_hover_text("Edit Markdown source")
-                        .changed();
-                });
+        if markdown
+            && keys
+            && pages.table.is_none()
+            && pages.view != View::Preview
+            && ui.memory(|m| m.has_focus(edit_id))
+        {
+            // egui-winit consumes the paste press and only emits Paste for text.
+            ui.input(|input| {
+                pages.text_paste |= input
+                    .events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::Paste(_)));
+                if input.key_released(Key::V) {
+                    paste_image |= input.modifiers.command && !pages.text_paste;
+                    pages.text_paste = false;
+                }
+            });
+        } else {
+            pages.text_paste = false;
+        }
+        if paste_image && moving {
+            self.notice = "Paste the image after the files of this chat have moved.".into();
+        } else if paste_image && pages.paste.is_none() {
+            pages.paste = Some(markdown::Paste::start(
+                ui.ctx(),
+                edit_id,
+                &doc.text()[pages.range()],
+                &doc.path,
+                roots,
+                media::paste,
+            ));
+        }
+        if let Some(mut pending) = pages.paste.take() {
+            save |= pending.save;
+            if pages.table.is_some() {
+                self.notice = "Image paste canceled while editing a table.".into();
             } else {
-                let mut room = ui.available_width() - if doc.dirty() { 155. } else { 117. };
-                if marks.is_some() && room > 280. {
-                    room -= 80.;
-                }
-                let mut visible = 0;
-                for part in parts.iter().rev() {
-                    room -= 18. + part.chars().count() as f32 * 6.;
-                    if room < 0. && visible > 0 {
-                        break;
+                match pending.poll(
+                    ui.ctx(),
+                    edit_id,
+                    &doc.text()[pages.range()],
+                    &doc.path,
+                    roots,
+                ) {
+                    Ok(Some(updated)) => {
+                        doc.edit(|s| pages.replace(s, &updated));
+                        focus_edit = pages.view != View::Preview;
                     }
-                    visible += 1;
-                }
-                for (j, part) in parts.iter().rev().take(visible).rev().enumerate() {
-                    if j > 0 {
-                        let (r, _) = ui.allocate_exact_size(vec2(6., 12.), egui::Sense::hover());
-                        Icon::Right.draw(ui.painter(), r.center(), 11., colors().faint);
+                    Ok(None) => {
+                        pending.save = std::mem::take(&mut save);
+                        pages.paste = Some(pending);
                     }
-                    let last = j + 1 == visible;
-                    if last {
-                        let (r, _) = ui.allocate_exact_size(vec2(13., 13.), egui::Sense::hover());
-                        Icon::File.draw(ui.painter(), r.center(), 14., colors().muted);
-                    }
-                    ui.label(
-                        label(chrome::short(
-                            part,
-                            if ui.max_rect().width() < 400. { 14 } else { 30 },
-                        ))
-                        .color(if last {
-                            colors().fg
-                        } else {
-                            colors().muted
-                        }),
-                    )
-                    .on_hover_text(doc.path.display().to_string());
+                    Err(e) => self.notice = format!("Paste image: {e:#}"),
                 }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(7.);
-                if let Some(status) = status
-                    && (!markdown || ui.available_width() > 137.)
-                {
-                    ui.label(
-                        label(if status == "??" { "U" } else { status })
-                            .color(if status == "??" {
-                                colors().good
-                            } else {
-                                colors().warn
-                            })
-                            .monospace(),
-                    );
-                }
-                if ui.available_width() > if markdown { 185. } else { 111. } {
-                    let summary = if let Some(m) = marks
-                        && ui.available_width() > 200.
-                    {
-                        format!("+{} −{} · {count} lines", m.added, m.removed)
-                    } else {
-                        format!("{count} lines")
-                    };
-                    ui.label(label(summary).size(11.5));
-                }
-                if saving {
-                    ui.label(label("Saving…"));
-                } else if doc.dirty()
-                    && ui
-                        .small_button("Save")
-                        .hint("S")
-                        .on_hover_text(shortcut("S"))
-                        .clicked()
-                {
-                    save = true;
-                }
-                if (!markdown || (pages.editing && ui.available_width() > 55.))
-                    && ui
-                        .toggle_value(&mut wrap, RichText::new("Wrap").size(11.5))
-                        .changed()
-                {
-                    ex.wrap = Some(wrap);
-                }
-            });
-        });
-        if saving || save {
-            ex.close_dirty = None;
-            close = false;
         }
-        if close && doc.dirty() {
-            ex.close_dirty = Some(i);
-            close = false;
-        }
-        if ex.close_dirty == Some(i) {
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(colors().warn, "Unsaved changes");
-                if ui.button("Discard").clicked() {
-                    close = true;
-                }
-                if ui.button("Keep editing").clicked() {
-                    ex.close_dirty = None;
-                }
-            });
-        }
-        pages.controls(ui, doc.text());
         let id = (self.desk.active, &doc.path, pages.index);
         let mut link = None;
-        if markdown && !pages.editing {
-            link = markdown::show(ui, id, &doc.text()[pages.range()])
-                .map(|target| (doc.path.clone(), target));
+        let mut open_table = None;
+        let range = pages.range();
+        if let Some(table) = &mut pages.table {
+            let mut body = Cow::Borrowed(&doc.text()[range]);
+            let done = table.show(ui, edit_id, &mut body);
+            if let Cow::Owned(text) = body {
+                doc.edit(|s| pages.replace(s, &text));
+            }
+            if done {
+                pages.table = None;
+                pages.return_to_text = true;
+                ui.ctx().request_repaint();
+            }
+        } else if markdown && pages.view == View::Preview {
+            let preview = markdown::show(
+                ui,
+                id,
+                &doc.text()[pages.range()],
+                preview_jump,
+                &mut self.markdown_images,
+                false,
+            );
+            link = preview.link.map(|target| (doc.path.clone(), target));
+            open_table = preview.table;
+            if let Some(byte) = preview.edit_at {
+                let source = &doc.text()[pages.range()];
+                let mut byte = byte.min(source.len());
+                while !source.is_char_boundary(byte) {
+                    byte -= 1;
+                }
+                let caret = source[..byte].chars().count();
+                pages.inline_caret = Some(caret..caret);
+                pages.view = View::Write;
+                ui.ctx()
+                    .request_discard("edit formatted text at clicked position");
+            }
         } else {
             let mut body = Cow::Borrowed(&doc.text()[pages.range()]);
-            ui.add_space(12.);
-            let gutter = (if ui.available_width() < 440. {
-                41.
+            let found = ex.find.as_ref().map_or_else(Default::default, |find| {
+                find.marks(ui.ctx(), edit_id, doc, pages.range())
+            });
+            // Both editable views use source character offsets and the same undo history.
+            focus_edit |= std::mem::take(&mut pages.return_to_text);
+            let write = markdown && pages.view == View::Write;
+            let (active, formatted) = if write {
+                wrap = true;
+                markdown::toolbar(ui, edit_id, &mut body, keys, &mut open_table)
             } else {
-                51.
-            }) + (count.ilog10() as f32) * 7.;
+                (None, false)
+            };
+            // Unfold the Markdown around a selection, or else around the match.
+            let active = active.filter(|r| !r.is_empty()).or(found.current());
+            let mut anchors = Vec::new();
+            let mut left;
+            let (ui, preview_ui) = if split {
+                let (editor, preview) = markdown::split(ui, write);
+                left = editor;
+                if !write {
+                    wrap = ex.wrap.unwrap_or(left.available_width() < 440.);
+                }
+                (&mut left, Some(preview))
+            } else {
+                ui.add_space(12.);
+                (&mut *ui, None)
+            };
+            let gutter = if write {
+                markdown::margin(ui.available_width()) as f32
+            } else {
+                (if ui.available_width() < 440. {
+                    41.
+                } else {
+                    51.
+                }) + (count.ilog10() as f32) * 7.
+            };
             let mut layout = |ui: &Ui, buf: &dyn egui::TextBuffer, width: f32| {
-                let mut job = syntax(ui, buf.as_str(), lang, self.desk.appearance.code_size);
+                let mut job = if write {
+                    markdown::layout(ui, buf.as_str(), active)
+                } else {
+                    syntax(ui, buf.as_str(), lang, self.desk.appearance.code_size)
+                };
                 if wrap {
                     job.wrap.max_width = width;
                 }
                 ui.fonts_mut(|f| f.layout_job(job))
             };
-            ScrollArea::new([!wrap, true])
-                .id_salt(id)
+            let scroll = ScrollArea::new([!wrap, true])
+                .animated(!split)
+                .id_salt((id, write))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     let edge = ui.max_rect().left();
+                    let under = ui.painter().add(egui::Shape::Noop);
                     let output = Frame::new()
                         .inner_margin(egui::Margin {
                             left: gutter as i8,
-                            right: 8,
+                            right: if write { gutter as i8 } else { 8 },
                             ..Default::default()
                         })
                         .show(ui, |ui| {
-                            TextEdit::multiline(&mut body)
-                                .id_salt(id)
-                                .code_editor()
+                            let editor = caret::multiline(ui, edit_id, &mut body);
+                            let editor = if write {
+                                editor
+                                    .font(FontId::proportional(14.5))
+                                    .hint_text("Start writing…")
+                            } else {
+                                editor.code_editor()
+                            };
+                            editor
                                 .layouter(&mut layout)
                                 .desired_width(f32::INFINITY)
                                 .desired_rows(30)
                                 .frame(false)
                                 .show(ui)
                         });
-                    let mut output = output.inner;
-                    if focus_edit {
+                    let output = output.inner;
+                    if split {
+                        anchors = markdown::anchors(ui, &body, &output);
+                    }
+                    found.paint(ui, under, &output, reveal);
+                    if free
+                        && ex.find.is_some()
+                        && output.response.lost_focus()
+                        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
+                    {
+                        ex.find = None;
                         output.response.request_focus();
                     }
-                    let cursor = output.cursor_range.map_or(0, |r| r.primary.index);
-                    if crate::intelligence::supported(&doc.path) {
-                        if explore {
-                            lookup = Some((
-                                crate::intelligence::Mode::Definitions,
-                                code::identifier(&body, cursor),
-                            ));
-                        }
-                        if let Some(request) = code::menu(&output, &body) {
-                            lookup = Some(request);
+                    if focus_edit || formatted {
+                        output.response.request_focus();
+                        if let Some(range) = output.state.cursor.char_range() {
+                            let caret = output
+                                .galley
+                                .pos_from_cursor(range.primary)
+                                .translate(output.galley_pos.to_vec2());
+                            ui.scroll_to_rect(caret, None);
                         }
                     }
-                    if let Some(offset) = jump {
-                        let cursor = egui::text::CCursor::new(offset);
-                        output
-                            .state
-                            .cursor
-                            .set_char_range(Some(egui::text::CCursorRange::one(cursor)));
-                        output.state.store(ui.ctx(), output.response.id);
+                    // Clicking a control outside the text drops the live range.
+                    let cursor = output
+                        .state
+                        .cursor
+                        .range(&output.galley)
+                        .map_or(0, |r| r.primary.index);
+                    if action == Some(tabs::Action::Explore) && supported {
+                        lookup = Some((
+                            crate::intelligence::Mode::Definitions,
+                            code::identifier(&body, cursor),
+                        ));
+                    }
+                    // Every press moves the caret, but the right button only
+                    // opens the menu for what is selected.
+                    if let Some(range) = &selected
+                        && ui.input(|i| i.pointer.secondary_down())
+                        && find::selected(ui.ctx(), edit_id) != *range
+                    {
+                        find::select(ui.ctx(), edit_id, range.clone());
+                        ui.ctx().request_discard("keep the selection");
+                    }
+                    match code::menu(&output, &body, selected.is_some(), supported) {
+                        Some(code::Pick::Add) => add = true,
+                        Some(code::Pick::Look(mode, name)) => lookup = Some((mode, name)),
+                        None => {}
+                    }
+                    let cursor = if let Some(range) = &jump {
+                        find::select(ui.ctx(), edit_id, range.clone());
+                        pages.shown = 0..0;
                         let target = output
                             .galley
-                            .pos_from_cursor(cursor)
+                            .pos_from_cursor(egui::text::CCursor::new(range.start))
                             .translate(output.galley_pos.to_vec2());
                         ui.scroll_to_rect(target, Some(egui::Align::Center));
                         output.response.request_focus();
-                    }
-                    let mut line = pages.line;
-                    let mut first = true;
-                    let mut offset = 0;
-                    let mut start = 0;
-                    let clip = ui.clip_rect();
-                    for row in &output.galley.rows {
-                        let end = offset + row.glyphs.len();
-                        if (offset..=end).contains(&cursor) {
-                            let col = if line == pages.line { pages.column } else { 0 };
-                            ex.line = (line, cursor.saturating_sub(start) + 1 + col);
-                        }
-                        let y = output.galley_pos.y + row.rect().center().y;
-                        let visible = y >= clip.top() - 10. && y <= clip.bottom() + 10.;
-                        if first && visible {
-                            ui.painter().text(
-                                egui::pos2(edge + gutter - 24., y),
-                                Align2::RIGHT_CENTER,
-                                line.to_string(),
-                                FontId::monospace(11.5),
-                                colors().faint,
-                            );
-                        }
-                        if visible && let Some(mark) = marks.and_then(|m| m.at(line)) {
-                            let ink = match mark {
-                                workspace::Mark::Added => colors().good,
-                                workspace::Mark::Modified => colors().warn,
-                                workspace::Mark::Removed => colors().red,
-                            };
-                            let x = edge + gutter - 15.;
-                            if mark == workspace::Mark::Removed {
-                                if first {
-                                    ui.painter().hline(
-                                        x - 2.0..=x + 3.,
-                                        y - 8.,
-                                        Stroke::new(2_f32, ink),
-                                    );
-                                }
-                            } else {
-                                ui.painter().vline(
-                                    x,
-                                    y - 9.0..=y + 9.,
-                                    Stroke::new(3_f32, ink.gamma_multiply(0.65)),
-                                );
-                            }
-                        }
-                        first = row.ends_with_newline;
-                        offset = end + usize::from(first);
-                        if first {
-                            line += 1;
-                            start = offset;
-                        }
-                        if offset > cursor && y > clip.bottom() + 10. {
-                            break;
-                        }
-                    }
+                        range.start
+                    } else {
+                        cursor
+                    };
+                    ex.line = gutter::draw(
+                        ui,
+                        &output,
+                        pages,
+                        cursor,
+                        jump.is_some(),
+                        (!write).then_some(edge + gutter),
+                        marks,
+                    );
                 });
+            if let Some(mut right) = preview_ui {
+                let preview =
+                    markdown::show(&mut right, id, &body, None, &mut self.markdown_images, true);
+                link = preview.link.map(|target| (doc.path.clone(), target));
+                if preview.table.is_some() {
+                    open_table = preview.table;
+                }
+                pages
+                    .sync
+                    .update(ui.ctx(), markdown::Pane { scroll, anchors }, preview.pane);
+            }
             if let Cow::Owned(text) = body {
-                doc.edit(|s| pages.replace(s, &text));
+                pages.edit(ui, self.desk.active, doc, &text);
             }
         }
-        let snapshot = if save && doc.dirty() && ex.saving.insert(doc.path.clone()) {
+        if let Some(result) = open_table {
+            match result {
+                Ok(table) => {
+                    pages.view = View::Write;
+                    pages.table = Some(table);
+                    ui.ctx().request_repaint();
+                }
+                Err(error) => self.notice = error.to_string(),
+            }
+        }
+        let quoted = selected
+            .filter(|_| add)
+            .map(|range| quote(doc, pages, &range, &self.desk.session().folders));
+        if save && moving && doc.dirty() {
+            self.notice = "Wait until the files of this chat have moved. Your text stays.".into();
+        }
+        let snapshot = if save && !moving && doc.dirty() && ex.saving.insert(doc.path.clone()) {
             Some(doc.clone())
         } else {
             None
         };
-        if close {
+        // Text, an undo and the close can arrive in the same frame.
+        // Decide only after the editor has applied all of this frame's edits.
+        if close && !discard && (doc.dirty() || pages.paste.is_some()) {
+            ex.close_dirty = Some(i);
+            ui.ctx().request_repaint();
+        } else if close || discard {
+            ex.opens.cancel();
             ex.pages.remove(&doc.path);
             ex.git_lines.remove(&doc.path);
-            ex.docs.remove(i);
+            ex.stale.remove(&doc.path);
+            let path = ex.docs.remove(i).path;
+            ex.find = None;
             ex.close_dirty = None;
             ex.active = ex.docs.len().checked_sub(1).map(|last| last.min(i));
+            self.remember_closed(self.desk.active, Some(path));
         }
         if let Some(mut pending) = snapshot {
             let session = self.desk.active;
@@ -697,65 +587,19 @@ impl App {
                 Message::Saved(session, path, result)
             });
         }
+        match quoted {
+            Some(Ok(text)) => self.add_to_draft(ui.ctx(), &text),
+            Some(Err(e)) => self.notice = e.to_string(),
+            None => {}
+        }
         if let Some((mode, name)) = lookup {
             self.explore_code(mode, name);
         }
+        if let Some(path) = review {
+            self.review_file(&path);
+        }
         if let Some((source, target)) = link {
             markdown::follow(self, ui.ctx(), &source, &target);
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use egui::cache::ComputerMut;
-    #[test]
-    fn paging_keeps_utf8_boundaries_line_links_and_edits() {
-        let mut s = "🌲\n".repeat(90_000);
-        let mut pages = Pages::default();
-        pages.prepare(&s);
-        assert!(pages.edges.len() > 10);
-        assert_eq!(pages.lines(&s), 90_000);
-        let offset = pages.jump(&s, 150_001);
-        assert_eq!(pages.line + offset / 2, 75_001);
-        let original = pages.range();
-        let mut expected = s.clone();
-        expected.replace_range(original.clone(), "⚙\n");
-        pages.replace(&mut s, "⚙\n");
-        assert_eq!(pages.lines(&s), expected.lines().count());
-        assert_eq!(&s[pages.range()], "⚙\n");
-        assert_eq!(s, expected);
-        let mut long = "語".repeat(100_000);
-        pages.prepare(&long);
-        let cursor = pages.jump(&long, 72_000);
-        assert_eq!(pages.line, 1);
-        assert_eq!(pages.column + cursor, 72_000);
-        for pair in pages.edges.windows(2) {
-            assert!(long[pair[0]..pair[1]].len() <= PAGE_BYTES * 2);
-        }
-        pages.replace(&mut long, "");
-        assert_eq!(pages.lines(&long), 1);
-        assert_eq!(pages.edges.last(), Some(&long.len()));
-    }
-    #[test]
-    fn lexical_colours_preserve_all_offsets() {
-        for text in [
-            "",
-            "fn foo(b: bool) { /*…*/ println!(\"hello \\\\\"world\"); }\n",
-            "export const 法 = '🌘';\n// 2.4\n\t",
-            "/* unterminated",
-            "let x: &'a str",
-        ] {
-            let job = Syntax.compute((text, "Rust", 12, false));
-            assert_eq!(job.text, text);
-            assert_eq!(
-                job.sections
-                    .iter()
-                    .map(|s| &text[s.byte_range.clone()])
-                    .collect::<String>(),
-                text
-            );
         }
     }
 }

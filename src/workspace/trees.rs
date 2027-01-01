@@ -7,6 +7,7 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
+    process::Command,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -19,8 +20,8 @@ pub(crate) struct Tree {
 }
 #[derive(Clone)]
 pub(crate) struct Review {
-    base: String,
-    tip: String,
+    pub base: String,
+    pub tip: String,
     pub summary: String,
     pub merged: bool,
     pub blocked: Option<&'static str>,
@@ -30,7 +31,8 @@ pub(crate) struct Review {
 fn path_str(p: &Path) -> Result<&str> {
     p.to_str().context("Git needs a Unicode path")
 }
-fn git(root: &Path, args: &[&str]) -> Result<String> {
+/// Git without anything that the person's environment or hooks could add.
+pub(super) fn command(root: &Path) -> Result<Command> {
     let mut cmd = history::git(root)?;
     for (key, _) in std::env::vars_os() {
         if key
@@ -54,14 +56,24 @@ fn git(root: &Path, args: &[&str]) -> Result<String> {
         "core.untrackedCache=false",
         "-c",
         "core.ignoreStat=false",
-    ])
-    .args(args);
-    let bytes = process::output(&mut cmd, 120, 2 * 1024 * 1024)?;
-    Ok(String::from_utf8(bytes)?
+        // verify and automation_ready read absolute links.
+        "-c",
+        "worktree.useRelativePaths=false",
+    ]);
+    Ok(cmd)
+}
+fn git(root: &Path, args: &[&str]) -> Result<String> {
+    let mut cmd = command(root)?;
+    cmd.args(args);
+    // The path list grows with the project, a patch is for reading.
+    let megabytes = if args[0] == "ls-files" { 64 } else { 2 };
+    let bytes = process::output(&mut cmd, 120, megabytes * 1024 * 1024)?;
+    // A patch holds file contents in whatever encoding the project uses.
+    Ok(String::from_utf8_lossy(&bytes)
         .trim_end_matches(['\r', '\n'])
         .to_owned())
 }
-fn root(p: &Path) -> Result<()> {
+pub(super) fn root(p: &Path) -> Result<()> {
     ensure!(
         normalise(p)? == p
             && normalise(Path::new(&git(p, &["rev-parse", "--show-toplevel"])?))? == p,
@@ -69,36 +81,44 @@ fn root(p: &Path) -> Result<()> {
     );
     Ok(())
 }
-fn branch(p: &Path) -> Result<String> {
-    let name =
-        git(p, &["symbolic-ref", "--short", "HEAD"]).context("Check out a local branch first")?;
-    ensure!(!name.is_empty(), "Missing branch");
-    Ok(name)
+pub(super) fn branch(p: &Path) -> Result<String> {
+    // --short turns "v1" into "heads/v1" once a tag has the same name.
+    let name = git(p, &["symbolic-ref", "HEAD"]).context("Check out a local branch first")?;
+    let name = name
+        .strip_prefix("refs/heads/")
+        .context("Check out a local branch first")?;
+    Ok(name.to_owned())
 }
-fn head(p: &Path) -> Result<String> {
+pub(super) fn head(p: &Path) -> Result<String> {
     git(p, &["rev-parse", "--verify", "HEAD^{commit}"]).context("Commit the initial project first")
 }
-fn admin(p: &Path) -> Result<PathBuf> {
+pub(super) fn admin(p: &Path) -> Result<PathBuf> {
     normalise(Path::new(&git(p, &["rev-parse", "--absolute-git-dir"])?))
+}
+/// What was begun in a checkout and still waits for the person, given its Git folder.
+pub(super) fn unfinished(dir: &Path) -> Result<Option<&'static str>> {
+    for (name, what) in [
+        ("MERGE_HEAD", "merge"),
+        ("CHERRY_PICK_HEAD", "cherry-pick"),
+        ("REVERT_HEAD", "revert"),
+        ("rebase-merge", "rebase"),
+        ("rebase-apply", "rebase"),
+        ("sequencer", "cherry-pick or revert"),
+        ("BISECT_LOG", "bisect"),
+    ] {
+        if dir.join(name).try_exists()? {
+            return Ok(Some(what));
+        }
+    }
+    Ok(None)
 }
 fn clean(p: &Path, remove: bool) -> Result<()> {
     let dir = admin(p)?;
-    for name in [
-        "MERGE_HEAD",
-        "CHERRY_PICK_HEAD",
-        "REVERT_HEAD",
-        "rebase-merge",
-        "rebase-apply",
-        "sequencer",
-        "BISECT_LOG",
-        "index.lock",
-    ] {
-        ensure!(
-            !dir.join(name).try_exists()?,
-            "Finish the current Git operation in {}",
-            p.display()
-        );
-    }
+    ensure!(
+        unfinished(&dir)?.is_none() && !dir.join("index.lock").try_exists()?,
+        "Finish the current Git operation in {}",
+        p.display()
+    );
     ensure!(
         git(
             p,
@@ -141,13 +161,23 @@ fn slug(s: &str) -> String {
         words.chars().take(36).collect()
     }
 }
-fn checkout_name(source: &Path, id: &str) -> String {
+fn checkout_name(source: &Path, suffix: &str) -> String {
     format!(
-        "{}-initd-{}",
+        "{}-initd-{suffix}",
         slug(&source.file_name().unwrap_or_default().to_string_lossy()),
-        &id[..12]
     )
 }
+
+fn branch_name(source: &Path, label: &str, suffix: &str) -> String {
+    let name = source.file_name().unwrap_or_default().to_string_lossy();
+    format!("initd/{}-{}-{suffix}", slug(&name), slug(label))
+}
+
+// No ID is allocated until the user actually starts the new session.
+pub(crate) fn preview_destination(source: &Path, label: &str) -> (String, String) {
+    (checkout_name(source, "…"), branch_name(source, label, "…"))
+}
+
 pub(crate) fn list(profile: &Path) -> Result<Vec<Tree>> {
     let dir = profile.join("linked");
     if !dir.try_exists()? {
@@ -161,7 +191,9 @@ pub(crate) fn list(profile: &Path) -> Result<Vec<Tree>> {
             ensure!(
                 uuid::Uuid::parse_str(&t.id)?.simple().to_string() == t.id
                     && file == t.record(profile)
-                    && t.path == t.source.with_file_name(checkout_name(&t.source, &t.id))
+                    && t.path
+                        == t.source
+                            .with_file_name(checkout_name(&t.source, &t.id[..12]))
                     && t.branch.starts_with("initd/")
                     && t.branch.ends_with(&t.id[..12]),
                 "Invalid worktree journal"
@@ -176,6 +208,10 @@ impl Tree {
         profile.join("linked").join(format!("{}.json", self.id))
     }
     pub fn create(profile: &Path, source: &Path, label: &str) -> Result<Self> {
+        ensure!(
+            !super::loose::is(source),
+            "Keep these files in a folder of your own before making a worktree."
+        );
         root(source)?;
         let target = branch(source)?;
         let base = head(source)?;
@@ -187,11 +223,10 @@ impl Tree {
             "Keep the profile outside the repository"
         );
         let id = uuid::Uuid::new_v4().simple().to_string();
-        let name = source.file_name().unwrap_or_default().to_string_lossy();
         let t = Self {
             source: source.into(),
-            path: source.with_file_name(checkout_name(source, &id)),
-            branch: format!("initd/{}-{}-{}", slug(&name), slug(label), &id[..12]),
+            path: source.with_file_name(checkout_name(source, &id[..12])),
+            branch: branch_name(source, label, &id[..12]),
             target,
             id,
         };
@@ -259,7 +294,7 @@ impl Tree {
         ensure!(
             dir == common
                 .join("worktrees")
-                .join(checkout_name(&self.source, &self.id))
+                .join(checkout_name(&self.source, &self.id[..12]))
                 && fs::read_to_string(dir.join("initd-owner"))? == self.id
                 && normalise(Path::new(
                     fs::read_to_string(dir.join("gitdir"))?.trim_end()
@@ -303,7 +338,7 @@ impl Tree {
             &self.path,
             &[
                 "status",
-                "--short",
+                "--porcelain=v1",
                 "--untracked-files=normal",
                 "--ignore-submodules=none",
                 if merged {
@@ -400,13 +435,17 @@ pub(crate) mod tests {
         fs::write(s.join("file"), "private")?;
         let t = Tree::create(&p, &s, "fix #34")?;
         assert!(t.branch.starts_with("initd/demo-project-fix-34-"));
+        let (folder, branch) = preview_destination(&s, "fix #34");
+        assert_eq!(s.with_file_name(folder.replace('…', &t.id[..12])), t.path);
+        assert_eq!(branch.replace('…', &t.id[..12]), t.branch);
         assert_eq!(list(&p)?[0].path, t.path);
         assert_eq!(fs::read(t.path.join("file"))?, b"base\n");
         fs::write(t.path.join("file"), "update\n")?;
         run(&t.path, &["commit", "-am", "update"])?;
         let r = t.review()?;
         assert!(r.forward && r.summary.contains("+update"));
-        assert!(t.finish(&p, &r, false).is_err());
+        let error = t.finish(&p, &r, false).unwrap_err().to_string();
+        assert!(error.starts_with("Save or move pending files before"));
         assert_eq!(fs::read(s.join("file"))?, b"private");
         fs::write(s.join("file"), "base\n")?;
         assert!(t.finish(&p, &r, true).is_err());
@@ -425,9 +464,75 @@ pub(crate) mod tests {
             fs::remove_file(t.path.join(file))?;
         }
         run(&t.path, &["restore", "file"])?;
+        // Git refuses to remove a locked worktree. Keep managing it.
+        run(&s, &["worktree", "lock", path_str(&t.path)?])?;
+        assert!(t.finish(&p, &r, true).is_err());
+        assert_eq!(list(&p)?.len(), 1);
+        run(&s, &["worktree", "unlock", path_str(&t.path)?])?;
         t.finish(&p, &r, true)?;
         assert!(!t.path.exists() && list(&p)?.is_empty());
         assert_eq!(git(&s, &["rev-parse", &t.branch])?, head(&s)?);
+        Ok(())
+    }
+    #[test]
+    fn clean_checkout_is_not_blocked_by_status_display_settings() -> Result<()> {
+        let (_d, p, s) = fixture()?;
+        run(&s, &["config", "status.branch", "true"])?;
+        let t = Tree::create(&p, &s, "task")?;
+        run(&t.path, &["commit", "--allow-empty", "-m", "update"])?;
+        let r = t.review()?;
+        assert!(r.forward);
+        assert_eq!(r.blocked, None, "{}", r.summary);
+        assert!(r.summary.ends_with("Clean"));
+        Ok(())
+    }
+    #[test]
+    fn legacy_text_encodings_can_be_reviewed_and_integrated() -> Result<()> {
+        let (_d, p, s) = fixture()?;
+        let t = Tree::create(&p, &s, "task")?;
+        fs::write(t.path.join("file"), b"caf\xe9\n")?;
+        run(&t.path, &["commit", "-am", "Latin-1"])?;
+        let r = t.review()?;
+        assert!(r.summary.contains("\n+caf\u{fffd}\n"));
+        t.finish(&p, &r, false)?;
+        assert_eq!(fs::read(s.join("file"))?, b"caf\xe9\n");
+        Ok(())
+    }
+    // Git 2.48 and later can link worktrees by relative paths.
+    #[test]
+    fn relative_worktree_links_setting_does_not_break_new_checkouts() -> Result<()> {
+        let (_d, p, s) = fixture()?;
+        run(&s, &["config", "worktree.useRelativePaths", "true"])?;
+        let t = Tree::create(&p, &s, "task")?;
+        t.automation_ready()?;
+        assert!(t.review()?.merged);
+        Ok(())
+    }
+    #[cfg(unix)]
+    #[test]
+    fn repositories_with_many_files_can_be_integrated() -> Result<()> {
+        let (_d, p, s) = fixture()?;
+        // Long names stand in for the tens of thousands of files in a monorepo.
+        let dir = (0..4).fold(s.clone(), |dir, _| dir.join("d".repeat(200)));
+        fs::create_dir_all(&dir)?;
+        for i in 0..2700 {
+            fs::write(dir.join(i.to_string()), "")?;
+        }
+        run(&s, &["add", "."])?;
+        run(&s, &["commit", "-qm", "many"])?;
+        let t = Tree::create(&p, &s, "task")?;
+        run(&t.path, &["commit", "--allow-empty", "-m", "update"])?;
+        t.finish(&p, &t.review()?, false)?;
+        assert_eq!(head(&s)?, head(&t.path)?);
+        Ok(())
+    }
+    #[test]
+    fn tagging_a_release_branch_with_its_own_name_keeps_the_worktree() -> Result<()> {
+        let (_d, p, s) = fixture()?;
+        let t = Tree::create(&p, &s, "task")?;
+        run(&s, &["tag", "trunk"])?;
+        assert!(t.review()?.merged);
+        assert_eq!(Tree::create(&p, &s, "next")?.target, "trunk");
         Ok(())
     }
     #[test]
@@ -444,12 +549,7 @@ pub(crate) mod tests {
             std::process::exit(73);
         }
         let (temp, profile, source) = fixture()?;
-        let test = concat!(
-            module_path!(),
-            "::crash_after_git_add_before_session_save_recovers_checkout"
-        );
-        let status = std::process::Command::new(std::env::current_exe()?)
-            .args(["--exact", test.strip_prefix("initd::").unwrap_or(test)])
+        let status = crate::test_support::this_test()?
             .env(CHILD, normalise(temp.path())?)
             .status()?;
         assert_eq!(status.code(), Some(73));
