@@ -28,6 +28,7 @@ def main():
             else:
                 assert run.returncode and stopped in told, f"{args} was not stopped for {stopped}: {told}"
                 assert not any(secret in told for secret in SECRETS.values()), "The whole secret was shown"
+                assert not any(f"{secret[:4]}…" in told for secret in SECRETS.values()), "The start of a secret was shown"
 
         def write(name, text):
             path = repo / name

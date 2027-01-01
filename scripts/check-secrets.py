@@ -159,7 +159,7 @@ def main():
             found += 1
             line = text.count("\n", 0, at) + 1
             # Logs of a public repository are public too.
-            print(f"{place}:{line}: {what}, {value[:4]}… ({len(value)} characters)", file=sys.stderr)
+            print(f"{place}:{line}: {what}, {len(value)} characters", file=sys.stderr)
             if options.pushed and kind == "blob":
                 commits = git("log", "--format=%h %s", f"--find-object={name}", "--all", "--reverse")
                 print(f"    since commit {commits.decode(errors='replace').splitlines()[0]}", file=sys.stderr)
