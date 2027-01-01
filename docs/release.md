@@ -1,6 +1,6 @@
 # Desktop release and recovery
 
-The native verification workflow runs tests, package checks and isolated lifecycle tests. It has read-only repository access, no signing secrets and no deployment step. While the repository is private, record local verification on the exact release revision. Once public, run the workflow on [standard GitHub-hosted runners](https://docs.github.com/en/billing/concepts/product-billing/github-actions) and verify each platform before promoting its artifacts. Keep a separate private record of the commit, version, toolchain, platform, SHA-256 files, signer, assessment results and acceptance runs. Never promote outputs from a failed job.
+The native verification workflow runs tests, package checks and isolated lifecycle tests. It has read-only repository access, no signing secrets and no deployment step. Record local verification on the exact release revision. Run the workflow on [standard GitHub-hosted runners](https://docs.github.com/en/billing/concepts/product-billing/github-actions) and verify each platform before promoting its artifacts. Keep a separate private record of the commit, version, toolchain, platform, SHA-256 files, signer, assessment results and acceptance runs. Never promote outputs from a failed job.
 
 ## Distribution gates
 
@@ -21,6 +21,12 @@ The native verification workflow runs tests, package checks and isolated lifecyc
 
 Review ttf-parser through egui's font stack before each release. Test upstream updates against glyph rendering and text measurement. Keep calendar compatibility tests when updating Jiff. Review zbus_names, zvariant and zvariant_derive against each target tree. Re-run cargo audit without suppressions and record each advisory decision.
 
+### 0.3.1 review on 1 January 2027
+
+At `f3a23ef`, the 456 locked dependencies had no known vulnerability matches in the RustSec audit. Updating zbus and zvariant resolved the four earlier advisory matches. The normal and build dependency trees for Apple silicon, Intel Mac, Windows x64 MSVC and Windows ARM64 MSVC were unchanged.
+
+Four maintenance warnings remain. All four targets still use ttf-parser 0.25.1 through the font stack. Recheck upstream support before changing font handling. None of these target trees contained zbus_names 4.3.5, zvariant 5.15.3 or zvariant_derive 5.15.1. Reassess them before changing target platforms or features.
+
 ### 0.2.14 review on 19 December 2026
 
 At `cade6e5`, cargo-audit 0.23.0 reported four unmaintained packages and no known vulnerability matches in 448 packages. The five release target trees were macOS ARM64 and x86_64, Windows ARM64 and x64 MSVC, and Windows ARM64 GNU LLVM. Recheck before promotion and after any lockfile or target change. Keep warnings visible.
@@ -32,11 +38,11 @@ At `cade6e5`, cargo-audit 0.23.0 reported four unmaintained packages and no know
 
 For each provider installer change, fetch the exact HTTPS URL from src/provider/setup/installer.rs without executing it. Review redirects, script differences and vendor provenance independently. Compute SHA-256 over the downloaded bytes, update the matching digest only after review, then run the installer tests and compare all four downloads. Never accept a mismatch automatically. The pins cover the bootstrap scripts only. Review their downstream package verification separately.
 
-## Public launch
+## Public repository settings
 
-1. Confirm the approved version, commit and visibility change. Review the full Git history, fixtures, account identifiers, licensing and release evidence before making the repository public. Scan for secrets and run Cargo audit with current advisories.
+1. Confirm the approved version and commit. Review changes to fixtures, account identifiers, licensing and release evidence. Scan for secrets and run Cargo audit with current advisories.
 2. On GitHub, verify private vulnerability reporting and test the link in [SECURITY.md](../SECURITY.md). Enable the dependency graph, Dependabot alerts and security updates, secret scanning and push protection where available. Review Actions permissions, fork approvals and environment secrets.
-3. Run **Desktop verification** on main after the visibility change. Public pushes to main and pull requests trigger verification. Public pull requests also run dependency review. Once all jobs pass, protect main against force pushes and deletion and require pull requests and the verified checks.
+3. Pushes to main and pull requests trigger **Desktop verification**. Public pull requests also run dependency review. Once all jobs pass, protect main against force pushes and deletion and require pull requests and the verified checks.
 4. Select GitHub Actions as the Pages source, restrict the github-pages environment to main and manually run **Publish landing page** on main after deployment approval. The workflow uploads only the website directory. Test the returned URL, set the repository website and check the download buttons as a signed-out visitor. Repeat the deployment after updating links.
 
 ## Website and README downloads
