@@ -430,6 +430,24 @@ pub(super) fn project() -> Result<(tempfile::TempDir, App, Context, PathBuf)> {
     Ok((dir, app, ctx, source))
 }
 
+#[test]
+fn one_damaged_record_does_not_hide_other_worktrees() -> Result<()> {
+    let (_dir, profile, source) = workspace::trees::tests::fixture()?;
+    let first = Tree::create(&profile, &source, "first")?;
+    let second = Tree::create(&profile, &source, "second")?;
+    let damaged = profile.join("linked").join("unfinished.json");
+    fs::write(&damaged, b"{")?;
+    let manager = trees::Manager::load(&profile);
+    assert_eq!(manager.owned.len(), 2);
+    for tree in [first, second] {
+        assert_eq!(manager.branch_for(&tree.path), Some(tree.branch.as_str()));
+        tree.automation_ready()?;
+        tree.verify()?;
+    }
+    assert_eq!(fs::read(damaged)?, b"{");
+    Ok(())
+}
+
 fn review(app: &mut App, ctx: &Context, tree: &Tree) {
     app.open_trees();
     let out = settled(app, ctx, TALL, ctx.input(|i| i.time) + 0.1);
@@ -465,6 +483,27 @@ fn later(s: &model::Session) -> Schedule {
     let mut later = schedule_for(s, &Local::now());
     later.enabled = false;
     later
+}
+
+#[test]
+fn large_worktree_review_shows_each_patch_before_offering_integration() -> Result<()> {
+    let (_dir, mut app, ctx, source) = project()?;
+    let tree = Tree::create(&app.store.dir, &source, "split")?;
+    for name in ["alpha", "beta"] {
+        fs::write(tree.path.join(name), "one line of text\n".repeat(68_000))?;
+    }
+    git(&tree.path, 1, &["add", "."])?;
+    git(&tree.path, 2, &["commit", "-qm", "two files"])?;
+    review(&mut app, &ctx, &tree);
+    held(&mut app, &ctx, "combined patch");
+    press(&mut app, &ctx, "Show first patch");
+    held(&mut app, &ctx, "1 of 2 · alpha");
+    press(&mut app, &ctx, "Next file");
+    held(&mut app, &ctx, "2 of 2 · beta");
+    press(&mut app, &ctx, "Finish file review");
+    let out = settled(&mut app, &ctx, TALL, ctx.input(|i| i.time) + 0.1);
+    assert!(mentions(&out, "Fast-forward source to"));
+    Ok(())
 }
 
 #[test]

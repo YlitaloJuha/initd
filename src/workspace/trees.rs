@@ -8,6 +8,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::Command,
+    sync::Arc,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -22,10 +23,61 @@ pub(crate) struct Tree {
 pub(crate) struct Review {
     pub base: String,
     pub tip: String,
-    pub summary: String,
+    pub summary: Arc<str>,
+    pub pages: Option<Box<FileReview>>,
     pub merged: bool,
     pub blocked: Option<&'static str>,
     pub forward: bool,
+}
+
+/// A large review stays bound to the same commits. Keep only the current
+/// patch in memory and require explicit progress through the full file list.
+#[derive(Clone)]
+pub(crate) struct FileReview {
+    ancestor: String,
+    pub files: Arc<[String]>,
+    pub index: usize,
+    pub patch: Option<Arc<str>>,
+    pub line_offsets: Arc<[usize]>,
+    pub incomplete: bool,
+}
+
+impl Review {
+    pub fn all_visible(&self) -> bool {
+        self.pages
+            .as_ref()
+            .is_none_or(|pages| !pages.incomplete && pages.index == pages.files.len())
+    }
+}
+
+fn file_review(root: &Path, ancestor: &str, tip: &str) -> Result<FileReview> {
+    let mut cmd = command(root)?;
+    cmd.args([
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "--name-only",
+        "-z",
+        ancestor,
+        tip,
+    ]);
+    // Never round-trip a lossy path or treat a newline in a name as a separator.
+    let names = String::from_utf8(process::output(&mut cmd, 120, 2 * 1024 * 1024)?)
+        .context("Review non-Unicode filenames in Git")?;
+    let files: Vec<_> = names.split_terminator('\0').map(str::to_owned).collect();
+    ensure!(
+        !files.is_empty(),
+        "No files in the patch. Refresh the review."
+    );
+    Ok(FileReview {
+        ancestor: ancestor.to_owned(),
+        files: files.into(),
+        index: 0,
+        patch: None,
+        line_offsets: Arc::default(),
+        incomplete: false,
+    })
 }
 
 fn path_str(p: &Path) -> Result<&str> {
@@ -178,31 +230,55 @@ pub(crate) fn preview_destination(source: &Path, label: &str) -> (String, String
     (checkout_name(source, "…"), branch_name(source, label, "…"))
 }
 
-pub(crate) fn list(profile: &Path) -> Result<Vec<Tree>> {
+fn read_record(profile: &Path, file: &Path) -> Result<Tree> {
+    let t: Tree = serde_json::from_slice(&fs::read(file)?)?;
+    ensure!(
+        uuid::Uuid::parse_str(&t.id)?.simple().to_string() == t.id
+            && file == t.record(profile)
+            && t.path
+                == t.source
+                    .with_file_name(checkout_name(&t.source, &t.id[..12]))
+            && t.branch.starts_with("initd/")
+            && t.branch.ends_with(&t.id[..12]),
+        "Invalid worktree journal"
+    );
+    Ok(t)
+}
+
+/// Keep valid ownership records usable even if an unrelated file is damaged.
+/// Never guess the owner of an invalid checkout or change its files.
+pub(crate) fn load_records(profile: &Path, warnings: &mut Vec<String>) -> Result<Vec<Tree>> {
     let dir = profile.join("linked");
     if !dir.try_exists()? {
         return Ok(vec![]);
     }
     let mut trees = vec![];
     for entry in fs::read_dir(&dir)? {
-        let file = entry?.path();
+        let file = match entry {
+            Ok(entry) => entry.path(),
+            Err(e) => {
+                warnings.push(format!("Could not read a linked directory entry · {e}"));
+                continue;
+            }
+        };
         if file.extension().is_some_and(|e| e == "json") {
-            let t: Tree = serde_json::from_slice(&fs::read(&file)?)?;
-            ensure!(
-                uuid::Uuid::parse_str(&t.id)?.simple().to_string() == t.id
-                    && file == t.record(profile)
-                    && t.path
-                        == t.source
-                            .with_file_name(checkout_name(&t.source, &t.id[..12]))
-                    && t.branch.starts_with("initd/")
-                    && t.branch.ends_with(&t.id[..12]),
-                "Invalid worktree journal"
-            );
-            trees.push(t);
+            match read_record(profile, &file) {
+                Ok(tree) => trees.push(tree),
+                Err(e) => warnings.push(format!("Check worktree record {} · {e}", file.display())),
+            }
         }
     }
     Ok(trees)
 }
+
+#[cfg(test)]
+pub(crate) fn list(profile: &Path) -> Result<Vec<Tree>> {
+    let mut warnings = vec![];
+    let trees = load_records(profile, &mut warnings)?;
+    ensure!(warnings.is_empty(), "{}", warnings.join("\n"));
+    Ok(trees)
+}
+
 impl Tree {
     fn record(&self, profile: &Path) -> PathBuf {
         profile.join("linked").join(format!("{}.json", self.id))
@@ -320,7 +396,7 @@ impl Tree {
                 &format!("{base}..{tip}"),
             ],
         )?;
-        let summary = git(
+        let patch = git(
             &self.source,
             &[
                 "diff",
@@ -332,7 +408,21 @@ impl Tree {
                 &ancestor,
                 &tip,
             ],
-        )?;
+        );
+        let (summary, pages) = match patch {
+            Ok(text) => (text, None),
+            Err(e) if e.to_string() == process::TOO_LARGE => {
+                let pages = file_review(&self.source, &ancestor, &tip)?;
+                let names = pages
+                    .files
+                    .iter()
+                    .map(|name| name.escape_debug().to_string())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                (names, Some(Box::new(pages)))
+            }
+            Err(e) => return Err(e),
+        };
         let merged = ancestor == tip;
         let status = git(
             &self.path,
@@ -371,12 +461,69 @@ impl Tree {
                 &base[..12],
                 summary,
                 if status.is_empty() { "Clean" } else { &status }
-            ),
+            )
+            .into(),
+            pages,
             base,
             tip,
         })
     }
+    pub fn next_file(&self, mut review: Review) -> Result<Review> {
+        self.verify()?;
+        ensure!(
+            head(&self.source)? == review.base && head(&self.path)? == review.tip,
+            "Commits changed. Review again"
+        );
+        let pages = review.pages.as_mut().context("No file review")?;
+        if pages.patch.take().is_some() {
+            pages.index += 1;
+        }
+        let Some(name) = pages.files.get(pages.index) else {
+            return Ok(review);
+        };
+        let patch = git(
+            &self.source,
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--no-renames",
+                &pages.ancestor,
+                &review.tip,
+                "--",
+                // A literal name still matches descendants when a file becomes
+                // a directory or vice versa. Give those paths their own pages.
+                &format!(":(literal){name}"),
+                &format!(":(exclude,literal){name}/"),
+            ],
+        );
+        pages.patch = Some(match patch {
+            Ok(text) if !text.is_empty() => text.into(),
+            Err(e) if e.to_string() == process::TOO_LARGE => {
+                pages.incomplete = true;
+                "This file’s patch exceeds 2 MiB. Check it in Git. Fast-forward is unavailable."
+                    .into()
+            }
+            Err(e) => return Err(e),
+            _ => anyhow::bail!("No patch for this file. Refresh the review."),
+        });
+        // Layout is virtualized. Compute byte offsets once on the worker, never per frame.
+        let text = pages.patch.as_deref().unwrap();
+        let mut offsets = vec![0];
+        offsets.extend(text.match_indices('\n').map(|(i, _)| i + 1));
+        if offsets.last() != Some(&text.len()) {
+            offsets.push(text.len());
+        }
+        pages.line_offsets = offsets.into();
+        Ok(review)
+    }
+
     pub fn finish(&self, profile: &Path, r: &Review, remove: bool) -> Result<()> {
+        ensure!(
+            r.all_visible(),
+            "Review every changed file before continuing"
+        );
         self.verify()?;
         clean(&self.path, remove)?;
         if !remove {
@@ -429,6 +576,89 @@ pub(crate) mod tests {
         run(&src, &["commit", "-m", "base"])?;
         Ok((d, root.join("profile"), src))
     }
+    #[test]
+    fn large_review_requires_every_file_and_preserves_a_literal_path() -> Result<()> {
+        let (_d, p, source) = fixture()?;
+        let tree = Tree::create(&p, &source, "split review")?;
+        for name in ["file[1]", "file1"] {
+            fs::write(tree.path.join(name), format!("{}\n", name.repeat(225_000)))?;
+        }
+        run(&tree.path, &["add", "."])?;
+        run(&tree.path, &["commit", "-m", "two files"])?;
+        let mut r = tree.review()?;
+        assert!(r.summary.contains("file[1]") && r.summary.contains("file1"));
+        assert!(r.summary.contains("two files") && r.summary.ends_with("Clean"));
+        assert!(!r.all_visible());
+        assert!(tree.finish(&p, &r, false).is_err());
+        for i in 0..2 {
+            r = tree.next_file(r)?;
+            let page = r.pages.as_ref().unwrap();
+            assert_eq!(page.index, i);
+            let patch = page.patch.as_deref().unwrap();
+            assert!(patch.contains(&format!("+++ b/{}", page.files[i])));
+            assert_eq!(patch.matches("diff --git").count(), 1);
+            assert!(!r.all_visible());
+        }
+        r = tree.next_file(r)?;
+        assert!(r.all_visible());
+        tree.finish(&p, &r, false)?;
+        assert_eq!(head(&source)?, head(&tree.path)?);
+        Ok(())
+    }
+
+    #[test]
+    fn large_review_separates_replaced_files_from_their_descendants() -> Result<()> {
+        let (_d, p, source) = fixture()?;
+        let tree = Tree::create(&p, &source, "change kind")?;
+        let path = tree.path.join("file");
+        for to_directory in [true, false] {
+            if to_directory {
+                fs::remove_file(&path)?;
+                fs::create_dir(&path)?;
+                for name in ["one", "two"] {
+                    fs::write(path.join(name), "one line of text\n".repeat(68_000))?;
+                }
+            } else {
+                fs::remove_file(path.join("one"))?;
+                fs::remove_file(path.join("two"))?;
+                fs::remove_dir(&path)?;
+                fs::write(&path, "back")?;
+            }
+            run(&tree.path, &["add", "."])?;
+            run(&tree.path, &["commit", "-m", "replace"])?;
+            let mut r = tree.review()?;
+            for _ in 0..3 {
+                r = tree.next_file(r)?;
+                let page = r.pages.as_ref().unwrap();
+                assert_eq!(
+                    page.patch.as_deref().unwrap().matches("diff --git").count(),
+                    1
+                );
+            }
+            r = tree.next_file(r)?;
+            assert!(r.all_visible());
+            tree.finish(&p, &r, false)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_single_patch_never_allows_an_unseen_merge() -> Result<()> {
+        let (_d, p, source) = fixture()?;
+        let tree = Tree::create(&p, &source, "huge file")?;
+        fs::write(tree.path.join("file"), "text line\n".repeat(220_000))?;
+        run(&tree.path, &["commit", "-am", "big"])?;
+        let r = tree.next_file(tree.review()?)?;
+        assert!(r.pages.as_ref().unwrap().incomplete);
+        let done = tree.next_file(r)?;
+        assert!(!done.all_visible());
+        assert!(tree.finish(&p, &done, false).is_err());
+        assert_ne!(head(&source)?, head(&tree.path)?);
+        run(&tree.path, &["commit", "--allow-empty", "-m", "later"])?;
+        assert!(tree.next_file(done).is_err());
+        Ok(())
+    }
+
     #[test]
     fn reviewed_tip_only_and_guarded_removal() -> Result<()> {
         let (_d, p, s) = fixture()?;

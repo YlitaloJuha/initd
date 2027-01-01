@@ -323,6 +323,8 @@ struct Explorer {
     close_dirty: Option<usize>,
     stale: HashSet<PathBuf>,
     saving: HashSet<PathBuf>,
+    // Last explicit Save per path while an earlier revision is being written.
+    queued_saves: HashMap<PathBuf, Document>,
     pages: HashMap<PathBuf, editor::Pages>,
     git_lines: HashMap<PathBuf, workspace::LineChanges>,
     line: (usize, usize),
