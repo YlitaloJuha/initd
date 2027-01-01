@@ -86,3 +86,13 @@ jobs:
             throw 'Installer digest mismatch'
           }
           Write-Output "$hash  $($setup.Name)"
+      - name: Keep the tested installer for a release
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-${{ matrix.cpu }}
+          path: |
+            build/rust/initd-*-windows-${{ matrix.cpu }}-setup.exe
+            build/rust/initd-*-windows-${{ matrix.cpu }}-setup.exe.sha256
+          if-no-files-found: error
+          retention-days: 30

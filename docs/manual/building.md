@@ -20,7 +20,7 @@ Turn on the Git hooks once in each clone. They need Python 3.9 or later as `pyth
 git config core.hooksPath .githooks
 ```
 
-A commit stops when a changed file has something that looks like a key or password. A push looks again at every new commit and its message, including what a later commit removed. The hooks show only the first four characters. Write a made-up key for a test in two parts, so that neither the hooks nor GitHub report it. `sh scripts/check-rust.sh` checks all tracked files and also runs in the desktop workflow, because `--no-verify` skips hooks.
+A commit stops when a changed file has something that looks like a key or password. A push looks again at every new commit and its message, including what a later commit removed. The hooks show the kind of key, its place and its length, but none of its characters. Write a made-up key for a test in two parts, so that neither the hooks nor GitHub report it. `sh scripts/check-rust.sh` checks all tracked files and also runs in the desktop workflow, because `--no-verify` skips hooks.
 
 ### Installers
 
