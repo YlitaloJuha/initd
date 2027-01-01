@@ -13,6 +13,11 @@ fn next(app: &mut App, ctx: &Context, events: Vec<Event>) -> egui::FullOutput {
 }
 // The frames until everything has reached its place and egui has decided on a tooltip.
 fn rest(app: &mut App, ctx: &Context) -> egui::FullOutput {
+    // The animation uses frame time, but the autosave uses wall time. Finish a pending save
+    // here so its completion cannot request a repaint on the frame we check for idle.
+    if app.save_at.is_some() || app.store.saving() {
+        assert!(app.save_now());
+    }
     for _ in 0..80 {
         next(app, ctx, vec![]);
     }
@@ -261,7 +266,8 @@ fn a_drag_goes_on_outside_the_window_and_ends_there() -> Result<()> {
         let out = rest(app, &ctx);
         assert_eq!(tab(&out, "Cart").x, above.x);
         assert_eq!(tab(&out, "Refunds").x, at.x);
-        assert!(app.on_tab && wait(&out) > Duration::ZERO);
+        assert!(app.on_tab);
+        assert!(wait(&out) > Duration::ZERO, "{:?}", ctx.repaint_causes());
         assert_eq!(app.desk.open_tabs, [0, 1, 2]);
     };
     leave(&mut app);
@@ -279,7 +285,8 @@ fn a_drag_goes_on_outside_the_window_and_ends_there() -> Result<()> {
         next(&mut app, &ctx, gone());
         assert_eq!(app.desk.open_tabs, expected);
         let out = rest(&mut app, &ctx);
-        assert!(!app.on_tab && wait(&out) > Duration::ZERO);
+        assert!(!app.on_tab);
+        assert!(wait(&out) > Duration::ZERO, "{:?}", ctx.repaint_causes());
     }
     // The button goes up before the pointer moves again, and only the system knows.
     app.desk.open_tabs = vec![0, 1, 2];

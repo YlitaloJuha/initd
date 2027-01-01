@@ -69,6 +69,7 @@ pub(super) fn run(lab: &mut Lab, dir: &Path, ctx: &eframe::egui::Context) -> Res
     messages(lab).context("messages")?;
     ways_out(lab, dir, ctx).context("ways_out")?;
     changed_destination(lab).context("navigation after a close request")?;
+    stopped_with_edits(lab).context("Stop before leaving")?;
     leaving(lab).context("leaving")?;
     files(lab, dir).context("files")?;
     sign_in(lab).context("sign_in")?;
@@ -363,6 +364,48 @@ fn changed_destination(lab: &mut Lab) -> Result<()> {
             })?;
         }
     }
+    Ok(())
+}
+
+/// Stop before WebKit has asked about leaving a page with unsaved edits.
+fn stopped_with_edits(lab: &mut Lab) -> Result<()> {
+    lab.open("ask/text")?;
+    lab.type_name()?;
+    let page = lab.opened.clone();
+    let next = format!("http://127.0.0.1:{}/second", lab.port);
+    for blocked in [false, true] {
+        lab.view.navigate(&next);
+        if blocked {
+            // An address on a blocked port also stops the previous request.
+            lab.view.navigate("http://127.0.0.1:1/");
+        } else {
+            lab.view.stop();
+        }
+        lab.wait("a stopped request", LONG, |event| match event {
+            Event::Loading(false) if !blocked => Some(Ok(())),
+            Event::Error(e) if blocked && e == super::super::BLOCKED_PORT => Some(Ok(())),
+            Event::Dialog(_) | Event::Opened(_) | Event::Error(_) => {
+                Some(Err(anyhow::anyhow!("after Stop: {event:?}")))
+            }
+            _ => None,
+        })??;
+        // The blocked-port error can arrive before WebKit finishes cancelling.
+        let end = Instant::now() + LONG;
+        while unsafe { lab.view.view.isLoading() } {
+            ensure!(Instant::now() < end, "WebKit is still loading after Stop");
+            turn();
+        }
+        ensure!(
+            lab.opened == page
+                && lab.page("return document.getElementById('name').value")? == "\"hello\"",
+            "Stop lost an edit"
+        );
+    }
+    lab.view.navigate(&next);
+    let question = lab.asked("leaving after Stop")?;
+    ensure!(question.ask == Ask::Leave { closes: false } && question.from == page);
+    lab.view.answer(question.id, Said::No);
+    lab.page("document.getElementById('name').value = ''")?;
     Ok(())
 }
 

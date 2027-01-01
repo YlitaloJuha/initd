@@ -324,6 +324,12 @@ impl Delegate {
                 }
             }
         };
+        // Stop may arrive before WebKit asks whether to leave. Cancel here so
+        // the page and its edits stay put without a late confirmation dialog.
+        if state.starting.borrow().as_ref().is_some_and(|p| p.stop) {
+            go(false);
+            return;
+        }
         let page = state.page.borrow().clone();
         if !state.used.get() || state.dialogs.leaving.get() || !leaves(&page, &address) {
             // The answer also counts where the site sends the page on. Without

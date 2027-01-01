@@ -219,7 +219,14 @@ fn loads_again(
     let rests = |tab: &mut Browser, over: fn(&Browser) -> bool| -> anyhow::Result<()> {
         let late = Instant::now() + Duration::from_secs(20);
         while tab.loading || !over(tab) {
-            ensure!(Instant::now() < late, "nothing came: {}", tab.source);
+            ensure!(
+                Instant::now() < late,
+                "waiting for {}: loading={}, opened={:?}, error={:?}",
+                tab.source,
+                tab.loading,
+                tab.opened,
+                tab.error
+            );
             turn();
             let _ = tab.events(&ctx, false);
         }
@@ -233,18 +240,26 @@ fn loads_again(
     ensure!(tab.error.is_empty(), "Reload does nothing: {}", tab.error);
     rests(&mut tab, |tab| !tab.error.is_empty())?;
     ensure!(tab.address == nobody, "it is gone: {}", tab.address);
-    // The user stops it before its page is there, and then wants it after all.
-    tab.source = address.replace("/second", "/slow");
-    tab.load_again();
-    let late = Instant::now() + Duration::from_secs(20);
-    while !tab.loading {
-        ensure!(Instant::now() < late, "it does not load");
-        turn();
+    // Catch Stop as soon as the button changes. WebKit can say it is loading
+    // before its run loop has reported the start of the navigation.
+    let stop = |tab: &mut Browser| -> anyhow::Result<()> {
+        let late = Instant::now() + Duration::from_secs(20);
         let _ = tab.events(&ctx, false);
-    }
+        while !tab.loading {
+            ensure!(Instant::now() < late, "it does not load: {}", tab.error);
+            turn();
+            let _ = tab.events(&ctx, false);
+        }
+        tab.load_again();
+        Ok(())
+    };
+    let slow = address.replace("/second", "/slow");
+    tab.source.clone_from(&slow);
     tab.load_again();
+    stop(&mut tab)?;
     rests(&mut tab, |_| true)?;
     ensure!(tab.opened.is_empty(), "Stop does nothing: {}", tab.opened);
+    ensure!(tab.error.is_empty(), "Stop failed: {}", tab.error);
     // The server is there now.
     tab.source = address.into();
     tab.load_again();
@@ -258,6 +273,24 @@ fn loads_again(
     tab.load_again();
     rests(&mut tab, |tab| tab.opened != "before")?;
     ensure!(tab.opened == tab.source, "another page: {}", tab.opened);
+
+    // With a page already open, Stop must leave it there. Stopping a second
+    // request must not stop a replacement made in the same turn.
+    let previous = tab.opened.clone();
+    tab.navigate(Ok(slow.clone()));
+    stop(&mut tab)?;
+    rests(&mut tab, |_| true)?;
+    ensure!(
+        tab.opened == previous && tab.error.is_empty(),
+        "{}",
+        tab.error
+    );
+    tab.navigate(Ok(slow));
+    stop(&mut tab)?;
+    let next = format!("{address}?after-stop");
+    tab.navigate(Ok(next.clone()));
+    rests(&mut tab, |tab| tab.opened.ends_with("?after-stop"))?;
+    ensure!(tab.opened == next && tab.address == next, "{}", tab.opened);
     Ok(())
 }
 
