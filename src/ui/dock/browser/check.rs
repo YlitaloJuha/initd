@@ -28,6 +28,13 @@ pub(in crate::ui) fn run(
     leads(&mut tab, address)
 }
 
+/// An address where no server is. WebKit blocks some ports, such as 1, and does
+/// not even try them.
+fn nobody() -> std::io::Result<String> {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0")?;
+    Ok(taken.local_addr()?.to_string())
+}
+
 /// A tab may be made for the address that the user opens.
 fn opens_from(
     address: &str,
@@ -155,17 +162,22 @@ fn knows(
     // ends before its error, and one of a place in the page ends too.
     let ends = |tab: &mut Browser, what: &str, over: fn(&Browser) -> bool| -> anyhow::Result<()> {
         let late = Instant::now() + Duration::from_secs(20);
+        let mut heard = vec![];
         while tab.loading || !over(tab) {
-            ensure!(Instant::now() < late, "{what} did not end");
+            ensure!(Instant::now() < late, "{what} did not end: {heard:?}");
             turn();
-            let _ = tab.events(&ctx, false);
+            while let Some(event) = tab.view.as_mut().and_then(WebView::poll) {
+                heard.push(format!("{event:?}"));
+                let _ = tab.event(&ctx, event, false);
+            }
         }
         Ok(())
     };
-    tab.address = "127.0.0.1:1".into();
-    tab.navigate(Ok("http://127.0.0.1:1/".into()));
+    let nobody = nobody()?;
+    tab.address.clone_from(&nobody);
+    tab.navigate(Ok(format!("http://{nobody}/")));
     ends(&mut tab, "an address", |tab| !tab.error.is_empty())?;
-    ensure!(tab.address == "127.0.0.1:1", "it is gone: {}", tab.address);
+    ensure!(tab.address == nobody, "it is gone: {}", tab.address);
     if let Some(view) = &tab.view {
         view.reload();
     }
@@ -210,13 +222,14 @@ fn loads_again(
         }
         Ok(())
     };
-    let mut tab = Browser::new("127.0.0.1:1".into());
+    let nobody = nobody()?;
+    let mut tab = Browser::new(nobody.clone());
     tab.make_view(parent, &ctx, &desk, dir);
     rests(&mut tab, |tab| !tab.error.is_empty())?;
     tab.load_again();
     ensure!(tab.error.is_empty(), "Reload does nothing: {}", tab.error);
     rests(&mut tab, |tab| !tab.error.is_empty())?;
-    ensure!(tab.address == "127.0.0.1:1", "it is gone: {}", tab.address);
+    ensure!(tab.address == nobody, "it is gone: {}", tab.address);
     // The user stops it before its page is there, and then wants it after all.
     tab.source = address.replace("/second", "/slow");
     tab.load_again();
