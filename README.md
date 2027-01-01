@@ -5,6 +5,11 @@
   </picture>
 </p>
 
+<p align="center">
+  <img src="https://img.shields.io/badge/status-early%20alpha-b45309" alt="Early alpha"><br>
+  initd is in early alpha. Keep your work under version control and review agent changes before applying them.
+</p>
+
 <p align="center"><strong>initd · A native text editor for Mac and Windows</strong><br>
 Edit files, preview Markdown and review Git changes across repositories.</p>
 
