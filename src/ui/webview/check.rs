@@ -641,8 +641,11 @@ fn controls(lab: &mut Lab) -> Result<()> {
         let error = answer["error"].as_str().unwrap_or_default();
         ensure!(error.contains("password field"), "{action}: {answer}");
     }
-    // Also one that only watch.js can see.
+    // Also one that only watch.js can see, in a closed shadow root from macOS 27.
     for mode in ["open", "closed"] {
+        if mode == "closed" && !objc2::available!(macos = 27.0) {
+            continue;
+        }
         page(lab)?;
         lab.page(&format!("const box = document.createElement('div'); document.body.append(box); box.attachShadow({{mode:'{mode}'}}).innerHTML = '<input type=password>'"))?;
         let answer = lab.action(&free("#pay"))?;
