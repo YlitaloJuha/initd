@@ -29,7 +29,7 @@ tempfile = "3"
 unicode-segmentation = "1"
 uuid = { version = "1", features = ["v4"] }
 url = "2"
-walkdir = "2"
+walkdir = "3"
 tree-sitter = "0.25"
 tree-sitter-rust = "0.24"
 tree-sitter-typescript = "0.23"
