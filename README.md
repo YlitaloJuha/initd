@@ -18,11 +18,11 @@ Edit files, preview Markdown and review Git changes across repositories.</p>
 
 <!-- downloads -->
 <p align="center">
-  <strong>Download initd 0.3.0</strong><br>
-  <a href="https://github.com/YlitaloJuha/initd/releases/download/v0.3.0/initd-0.3.0-macos-universal-setup.zip">Mac (Apple silicon and Intel)</a> ·
-  <a href="https://github.com/YlitaloJuha/initd/releases/download/v0.3.0/initd-0.3.0-windows-x64-setup.exe">Windows (x64)</a> ·
-  <a href="https://github.com/YlitaloJuha/initd/releases/download/v0.3.0/initd-0.3.0-windows-arm64-setup.exe">Windows (ARM64)</a> ·
-  <a href="https://github.com/YlitaloJuha/initd/releases/tag/v0.3.0">Release notes and checksums</a><br>
+  <strong>Download initd 0.3.1</strong><br>
+  <a href="https://github.com/YlitaloJuha/initd/releases/download/v0.3.1/initd-0.3.1-macos-universal-setup.zip">Mac (Apple silicon and Intel)</a> ·
+  <a href="https://github.com/YlitaloJuha/initd/releases/download/v0.3.1/initd-0.3.1-windows-x64-setup.exe">Windows (x64)</a> ·
+  <a href="https://github.com/YlitaloJuha/initd/releases/download/v0.3.1/initd-0.3.1-windows-arm64-setup.exe">Windows (ARM64)</a> ·
+  <a href="https://github.com/YlitaloJuha/initd/releases/tag/v0.3.1">Release notes and checksums</a><br>
   Windows installers are unsigned.
 </p>
 <!-- /downloads -->
@@ -38,7 +38,7 @@ Ask `@Claude` to make a change and `@Codex` to review it in the same conversatio
   </picture>
 </p>
 
-[Try coordinated mentions in the development build](docs/manual/building.md#installers) · [How group chat works](docs/manual/workflows.md#group-chat)
+[Download initd 0.3.1](https://github.com/YlitaloJuha/initd/releases/tag/v0.3.1) · [How group chat works](docs/manual/workflows.md#group-chat)
 
 ## Feature overview
 

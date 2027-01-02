@@ -4,7 +4,7 @@
 
 New here? [Open your first project](getting-started.md#start). You can edit local files before connecting a provider.
 
-This manual covers the [development build](building.md#installers). The [0.3.0 installers](https://github.com/YlitaloJuha/initd/releases/tag/v0.3.0) predate coordinated mentions and some of the controls shown here.
+This manual covers [initd 0.3.1](https://github.com/YlitaloJuha/initd/releases/tag/v0.3.1). You can also [build initd from source](building.md#installers).
 
 ### [Getting started](getting-started.md)
 

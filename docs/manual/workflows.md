@@ -6,7 +6,7 @@
 
 ## Group chat
 
-Group chat replaces the Local workflow panel in the [development build](building.md#installers). Connect both accounts in **Settings → Providers**. Select **@Claude** or **@Codex** above the composer, or start a message with the name to address one provider directly. To invite both, mention the other provider inside your question. Check the names above the message before sending.
+In initd 0.3.1, group chat replaces the Local workflow panel. Connect both accounts in **Settings → Providers**. Select **@Claude** or **@Codex** above the composer, or start a message with the name to address one provider directly. To invite both, mention the other provider inside your question. Check the names above the message before sending.
 
 - With Claude selected, try “Assess this change, then let @Codex check your answer.”
 - To reverse the roles, try “@Codex explain the bug and have @Claude verify your explanation.”
