@@ -1,10 +1,14 @@
-# Group routine minor and patch updates per ecosystem. Review major upgrades separately.
+# During maintenance, defer routine Cargo and design board major upgrades.
+# The update-types filters leave security fixes and GitHub Actions updates enabled.
 version: 2
 updates:
   - package-ecosystem: cargo
     directory: /
     schedule:
       interval: monthly
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     groups:
       rust-minor-and-patch:
         update-types: [minor, patch]
@@ -12,6 +16,9 @@ updates:
     directory: /design-board
     schedule:
       interval: monthly
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     groups:
       board-minor-and-patch:
         update-types: [minor, patch]
